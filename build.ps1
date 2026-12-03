@@ -7,10 +7,11 @@
 #   -Cpu baseline                                -> x86-64 builds for CPUs older than 2013 (no AVX2)
 # A game that lives outside this repository passes its own main file and output folder:
 #   ..\tough\build.ps1 C:\games\mygame\src\main.c -OutDir C:\games\mygame\build -Name mygame
+# -WinExtra adds files to Windows builds only: a .rc whose ICON 1 becomes the exe's and the window's icon.
 param([string]$Source = "examples\bounce3d.c",
       [ValidateSet("windows-x64", "windows-arm64", "linux-x64", "linux-arm64")][string]$Target = "windows-x64",
       [ValidateSet("modern", "baseline")][string]$Cpu = "modern",
-      [string]$OutDir = "", [string]$Name = "",
+      [string]$OutDir = "", [string]$Name = "", [string[]]$WinExtra = @(),
       [string[]]$RunArgs = @(), [switch]$Run, [switch]$All)
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
@@ -31,7 +32,7 @@ function Build-One($src, $target) {
     if ($target -like "windows-*") {
         $arch = if ($target -eq "windows-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $dir "$name.exe"
-        $plat = (Join-Path $root "engine\platform_win32.c"), (Join-Path $root "engine\gpu_d3d11.c")
+        $plat = @((Join-Path $root "engine\platform_win32.c"), (Join-Path $root "engine\gpu_d3d11.c")) + $WinExtra
         $extra = "-target", "$arch-windows-gnu", "-mno-stack-arg-probe", "-Wl,--subsystem,windows",
                  "-Wl,--entry,tough_entry", "-lkernel32", "-luser32", "-lgdi32", "-lwinmm",
                  "-lapi-ms-win-core-synch-l1-2-0"

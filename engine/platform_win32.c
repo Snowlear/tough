@@ -44,6 +44,7 @@ IMPORT i32    WINAPI TranslateMessage(const MSG *);
 IMPORT i64    WINAPI DispatchMessageA(const MSG *);
 IMPORT void   WINAPI PostQuitMessage(i32);
 IMPORT HANDLE WINAPI LoadCursorA(HANDLE, const char *);
+IMPORT HANDLE WINAPI LoadImageA(HANDLE, const char *, u32, i32, i32, u32);
 IMPORT i32    WINAPI AdjustWindowRect(RECT *, u32, i32);
 IMPORT HANDLE WINAPI GetDC(HANDLE);
 IMPORT i32    WINAPI GetClientRect(HANDLE, RECT *);
@@ -170,6 +171,8 @@ int plat_init(const char *title, int w, int h) {
     wc.proc = wndproc;
     wc.inst = inst;
     wc.cursor = LoadCursorA(0, (const char *)32512);
+    wc.icon = LoadImageA(inst, (const char *)1, 1 /* IMAGE_ICON */, 0, 0, 0x40 /* DEFAULTSIZE */);   /* the game's icon, resource 1, if it has one */
+    wc.iconSm = LoadImageA(inst, (const char *)1, 1, GetSystemMetrics(49), GetSystemMetrics(50), 0);   /* SM_CXSMICON, SM_CYSMICON */
     wc.cls = "ToughWindow";
     if (!RegisterClassExA(&wc)) return 0;
     u32 style = WINDOW_STYLE;
