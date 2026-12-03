@@ -206,6 +206,11 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
     gfx_flush();
     int live = plat_has_arg("--live");                   /* --shot --live: real-time run, then screenshot */
     int fixed = tough_shot && !live;
+    /* --shotstep=N: the shot after N update steps (150); --shots=K --shotgap=G: K shots G steps apart, saved
+     * as tough_shot_01.bmp on */
+    const char *sa = plat_arg("--shotstep="), *sk = plat_arg("--shots="), *sg = plat_arg("--shotgap=");
+    i64 shot_at = sa ? str_to_int(sa) : 150, shot_gap = sg ? clamp64(str_to_int(sg), 1, 100000) : 20;
+    int shot_n = sk ? (int)clamp64(str_to_int(sk), 1, 99) : 1, shot_k = 0;
     i64 last = plat_now_us(), acc = 0, fps_t = last, next_frame = last;
     int frames = 0;
     i64 steps = 0;                                       /* update steps run, paused or not */
@@ -239,9 +244,15 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
             frames = 0;
             fps_t = now;
         }
-        if (tough_shot && steps >= 150) {
-            gfx_save_bmp("tough_shot.bmp");
-            break;
+        if (tough_shot && steps >= shot_at + shot_k * shot_gap) {
+            if (shot_n == 1) gfx_save_bmp("tough_shot.bmp");
+            else {
+                char name[] = "tough_shot_00.bmp";
+                name[11] = (char)('0' + (shot_k + 1) / 10);
+                name[12] = (char)('0' + (shot_k + 1) % 10);
+                gfx_save_bmp(name);
+            }
+            if (++shot_k >= shot_n) break;
         }
         if (fixed) {
         } else if (tough_fps_limit > 0) {

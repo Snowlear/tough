@@ -83,7 +83,8 @@ Command line: `--window=1920x1080` window size, `--scale=N` screen pixels per re
 `--threads=N` number of drawing threads, `--fps=N` frame limit, `--cpu` start on the CPU renderer,
 `--gdi` don't use the GPU at all. `--shot` plays 150 simulation steps,
 saves `tough_shot.bmp` and exits (also works on Linux without a display); `--shot --live` does it in real
-time, so the numbers in the image are real. `python tools\bmp2png.py tough_shot.bmp shot.png` converts it.
+time, so the numbers in the image are real; `--shotstep=N` takes it after N steps, `--shots=K --shotgap=G`
+takes K of them G steps apart (`tough_shot_01.bmp` on). `python tools\bmp2png.py tough_shot.bmp shot.png` converts it.
 
 ## Performance
 
