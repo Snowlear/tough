@@ -22,7 +22,7 @@ typedef f32 v8f_un __attribute__((ext_vector_type(8), aligned(4)));
 static i32 sintab[1024];
 static f32 *zbuf;                    /* 1/depth per pixel: bigger = closer, 0 = empty */
 static int zbuf_w, zbuf_h;
-static i64 light_x, light_y, light_z, ambient = 72;
+static i64 light_x, light_y, light_z, ambient = 72, sun_k = FX;
 static i64 cam_x, cam_y, cam_z, cam_sy, cam_cy, cam_sp, cam_cp;
 static f32 fog_start = 1e30f, fog_end = 2e30f, fog_scale;   /* fog_scale = 256 / (end - start) */
 static u32 fog_color;
@@ -115,6 +115,7 @@ void g3d_light(i64 x, i64 y, i64 z) {
 }
 
 void g3d_ambient(int a) { ambient = clamp64(a, 0, 256); }
+void g3d_sun(i64 strength) { sun_k = clamp64(strength, 0, FX); }
 
 void g3d_fog(u32 color, i64 start, i64 end) {
     fog_color = color;
@@ -155,6 +156,7 @@ void g3d_gpu_params(GpuParams *p) {
     p->fog[2] = (f32)(fog_color & 255) / 255;
     p->fog[3] = 1;
     p->time = ((f32)tough_ticks + (f32)tough_alpha / FX) / 60.0f;       /* seconds, smooth between steps */
+    p->sun = (f32)sun_k / FX;
 }
 
 void g3d_begin(void) {
@@ -590,7 +592,8 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
         vbuf_cap = m->nverts * 2;
         vbuf = plat_alloc(sizeof(VVert) * (usize)vbuf_cap);
     }
-    i64 diffuse = 256 - ambient;
+    int lit = m->material != MAT_EMISSIVE;                    /* emissive: its own colour, no light needed */
+    i64 amb = lit ? ambient : 256, diffuse = lit ? (256 - ambient) * sun_k >> 16 : 0;
     int all_in = 1;
     const i64 *M = ps->m, *N = ps->n;
     for (int k = 0; k < m->nverts; k++) {
@@ -607,7 +610,7 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
         o->x = (f32)g3d_vx / FX;
         o->y = (f32)g3d_vy / FX;
         o->z = (f32)g3d_vz / FX;
-        o->l = (f32)(ambient + (max64(d, 0) * diffuse >> 16));
+        o->l = (f32)(amb + (max64(d, 0) * diffuse >> 16));
         o->u = (f32)fmul(v->u, uv_scale(ps, v->uvax & 3)) / FX;
         o->v = (f32)fmul(v->v, uv_scale(ps, v->uvax >> 2 & 3)) / FX;
         if (o->z < NEAR_Z) all_in = 0;

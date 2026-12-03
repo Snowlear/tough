@@ -168,7 +168,7 @@ typedef struct {
 /* Water (GPU only; the CPU draws it plain): the mesh's vertices are its surface at rest, in world
  * orientation and scale. Per vertex, u is the wave strength (0 calm .. 1 open sea) and v the depth in
  * metres (surf breaks in the shallows); the colour is the water's own. */
-enum { MAT_PLAIN = 0, MAT_WATER = 1 };
+enum { MAT_PLAIN = 0, MAT_WATER = 1, MAT_EMISSIVE = 2 };   /* emissive: lit lamps, screens - no light or shade */
 /* Where and how a mesh is drawn: m = model->world matrix (with scale), n = rotation for normals,
  * uvs = per-axis scale for textures, tint multiplies every color (0xFFFFFF = none). */
 typedef struct { i64 x, y, z; i64 m[9], n[9], uvs[3]; u32 tint; } Pose;
@@ -181,6 +181,7 @@ extern i64 g3d_px, g3d_py, g3d_pz, g3d_vz;           /* last g3d_project() resul
 void  g3d_init(void);
 void  g3d_light(i64 x, i64 y, i64 z);
 void  g3d_ambient(int a);                            /* 0..256, default 72 */
+void  g3d_sun(i64 strength);                         /* FX: how strong the direct light is (FX full, 0 night) */
 void  g3d_fog(u32 color, i64 start, i64 end);        /* distances in FX; beyond `end` nothing is drawn */
 void  g3d_begin(void);                               /* clear the depth buffer */
 void  g3d_camera(i64 tx, i64 ty, i64 tz, i64 yaw, i64 pitch, i64 dist);   /* orbit around a target */
@@ -230,7 +231,7 @@ typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVerte
 /* light.w: 0 untextured, else the texture's tiles_x; scale.w: its tiles_y */
 /* world.xyz: the pose's position (metres), world.w: the mesh's material */
 typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4], world[4]; } GpuInstance;
-typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4], time, pad[3]; } GpuParams;
+typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4], time, sun, pad[2]; } GpuParams;
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
 
 int  gpu_init(void *window);

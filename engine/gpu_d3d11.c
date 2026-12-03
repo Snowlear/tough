@@ -64,7 +64,7 @@ static const GUID IID_Texture2D = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48
 /* ---------------------------------------------------------------- shaders (ours) */
 static const char shader_src[] =
     "cbuffer P : register(b0) { float2 inv_size; float2 focal; float near_z; float fog_s; float fog_e;\n"
-    "                           float ambient; float4 fog_color; float time; float3 pad_; };\n"
+    "                           float ambient; float4 fog_color; float time; float sun; float2 pad_; };\n"
     "Texture2D atlas : register(t0);\n"
     "Texture2D screen : register(t1);\n"
     "SamplerState pt : register(s0);\n"
@@ -131,7 +131,7 @@ static const char shader_src[] =
     "  float3 vp = float3(dot(v.r0, p), dot(v.r1, p), dot(v.r2, p));\n"
     "  o.pos = float4(vp.x * focal.x, vp.y * focal.y, near_z, vp.z);\n"
     "  o.vpos = vp; o.wn = wn; o.vx = v.r0.xyz; o.vy = v.r1.xyz; o.vz = v.r2.xyz; o.lw = v.lt.xyz;\n"
-    "  float l = min(ambient + max(dot(v.nrm, v.lt.xyz), 0) * (256 - ambient), 256);\n"
+    "  float l = min(ambient + max(dot(v.nrm, v.lt.xyz), 0) * (256 - ambient) * sun, 256);\n"
     "  o.base = v.wd.w > 0.5 ? v.col.rgb * v.tint.rgb : v.col.rgb * v.tint.rgb * l / 256;\n"
     "  o.fog = vp.z;\n"                               /* depth; fog per pixel, right on big triangles too */
     "  float4 s = float4(v.sc.xyz, 1);\n"
@@ -150,11 +150,11 @@ static const char shader_src[] =
     "  float up = dot(R, float3(v.vx.y, v.vy.y, v.vz.y));\n"               /* the reflection's world height */
     "  float3 sky = lerp(float3(0.60, 0.73, 0.86), float3(0.34, 0.54, 0.80), saturate(up * 1.6));\n"
     "  float fres = 0.02 + 0.98 * pow(1 - saturate(dot(n, V)), 5);\n"
-    "  float amb = ambient / 256, diff = amb + max(dot(nw, normalize(v.lw)), 0) * (1 - amb);\n"
+    "  float amb = ambient / 256, diff = amb + max(dot(nw, normalize(v.lw)), 0) * (1 - amb) * sun;\n"
     "  float3 body = v.base * (0.6 + 0.4 * diff) * (1 + saturate(v.wave.x) * 0.12);\n"
     "  float rl = saturate(dot(R, L));\n"
     "  float3 c = lerp(body, sky, saturate(fres) * 0.72);\n"
-    "  c += float3(1.0, 0.96, 0.86) * (pow(rl, 420) * 3.0 + pow(rl, 60) * 0.16);\n"
+    "  c += float3(1.0, 0.96, 0.86) * (pow(rl, 420) * 3.0 + pow(rl, 60) * 0.16) * sun;\n"
     "  float depth = v.wave.y, nz = vnoise2(p * 0.35 + float2(t * 0.05, 0)) * 0.6 + vnoise2(p * 1.3) * 0.4;\n"
     "  float band = frac(depth * 0.9 + t * 0.16 + nz * 0.25);\n"
     "  float lines = saturate(1 - abs(band - 0.88) / 0.07) * saturate(1 - depth / 2.4) * smoothstep(0.3, 0.6, nz);\n"
@@ -164,7 +164,8 @@ static const char shader_src[] =
     "  return lerp(c, float3(0.93, 0.95, 0.96) * (0.78 + 0.22 * diff), foam); }\n"
     "float4 ps3d(MO v) : SV_Target { float3 c = v.base;\n"
     "  float2 gx = ddx(v.uv), gy = ddy(v.uv);\n"
-    "  if (v.mat > 0.5) c = water(v);\n"
+    "  if (v.mat > 0.5 && v.mat < 1.5) c = water(v);\n"
+    "  else if (v.mat > 1.5) c = v.base;\n"
     "  else if (v.tex > 0.5) {\n"
     "    float2 uv = v.uv;\n"
     "    if (v.rect.z < 1 || v.rect.w < 1) {\n"
