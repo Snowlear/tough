@@ -57,6 +57,24 @@ const char *str_int(i64 v) {
     return p;
 }
 
+const char *str_fixed(i64 v, int decimals, i64 scale) {
+    static char buf[40];
+    i64 mul = 1;
+    for (int i = 0; i < decimals; i++) mul *= 10;
+    i64 q = (abs64(v) * mul + scale / 2) / scale;
+    const char *whole = str_int(q / mul);
+    usize n = 0;
+    if (v < 0 && q) buf[n++] = '-';
+    while (*whole) buf[n++] = *whole++;
+    if (decimals > 0) {
+        buf[n++] = '.';
+        i64 frac = q % mul;
+        for (i64 d = mul / 10; d > 0; d /= 10) buf[n++] = (char)('0' + frac / d % 10);
+    }
+    buf[n] = 0;
+    return buf;
+}
+
 i64 str_to_int(const char *s) {
     int neg = *s == '-';
     i64 v = 0;

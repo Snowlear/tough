@@ -3,12 +3,14 @@
  * No libc, no X11, no Wayland: raw system calls, /dev/fb0 for the screen and
  * /dev/input/event* for keyboard and mouse. Runs from a plain text console.
  * Without a usable /dev/fb0 it can still run headless with --shot.
+ * Threads are created with the clone system call directly and wait with futex.
  */
 #include "tough.h"
 
 #if defined(__x86_64__)
-enum { SYS_read = 0, SYS_write = 1, SYS_close = 3, SYS_mmap = 9, SYS_ioctl = 16, SYS_nanosleep = 35,
-       SYS_exit_group = 231, SYS_clock_gettime = 228, SYS_openat = 257 };
+enum { SYS_read = 0, SYS_write = 1, SYS_close = 3, SYS_mmap = 9, SYS_munmap = 11, SYS_ioctl = 16, SYS_nanosleep = 35,
+       SYS_exit_group = 231, SYS_clock_gettime = 228, SYS_openat = 257, SYS_futex = 202,
+       SYS_sched_getaffinity = 204 };
 static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     i64 ret;
     register i64 r10 __asm__("r10") = d;
@@ -19,9 +21,18 @@ static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     return ret;
 }
 __asm__(".global _start\n_start:\n xor %rbp,%rbp\n mov %rsp,%rdi\n and $-16,%rsp\n call tough_linux_start\n hlt\n");
+/* i64 tough_clone(flags, stack_top, fn, arg): the child runs fn(arg) on the new stack, then exits */
+__asm__(".global tough_clone\ntough_clone:\n"
+        " sub $16,%rsi\n mov %rcx,8(%rsi)\n mov %rdx,(%rsi)\n"
+        " mov $56,%eax\n xor %edx,%edx\n xor %r10d,%r10d\n xor %r8d,%r8d\n syscall\n"
+        " test %rax,%rax\n jnz 1f\n"
+        " xor %ebp,%ebp\n pop %rax\n pop %rdi\n and $-16,%rsp\n call *%rax\n"
+        " mov $60,%eax\n xor %edi,%edi\n syscall\n hlt\n"
+        "1: ret\n");
 #elif defined(__aarch64__)
-enum { SYS_read = 63, SYS_write = 64, SYS_close = 57, SYS_mmap = 222, SYS_ioctl = 29, SYS_nanosleep = 101,
-       SYS_exit_group = 94, SYS_clock_gettime = 113, SYS_openat = 56 };
+enum { SYS_read = 63, SYS_write = 64, SYS_close = 57, SYS_mmap = 222, SYS_munmap = 215, SYS_ioctl = 29, SYS_nanosleep = 101,
+       SYS_exit_group = 94, SYS_clock_gettime = 113, SYS_openat = 56, SYS_futex = 98,
+       SYS_sched_getaffinity = 123 };
 static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     register i64 x8 __asm__("x8") = n;
     register i64 x0 __asm__("x0") = a;
@@ -34,6 +45,13 @@ static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     return x0;
 }
 __asm__(".global _start\n_start:\n mov x29, #0\n mov x30, #0\n mov x0, sp\n and sp, x0, #-16\n bl tough_linux_start\n brk #0\n");
+__asm__(".global tough_clone\ntough_clone:\n"
+        " sub x1, x1, #16\n stp x2, x3, [x1]\n"
+        " mov x8, #220\n mov x2, #0\n mov x3, #0\n mov x4, #0\n svc 0\n"
+        " cbnz x0, 1f\n"
+        " ldp x9, x0, [sp]\n add sp, sp, #16\n mov x29, #0\n blr x9\n"
+        " mov x8, #93\n mov x0, #0\n svc 0\n brk #0\n"
+        "1: ret\n");
 #else
 #error "platform_linux.c: unsupported CPU"
 #endif
@@ -46,6 +64,7 @@ static int argc_;
 static char **argv_;
 static int fb_fd = -1, tty_fd = -1, fb_w, fb_h, scr_w, scr_h, scr_bpp, scr_stride, scale = 1, off_x, off_y;
 static u8 *screen;
+static u32 *pixels;
 static int input_fds[16], ninput;
 static int mx, my;
 
@@ -77,6 +96,8 @@ const char *plat_arg(const char *prefix) {
     return 0;
 }
 
+void plat_free(void *p, usize size) { if (p) sys3(SYS_munmap, p, size, 0); }
+
 void *plat_alloc(usize size) {
     i64 p = sys6(SYS_mmap, 0, (i64)size, 3, 0x22, -1, 0);                       /* RW, PRIVATE|ANONYMOUS */
     return p < 0 && p > -4096 ? 0 : (void *)p;
@@ -105,6 +126,7 @@ int plat_init(const char *title, int w, int h) {
     (void)title;
     fb_w = w;
     fb_h = h;
+    if (!plat_resize_framebuffer(w, h)) return 0;
     mx = w / 2;
     my = h / 2;
     char path[20] = "/dev/input/event0";
@@ -126,12 +148,7 @@ int plat_init(const char *title, int w, int h) {
     i64 p = sys6(SYS_mmap, 0, (i64)scr_stride * scr_h, 3, 1, fb_fd, 0);         /* RW, SHARED */
     if (p < 0 && p > -4096) return tough_shot;
     screen = (u8 *)p;
-    scale = min64(scr_w / w, scr_h / h);
-    if (scale < 1) scale = 1;
-    off_x = (scr_w - w * scale) / 2;
-    off_y = (scr_h - h * scale) / 2;
-    if (off_x < 0) off_x = 0;
-    if (off_y < 0) off_y = 0;
+    plat_resize_framebuffer(w, h);                                              /* recompute placement */
     tty_fd = open_path("/dev/tty0", O_RDWR | O_CLOEXEC);
     if (tty_fd >= 0) sys3(SYS_ioctl, tty_fd, 0x4B3A, 1);                         /* KDSETMODE graphics: hide console */
     mem_set(screen, 0, (usize)scr_stride * scr_h);
@@ -149,6 +166,7 @@ static int map_key(int code) {
     case 28: return KEY_ENTER;  case 105: return KEY_LEFT;  case 106: return KEY_RIGHT;
     case 103: return KEY_UP;    case 108: return KEY_DOWN;  case 42: case 54: return KEY_SHIFT;
     case 29: case 97: return KEY_CTRL; case 15: return KEY_TAB; case 14: return KEY_BACKSPACE;
+    case 13: case 78: return KEY_PLUS;  case 12: case 74: return KEY_MINUS;  case 87: return KEY_F11;
     }
     return KEY_NONE;
 }
@@ -174,7 +192,35 @@ int plat_pump(void) {
     return 1;
 }
 
-void plat_present(const u32 *pixels) {
+u32 *plat_framebuffer(void) { return pixels; }
+
+/* the render size follows the screen: the engine asks for screen / pixel scale */
+u32 *plat_resize_framebuffer(int w, int h) {
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (!pixels || w != fb_w || h != fb_h) {
+        if (pixels) plat_free(pixels, (usize)fb_w * fb_h * 4);
+        pixels = plat_alloc((usize)w * h * 4);
+        fb_w = w;
+        fb_h = h;
+    }
+    if (screen) {
+        scale = (int)min64(scr_w / w, scr_h / h);
+        if (scale < 1) scale = 1;
+        off_x = (int)max64((scr_w - w * scale) / 2, 0);
+        off_y = (int)max64((scr_h - h * scale) / 2, 0);
+    }
+    return pixels;
+}
+
+void plat_view_size(int *w, int *h) {
+    *w = screen ? scr_w : fb_w;
+    *h = screen ? scr_h : fb_h;
+}
+
+void plat_fullscreen(int on) { (void)on; }                                    /* the console is always full screen */
+
+void plat_present(void) {
     if (!screen) return;
     for (int y = 0; y < fb_h; y++) {
         const u32 *src = pixels + (i64)y * fb_w;
@@ -184,11 +230,11 @@ void plat_present(const u32 *pixels) {
             u8 *dst = screen + (i64)row * scr_stride;
             if (scr_bpp == 32) {
                 u32 *d = (u32 *)dst + off_x;
-                for (int x = 0; x < fb_w; x++)
+                for (int x = 0; x < fb_w && off_x + (x + 1) * scale <= scr_w; x++)
                     for (int sx = 0; sx < scale; sx++) *d++ = src[x];
             } else {                                                            /* RGB565 */
                 u16 *d = (u16 *)dst + off_x;
-                for (int x = 0; x < fb_w; x++) {
+                for (int x = 0; x < fb_w && off_x + (x + 1) * scale <= scr_w; x++) {
                     u32 c = src[x];
                     u16 v = (u16)(((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x001F));
                     for (int sx = 0; sx < scale; sx++) *d++ = v;
@@ -197,3 +243,27 @@ void plat_present(const u32 *pixels) {
         }
     }
 }
+
+/* ---------------------------------------------------------------- threads */
+
+i64 tough_clone(u64 flags, void *stack_top, void (*fn)(void *), void *arg);
+
+int plat_cpu_count(void) {
+    u64 mask[16] = {0};
+    i64 n = sys3(SYS_sched_getaffinity, 0, sizeof mask, mask);
+    int count = 0;
+    for (i64 i = 0; i < n / 8; i++)
+        for (u64 m = mask[i]; m; m &= m - 1) count++;
+    return count > 0 ? count : 1;
+}
+
+int plat_thread_start(void (*fn)(void *), void *arg) {
+    usize size = 256 * 1024;
+    u8 *stack = plat_alloc(size);
+    if (!stack) return 0;
+    /* CLONE_VM | FS | FILES | SIGHAND | THREAD | SYSVSEM */
+    return tough_clone(0x50F00, stack + size, fn, arg) > 0;
+}
+
+void plat_wait(volatile i32 *addr, i32 seen) { sys6(SYS_futex, (i64)addr, 128, seen, 0, 0, 0); }   /* WAIT_PRIVATE */
+void plat_wake_all(volatile i32 *addr) { sys6(SYS_futex, (i64)addr, 129, 0x7FFFFFFF, 0, 0, 0); }   /* WAKE_PRIVATE */

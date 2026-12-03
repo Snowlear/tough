@@ -1,7 +1,7 @@
 /*
  * Tough platform layer: Windows (x86-64 / ARM64).
- * Uses only the operating system's own DLLs: a window from user32, and gdi32 to
- * copy our finished framebuffer to the screen. No C runtime, no graphics API.
+ * Uses only the operating system's own DLLs: a window from user32, gdi32 to copy our
+ * finished framebuffer to the screen, kernel32 for threads. No C runtime, no graphics API.
  */
 #include "tough.h"
 
@@ -16,6 +16,8 @@ typedef struct { HANDLE hwnd; u32 message; u64 wParam; i64 lParam; u32 time; i32
 typedef struct { i32 left, top, right, bottom; } RECT;
 typedef struct { u32 size; i32 width, height; u16 planes, bits; u32 compression, imageSize;
                  i32 xppm, yppm; u32 clrUsed, clrImportant; u32 colors[1]; } BITMAPINFO;
+typedef struct { u16 arch, reserved; u32 pageSize; void *minAddr, *maxAddr; u64 activeMask;
+                 u32 numberOfProcessors, processorType, allocGranularity; u16 level, revision; } SYSTEM_INFO;
 
 IMPORT HANDLE WINAPI GetModuleHandleA(const char *);
 IMPORT void   WINAPI Sleep(u32);
@@ -27,6 +29,10 @@ IMPORT i32    WINAPI WriteFile(HANDLE, const void *, u32, u32 *, void *);
 IMPORT i32    WINAPI CloseHandle(HANDLE);
 IMPORT void  *WINAPI VirtualAlloc(void *, usize, u32, u32);
 IMPORT void   WINAPI ExitProcess(u32);
+IMPORT void   WINAPI GetSystemInfo(SYSTEM_INFO *);
+IMPORT HANDLE WINAPI CreateThread(void *, usize, u32 (WINAPI *)(void *), void *, u32, u32 *);
+IMPORT i32    WINAPI WaitOnAddress(volatile void *, void *, usize, u32);
+IMPORT void   WINAPI WakeByAddressAll(void *);
 IMPORT i32    WINAPI SetProcessDPIAware(void);
 IMPORT i32    WINAPI GetSystemMetrics(i32);
 IMPORT u16    WINAPI RegisterClassExA(const WNDCLASSEXA *);
@@ -43,12 +49,30 @@ IMPORT HANDLE WINAPI GetDC(HANDLE);
 IMPORT i32    WINAPI GetClientRect(HANDLE, RECT *);
 IMPORT i32    WINAPI StretchDIBits(HANDLE, i32, i32, i32, i32, i32, i32, i32, i32, const void *,
                                    const BITMAPINFO *, u32, u32);
-IMPORT u32    WINAPI timeBeginPeriod(u32);
+IMPORT HANDLE WINAPI CreateDIBSection(HANDLE, const BITMAPINFO *, u32, void **, HANDLE, u32);
+IMPORT HANDLE WINAPI CreateCompatibleDC(HANDLE);
+IMPORT HANDLE WINAPI SelectObject(HANDLE, HANDLE);
+IMPORT i32    WINAPI BitBlt(HANDLE, i32, i32, i32, i32, HANDLE, i32, i32, u32);
+IMPORT i32    WINAPI StretchBlt(HANDLE, i32, i32, i32, i32, HANDLE, i32, i32, i32, i32, u32);
+IMPORT i32    WINAPI GdiFlush(void);
 IMPORT i32    WINAPI SetStretchBltMode(HANDLE, i32);
+IMPORT u32    WINAPI timeBeginPeriod(u32);
+IMPORT i32    WINAPI VirtualFree(void *, usize, u32);
+IMPORT i32    WINAPI DeleteObject(HANDLE);
+IMPORT i64    WINAPI SetWindowLongPtrA(HANDLE, i32, i64);
+IMPORT i32    WINAPI SetWindowPos(HANDLE, HANDLE, i32, i32, i32, i32, u32);
+IMPORT i32    WINAPI GetWindowRect(HANDLE, RECT *);
+IMPORT HANDLE WINAPI MonitorFromWindow(HANDLE, u32);
+typedef struct { u32 size; RECT monitor, work; u32 flags; } MONITORINFO;
+IMPORT i32    WINAPI GetMonitorInfoA(HANDLE, MONITORINFO *);
 
-static HANDLE hwnd, hdc;
+static HANDLE hwnd, hdc, memdc, dib;
+static RECT windowed;
+static int fullscreen;
+#define WINDOW_STYLE 0x10CF0000u     /* visible, overlapped window: resizable, maximize box */
 static BITMAPINFO bmi;
-static int quit, fb_w, fb_h, client_w = 1, client_h = 1;
+static u32 *pixels;
+static int quit, fb_w, fb_h, client_w = 1, client_h = 1, use_stretchdibits;
 static i64 qpc_freq = 1;
 
 static int map_key(u64 vk) {
@@ -59,6 +83,8 @@ static int map_key(u64 vk) {
     case 0x25: return KEY_LEFT;  case 0x27: return KEY_RIGHT; case 0x26: return KEY_UP;
     case 0x28: return KEY_DOWN;  case 0x10: return KEY_SHIFT; case 0x11: return KEY_CTRL;
     case 0x09: return KEY_TAB;   case 0x08: return KEY_BACKSPACE;
+    case 0xBB: case 0x6B: return KEY_PLUS;   case 0xBD: case 0x6D: return KEY_MINUS;
+    case 0x7A: return KEY_F11;
     }
     return KEY_NONE;
 }
@@ -89,7 +115,8 @@ int plat_init(const char *title, int w, int h) {
     SetProcessDPIAware();
     timeBeginPeriod(1);
     QueryPerformanceFrequency(&qpc_freq);
-    int scale = (GetSystemMetrics(1) * 3 / 4) / h;                               /* SM_CYSCREEN */
+    const char *s = plat_arg("--scale=");
+    int scale = s ? (int)str_to_int(s) : (GetSystemMetrics(1) * 3 / 4) / h;     /* SM_CYSCREEN */
     if (scale < 1) scale = 1;
     HANDLE inst = GetModuleHandleA(0);
     WNDCLASSEXA wc = {0};
@@ -100,14 +127,36 @@ int plat_init(const char *title, int w, int h) {
     wc.cursor = LoadCursorA(0, (const char *)32512);
     wc.cls = "ToughWindow";
     if (!RegisterClassExA(&wc)) return 0;
-    u32 style = 0x10CA0000;                                                      /* visible, caption, sysmenu, minimize */
+    u32 style = WINDOW_STYLE;
     RECT r = {0, 0, w * scale, h * scale};
+    const char *win = plat_arg("--window=");                                    /* --window=1920x1080 */
+    if (win) {
+        int x = str_find(win, "x");
+        r.right = (i32)str_to_int(win);
+        r.bottom = x > 0 ? (i32)str_to_int(win + x + 1) : r.right * h / w;
+    }
     AdjustWindowRect(&r, style, 0);
     hwnd = CreateWindowExA(0, "ToughWindow", title, style, (i32)0x80000000, (i32)0x80000000,
                            r.right - r.left, r.bottom - r.top, 0, 0, inst, 0);
     if (!hwnd) return 0;
     hdc = GetDC(hwnd);
-    SetStretchBltMode(hdc, 3);         /* COLORONCOLOR: plain pixel scaling, ~2.5x faster than the default */
+    SetStretchBltMode(hdc, 3);         /* COLORONCOLOR: plain pixel scaling, much faster than the default */
+    client_w = w * scale;
+    client_h = h * scale;
+    use_stretchdibits = plat_has_arg("--gdi-stretchdibits");
+    memdc = CreateCompatibleDC(hdc);
+    return plat_resize_framebuffer(w, h) != 0;
+}
+
+/* The framebuffer is a DIB section: GDI reads our pixels in place, no copy into the driver first. */
+u32 *plat_resize_framebuffer(int w, int h) {
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (pixels && w == fb_w && h == fb_h) return pixels;
+    GdiFlush();
+    if (dib) { DeleteObject(dib); dib = 0; }
+    else if (pixels) VirtualFree(pixels, 0, 0x8000);
+    pixels = 0;
     bmi.size = 40;
     bmi.width = w;
     bmi.height = -h;                                                             /* top-down rows */
@@ -115,9 +164,42 @@ int plat_init(const char *title, int w, int h) {
     bmi.bits = 32;
     fb_w = w;
     fb_h = h;
-    client_w = w * scale;
-    client_h = h * scale;
-    return 1;
+    if (!use_stretchdibits) dib = CreateDIBSection(hdc, &bmi, 0, (void **)&pixels, 0, 0);
+    if (dib) SelectObject(memdc, dib);
+    else {
+        use_stretchdibits = 1;
+        pixels = VirtualAlloc(0, (usize)w * h * 4, 0x3000, 4);
+    }
+    return pixels;
+}
+
+u32 *plat_framebuffer(void) { return pixels; }
+
+void plat_view_size(int *w, int *h) {
+    RECT r;
+    GetClientRect(hwnd, &r);
+    client_w = r.right;
+    client_h = r.bottom;
+    *w = client_w;
+    *h = client_h;
+}
+
+void plat_fullscreen(int on) {
+    if (on == fullscreen) return;
+    fullscreen = on;
+    if (on) {
+        GetWindowRect(hwnd, &windowed);
+        MONITORINFO mi = {0};
+        mi.size = sizeof mi;
+        GetMonitorInfoA(MonitorFromWindow(hwnd, 2), &mi);
+        SetWindowLongPtrA(hwnd, -16, 0x90000000);                                /* GWL_STYLE: popup, visible */
+        SetWindowPos(hwnd, 0, mi.monitor.left, mi.monitor.top, mi.monitor.right - mi.monitor.left,
+                     mi.monitor.bottom - mi.monitor.top, 0x0020 | 0x0040);       /* FRAMECHANGED, SHOWWINDOW */
+    } else {
+        SetWindowLongPtrA(hwnd, -16, WINDOW_STYLE);
+        SetWindowPos(hwnd, 0, windowed.left, windowed.top, windowed.right - windowed.left,
+                     windowed.bottom - windowed.top, 0x0020 | 0x0040);
+    }
 }
 
 int plat_pump(void) {
@@ -130,12 +212,15 @@ int plat_pump(void) {
     return !quit;
 }
 
-void plat_present(const u32 *pixels) {
-    RECT r;
-    GetClientRect(hwnd, &r);
-    client_w = r.right;
-    client_h = r.bottom;
-    StretchDIBits(hdc, 0, 0, client_w, client_h, 0, 0, fb_w, fb_h, pixels, &bmi, 0, 0x00CC0020);
+void plat_present(void) {
+    if (client_w <= 0 || client_h <= 0) return;                                  /* minimized */
+    if (use_stretchdibits)
+        StretchDIBits(hdc, 0, 0, client_w, client_h, 0, 0, fb_w, fb_h, pixels, &bmi, 0, 0x00CC0020);
+    else if (client_w == fb_w && client_h == fb_h)
+        BitBlt(hdc, 0, 0, fb_w, fb_h, memdc, 0, 0, 0x00CC0020);
+    else
+        StretchBlt(hdc, 0, 0, client_w, client_h, memdc, 0, 0, fb_w, fb_h, 0x00CC0020);
+    GdiFlush();                                                                  /* done reading our pixels */
 }
 
 i64 plat_now_us(void) {
@@ -146,6 +231,7 @@ i64 plat_now_us(void) {
 
 void plat_sleep_ms(int ms) { Sleep((u32)ms); }
 void *plat_alloc(usize size) { return VirtualAlloc(0, size, 0x3000, 4); }
+void plat_free(void *p, usize size) { (void)size; if (p) VirtualFree(p, 0, 0x8000); }
 void plat_exit(int code) { ExitProcess((u32)code); }
 int plat_has_arg(const char *flag) { return str_find(GetCommandLineA(), flag) >= 0; }
 
@@ -163,6 +249,38 @@ int plat_write_file(const char *path, const void *data, usize size) {
     CloseHandle(f);
     return ok && written == size;
 }
+
+/* ---------------------------------------------------------------- threads */
+
+int plat_cpu_count(void) {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return si.numberOfProcessors > 0 ? (int)si.numberOfProcessors : 1;
+}
+
+typedef struct { void (*fn)(void *); void *arg; } ThreadStart;
+static ThreadStart starts[TOUGH_MAX_THREADS];
+static int nstarts;
+
+static u32 WINAPI thread_main(void *p) {
+    ThreadStart *s = (ThreadStart *)p;
+    s->fn(s->arg);
+    return 0;
+}
+
+int plat_thread_start(void (*fn)(void *), void *arg) {
+    if (nstarts >= TOUGH_MAX_THREADS) return 0;
+    ThreadStart *s = &starts[nstarts++];
+    s->fn = fn;
+    s->arg = arg;
+    HANDLE t = CreateThread(0, 256 * 1024, thread_main, s, 0, 0);
+    if (!t) return 0;
+    CloseHandle(t);
+    return 1;
+}
+
+void plat_wait(volatile i32 *addr, i32 seen) { WaitOnAddress(addr, &seen, 4, 0xFFFFFFFF); }
+void plat_wake_all(volatile i32 *addr) { WakeByAddressAll((void *)addr); }
 
 /* process entry point: there is no C runtime, so we start here */
 void tough_entry(void) { plat_exit(tough_main()); }

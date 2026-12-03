@@ -2,8 +2,12 @@
  * Tough engine - public API.
  *
  * Freestanding C: no C standard library, no graphics API. Everything the engine
- * needs (memory, math, text, 2D and 3D rendering) is implemented in engine/.
+ * needs (memory, math, text, 2D and 3D rendering, threading) is implemented in engine/.
  * The only code that talks to the operating system lives in engine/platform_*.c.
+ *
+ * Drawing is deferred: gfx_* and g3d_draw() record commands into a frame queue. At the end
+ * of the frame (or on gfx_flush()) the screen is split into horizontal bands and every CPU
+ * core draws its own bands, running the whole queue in order for those rows.
  */
 #ifndef TOUGH_H
 #define TOUGH_H
@@ -17,10 +21,12 @@ typedef unsigned int u32;
 typedef long long i64;
 typedef unsigned long long u64;
 typedef u64 usize;
+typedef float f32;
 
 #define TOUGH_STEP_US 16667          /* fixed simulation step: 60 updates per second */
 #define FX 65536                     /* 16.16 fixed point: FX == 1.0 */
 #define FP 256                       /* 24.8 fixed point used by 2D games */
+#define TOUGH_MAX_THREADS 64
 
 /* ---------------------------------------------------------------- keys */
 enum {
@@ -29,20 +35,30 @@ enum {
     KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M,
     KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z,
     KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9,
+    KEY_PLUS, KEY_MINUS, KEY_F11,
     KEY_COUNT
 };
 
 /* ---------------------------------------------------------------- platform (platform_*.c) */
 int   plat_init(const char *title, int w, int h);   /* window / display for a w*h framebuffer */
+u32  *plat_framebuffer(void);                        /* w*h pixels the platform can show cheaply */
+u32  *plat_resize_framebuffer(int w, int h);
+void  plat_view_size(int *w, int *h);                /* pixels available: window client area or screen */
+void  plat_fullscreen(int on);
 int   plat_pump(void);                               /* process OS events; 0 = quit requested */
-void  plat_present(const u32 *pixels);               /* show a w*h 0xRRGGBB framebuffer */
+void  plat_present(void);                            /* show the framebuffer */
 i64   plat_now_us(void);
 void  plat_sleep_ms(int ms);
 void *plat_alloc(usize size);                        /* zeroed memory */
+void  plat_free(void *p, usize size);
 int   plat_write_file(const char *path, const void *data, usize size);
 int   plat_has_arg(const char *flag);
 const char *plat_arg(const char *prefix);           /* text after "--name=" on the command line, or 0 */
 void  plat_exit(int code);
+int   plat_cpu_count(void);
+int   plat_thread_start(void (*fn)(void *), void *arg);   /* 1 on success */
+void  plat_wait(volatile i32 *addr, i32 seen);       /* sleep while *addr == seen (may wake spuriously) */
+void  plat_wake_all(volatile i32 *addr);
 
 int  key_down(int key);
 int  key_hit(int key);                               /* went down since the last update step */
@@ -64,6 +80,7 @@ void  mem_fill32(u32 *dst, u32 value, usize count);
 usize str_len(const char *s);
 int   str_find(const char *hay, const char *needle);
 const char *str_int(i64 v);                          /* static buffer */
+const char *str_fixed(i64 v, int decimals, i64 scale);   /* v/scale with decimals, static buffer */
 i64   str_to_int(const char *s);                     /* leading decimal number, 0 if none */
 
 static inline i64 abs64(i64 a) { return a < 0 ? -a : a; }
@@ -75,14 +92,23 @@ void rand_seed(u64 s);
 u64  rand_u64(void);
 i64  rand_range(i64 lo, i64 hi);                     /* inclusive */
 
+/* ---------------------------------------------------------------- threads (core.c) */
+extern int tough_threads;                            /* threads drawing, main thread included */
+/* run fn(ctx, i) for i in [0, count) on every core; returns when all are done */
+void tough_parallel(void (*fn)(void *ctx, int i), void *ctx, int count);
+
 /* ---------------------------------------------------------------- 2D (gfx.c) */
 extern u32 *gfx_fb;
 extern int gfx_w, gfx_h;
 
+typedef struct { int w, h, opaque; u32 *px; } Image; /* 0xAARRGGBB pixels */
+
 void gfx_init(int w, int h);
+void gfx_flush(void);                                /* draw every queued command now */
 u32  rgb(i64 r, i64 g, i64 b);
 u32  gfx_lerp_color(u32 a, u32 b, i64 t, i64 tmax);
 void gfx_clear(u32 color);
+void gfx_copy(const u32 *pixels);                    /* whole screen from a w*h buffer */
 void gfx_pixel(int x, int y, u32 color);
 void gfx_hline(int x0, int x1, int y, u32 color);
 void gfx_rect(int x, int y, int w, int h, u32 color);
@@ -90,36 +116,52 @@ void gfx_vgradient(int y0, int y1, u32 top, u32 bottom);
 void gfx_circle(int cx, int cy, int r, u32 color);
 void gfx_shadow(int cx, int cy, int rx, int ry, int alpha);   /* darken an ellipse, alpha 0..256 */
 void gfx_ball(int cx, int cy, int r, u32 color);               /* lit sphere */
+void gfx_sprite(const Image *img, int x, int y);              /* alpha-blended unless img->opaque */
 int  gfx_text(int x, int y, const char *s, int scale, u32 color);
 int  gfx_text_shadow(int x, int y, const char *s, int scale, u32 color);
 int  gfx_text_width(const char *s, int scale);
 int  gfx_save_bmp(const char *path);
 
+Image *image_new(int w, int h);
+void   image_capture(Image *img, int x, int y);     /* copy a screen area (after gfx_flush) */
+
+/* engine internals shared with g3d.c */
+typedef struct { u32 *fb; int w, y0, y1; } Band;     /* rows [y0, y1) */
+void *gfx_cmd_push(void (*exec)(const Band *, const void *), int ymin, int ymax, usize size);
+
 /* ---------------------------------------------------------------- 3D (g3d.c) */
 /* lengths in FX units, angles: 1024 per full turn */
 i64 fsin(i64 a);
 i64 fcos(i64 a);
+i64 fsin_fine(i64 a);                                /* fine angles: 1024 * 256 per turn, smooth */
+i64 fcos_fine(i64 a);
 static inline i64 fmul(i64 a, i64 b) { return (a * b) >> 16; }
 
 typedef struct { i64 x, y, z, nx, ny, nz; } Vertex;
 typedef struct { i32 a, b, c; u32 color; } Tri;
-typedef struct { int nverts, ntris; Vertex *verts; Tri *tris; } Mesh;
+typedef struct { int nverts, ntris; Vertex *verts; Tri *tris; i64 radius; } Mesh;   /* radius: computed */
 
 extern i64 g3d_focal;
-extern int g3d_tris;                                 /* triangles drawn this frame */
+extern int g3d_tris;                                 /* triangles queued this frame */
+extern int g3d_objects, g3d_culled;                  /* meshes drawn / skipped by culling this frame */
 extern i64 g3d_px, g3d_py, g3d_pz, g3d_vz;           /* last g3d_project() result */
 
 void  g3d_init(void);
 void  g3d_light(i64 x, i64 y, i64 z);
+void  g3d_fog(u32 color, i64 start, i64 end);        /* distances in FX; beyond `end` nothing is drawn */
 void  g3d_begin(void);                               /* clear the depth buffer */
-void  g3d_camera(i64 tx, i64 ty, i64 tz, i64 yaw, i64 pitch, i64 dist);
+void  g3d_camera(i64 tx, i64 ty, i64 tz, i64 yaw, i64 pitch, i64 dist);   /* orbit around a target */
+void  g3d_camera_free(i64 x, i64 y, i64 z, i64 yaw, i64 pitch);          /* stand at a point; fine angles */
 int   g3d_project(i64 x, i64 y, i64 z);
-void  g3d_draw(const Mesh *m, i64 px, i64 py, i64 pz, i64 sx, i64 sy, i64 sz, i64 rx, i64 ry);
+/* returns 0 when the mesh was outside the view and skipped */
+int   g3d_draw(const Mesh *m, i64 px, i64 py, i64 pz, i64 sx, i64 sy, i64 sz, i64 rx, i64 ry);
 Mesh *mesh_new(int maxv, int maxt);
 int   mesh_vertex(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz);
 void  mesh_tri(Mesh *m, int a, int b, int c, u32 color);
 Mesh *mesh_sphere(int stacks, int slices, u32 c1, u32 c2);
 Mesh *mesh_floor(int n, i64 size, u32 c1, u32 c2);
+Mesh *mesh_box(u32 side, u32 roof);                  /* 1x1x1, standing on y = 0 */
+void  g3d_frame_reset(void);                         /* called by the engine after each flush */
 
 /* ---------------------------------------------------------------- core (core.c) */
 extern int tough_fps;
@@ -127,8 +169,17 @@ extern i64 tough_ticks;                              /* update steps since start
 extern int tough_shot;                               /* --shot: deterministic run, saves tough_shot.bmp */
 extern int tough_fps_limit;                          /* 0 = draw as fast as possible (default) */
 extern i64 tough_alpha;                              /* FX: where this frame sits between the last two updates */
+extern i64 tough_draw_us, tough_present_us;          /* averaged cost of the last frames, microseconds */
+extern int tough_pixel_scale;                        /* screen pixels per framebuffer pixel (default 1) */
 
 void tough_set_fps_limit(int fps);                   /* 0 = unlimited; also --fps=N on the command line */
+/* The framebuffer follows the window: gfx_w = window width / scale, so read gfx_w and gfx_h every frame.
+ * scale 0 keeps the size given to tough_run and stretches it; -1 picks the scale that makes the first
+ * frame the size given to tough_run (pixel-art games). Also --scale=N; key + renders sharper, - faster.
+ * F11 toggles full screen. */
+void tough_set_pixel_scale(int scale);
+/* FPS, draw and present time, resolution, cores; returns the y below it */
+int  tough_draw_stats(int x, int y, int scale);
 
 /* blend previous and current update state for smooth drawing at any frame rate */
 static inline i64 lerp_fx(i64 prev, i64 cur, i64 t) { return prev + ((cur - prev) * t >> 16); }

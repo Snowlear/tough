@@ -1,11 +1,13 @@
 /*
- * Tough core: input state and the main loop.
+ * Tough core: input state, the thread pool and the main loop.
  *
  * The simulation runs at a fixed 60 updates per second, so game logic behaves the same on
  * every machine. Drawing is NOT tied to that rate: by default the engine draws as many frames
  * as the hardware allows, and tough_alpha tells draw() how far the current moment is between
  * the last two updates, so games can interpolate and every extra frame is a real, smoother one.
  * A frame limit is optional: tough_set_fps_limit(n) or the command line flag --fps=N.
+ *
+ * Every frame, draw() records commands; the queue is then executed by every core in parallel.
  */
 #include "tough.h"
 
@@ -14,6 +16,10 @@ i64 tough_ticks;
 int tough_shot;
 int tough_fps_limit;             /* 0 = unlimited */
 i64 tough_alpha;                 /* FX: 0 = previous update, FX = latest update */
+i64 tough_draw_us, tough_present_us;
+int tough_threads = 1;
+int tough_pixel_scale = 1;       /* native resolution; -1 = picked so the first frame is the size asked for */
+static int base_w, base_h, is_fullscreen;
 
 static u8 keys[KEY_COUNT], hits[KEY_COUNT];
 static int m_x, m_y, m_down, m_hit;
@@ -41,6 +47,113 @@ int mouse_down(void) { return m_down; }
 int mouse_hit(void) { return m_hit; }
 
 void tough_set_fps_limit(int fps) { tough_fps_limit = fps > 0 ? fps : 0; }
+void tough_set_pixel_scale(int scale) { tough_pixel_scale = scale < -1 ? -1 : scale > 16 ? 16 : scale; }
+
+/* match the framebuffer to the window (or screen); returns 0 while there is nothing to draw on */
+static int sync_size(void) {
+    int vw, vh;
+    plat_view_size(&vw, &vh);
+    if (vw <= 0 || vh <= 0) return 0;                        /* minimized */
+    if (tough_pixel_scale < 0) tough_pixel_scale = (int)max64(min64(vw / base_w, vh / base_h), 1);
+    int w = tough_pixel_scale ? (int)max64(vw / tough_pixel_scale, 1) : base_w;
+    int h = tough_pixel_scale ? (int)max64(vh / tough_pixel_scale, 1) : base_h;
+    if (w != gfx_w || h != gfx_h) {
+        if (!plat_resize_framebuffer(w, h)) return 0;
+        gfx_init(w, h);
+    }
+    return 1;
+}
+
+/* engine hotkeys, with their own edge detection (key_hit lasts until the next update step) */
+static void engine_keys(void) {
+    static u8 was[3];
+    const int k[3] = {KEY_F11, KEY_PLUS, KEY_MINUS};
+    for (int i = 0; i < 3; i++) {
+        int down = key_down(k[i]), pressed = down && !was[i];
+        was[i] = (u8)down;
+        if (!pressed) continue;
+        if (i == 0) plat_fullscreen(is_fullscreen = !is_fullscreen);
+        if (i == 1 && tough_pixel_scale > 1) tough_pixel_scale--;                     /* + : sharper */
+        if (i == 2 && tough_pixel_scale > 0 && tough_pixel_scale < 16) tough_pixel_scale++;   /* - : faster */
+    }
+}
+
+/* ---------------------------------------------------------------- thread pool
+ * A job is fn(ctx, i) for i in [0, count). Its items are claimed from `job_next`, whose high
+ * 32 bits hold the job's generation: a worker that wakes up late, still holding an older
+ * generation, can never claim an item of a newer job. */
+
+static volatile i32 job_gen;
+static volatile u64 job_next;
+static volatile i32 job_done;
+static void (*job_fn)(void *, int);
+static void *job_ctx;
+static i32 job_count;
+
+static inline void cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ volatile("yield");
+#endif
+}
+
+static void run_items(i32 gen) {
+    u64 v = __atomic_load_n(&job_next, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if ((i32)(v >> 32) != gen || (i32)(u32)v >= job_count) return;
+        if (!__atomic_compare_exchange_n(&job_next, &v, v + 1, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+        job_fn(job_ctx, (int)(u32)v);
+        __atomic_fetch_add(&job_done, 1, __ATOMIC_RELEASE);
+        v = __atomic_load_n(&job_next, __ATOMIC_ACQUIRE);
+    }
+}
+
+static void worker_main(void *arg) {
+    (void)arg;
+    i32 seen = 0;
+    for (;;) {
+        i32 gen;
+        int spins = 0;
+        while ((gen = __atomic_load_n(&job_gen, __ATOMIC_ACQUIRE)) == seen) {
+            if (++spins < 20000) cpu_relax();                /* frames come quickly: spin a little first */
+            else plat_wait(&job_gen, seen);
+        }
+        seen = gen;
+        run_items(gen);
+    }
+}
+
+void tough_parallel(void (*fn)(void *ctx, int i), void *ctx, int count) {
+    if (count <= 0) return;
+    if (tough_threads <= 1 || count == 1) {
+        for (int i = 0; i < count; i++) fn(ctx, i);
+        return;
+    }
+    i32 gen = job_gen + 1;
+    job_fn = fn;
+    job_ctx = ctx;
+    job_count = count;
+    job_done = 0;
+    __atomic_store_n(&job_next, (u64)(u32)gen << 32, __ATOMIC_RELEASE);
+    __atomic_store_n(&job_gen, gen, __ATOMIC_RELEASE);
+    plat_wake_all(&job_gen);
+    run_items(gen);                                          /* the main thread works too */
+    while (__atomic_load_n(&job_done, __ATOMIC_ACQUIRE) < count) cpu_relax();
+}
+
+static void start_threads(void) {
+    const char *arg = plat_arg("--threads=");
+    int want = arg ? (int)str_to_int(arg) : plat_cpu_count();
+    if (want > TOUGH_MAX_THREADS) want = TOUGH_MAX_THREADS;
+    tough_threads = 1;
+    for (int i = 1; i < want; i++) {
+        if (!plat_thread_start(worker_main, 0)) break;
+        tough_threads++;
+    }
+}
+
+/* ---------------------------------------------------------------- main loop */
 
 /* Wait until `deadline`: sleep while far away, then spin for precision. */
 static void wait_until(i64 deadline) {
@@ -55,15 +168,24 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
     tough_shot = plat_has_arg("--shot");
     const char *fps_arg = plat_arg("--fps=");
     if (fps_arg) tough_set_fps_limit((int)str_to_int(fps_arg));
+    const char *scale_arg = plat_arg("--scale=");
+    if (scale_arg) tough_set_pixel_scale((int)str_to_int(scale_arg));
+    base_w = w;
+    base_h = h;
     if (!plat_init(title, w, h)) return 1;
+    start_threads();
     gfx_init(w, h);
+    sync_size();
     init();
+    gfx_flush();
     int live = plat_has_arg("--live");                   /* --shot --live: real-time run, then screenshot */
     int fixed = tough_shot && !live;
     i64 last = plat_now_us(), acc = 0, fps_t = last, next_frame = last;
     int frames = 0;
     while (plat_pump()) {
         if (key_down(KEY_ESC)) break;
+        engine_keys();
+        if (!sync_size()) { plat_sleep_ms(10); last = plat_now_us(); continue; }
         i64 now = plat_now_us();
         acc = fixed ? TOUGH_STEP_US : acc + (now - last);
         last = now;
@@ -75,8 +197,14 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
             acc -= TOUGH_STEP_US;
         }
         tough_alpha = fixed ? FX : acc * FX / TOUGH_STEP_US;
+        i64 t0 = plat_now_us();
         draw();
-        plat_present(gfx_fb);
+        gfx_flush();
+        i64 t1 = plat_now_us();
+        plat_present();
+        i64 t2 = plat_now_us();
+        tough_draw_us += (t1 - t0 - tough_draw_us) / 16;        /* smoothed */
+        tough_present_us += (t2 - t1 - tough_present_us) / 16;
         frames++;
         if (now - fps_t >= 500000) {
             tough_fps = (int)((frames * 1000000LL + (now - fps_t) / 2) / (now - fps_t));
@@ -98,4 +226,29 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
         }
     }
     return 0;
+}
+
+/* ---------------------------------------------------------------- performance overlay */
+
+int tough_draw_stats(int x, int y, int scale) {
+    int line = 6 * scale + scale;
+    int tx = gfx_text_shadow(x, y, "FPS ", scale, 0xF6AE2D);
+    gfx_text_shadow(tx, y, str_int(tough_fps), scale, 0xFFFFFF);
+    y += line;
+    tx = gfx_text_shadow(x, y, "DRAW ", scale, 0xF6AE2D);
+    tx = gfx_text_shadow(tx, y, str_fixed(tough_draw_us, 2, 1000), scale, 0xFFFFFF);
+    gfx_text_shadow(tx, y, " MS", scale, 0xB9C3F0);
+    y += line;
+    tx = gfx_text_shadow(x, y, "SHOW ", scale, 0xF6AE2D);
+    tx = gfx_text_shadow(tx, y, str_fixed(tough_present_us, 2, 1000), scale, 0xFFFFFF);
+    gfx_text_shadow(tx, y, " MS", scale, 0xB9C3F0);
+    y += line;
+    tx = gfx_text_shadow(x, y, str_int(gfx_w), scale, 0xFFFFFF);
+    tx = gfx_text_shadow(tx, y, "X", scale, 0xB9C3F0);
+    tx = gfx_text_shadow(tx, y, str_int(gfx_h), scale, 0xFFFFFF);
+    tx = gfx_text_shadow(tx, y, "  CORES ", scale, 0xF6AE2D);
+    gfx_text_shadow(tx, y, str_int(tough_threads), scale, 0xFFFFFF);
+    y += line;
+    gfx_text_shadow(x, y, tough_fps_limit ? "LIMIT 60" : "UNLIMITED", scale, 0x8AC926);
+    return y + line;
 }

@@ -1,14 +1,112 @@
-/* Tough 2D: software rendering into a 32-bit 0xRRGGBB framebuffer, bitmap font, BMP export. */
+/*
+ * Tough 2D: a deferred, multi-core software renderer for a 32-bit 0xRRGGBB framebuffer.
+ *
+ * gfx_* calls only record commands. gfx_flush() sorts them into horizontal bands of
+ * BAND_ROWS rows and hands the bands to every core (tough_parallel); each band runs its
+ * commands in recorded order, clipped to its rows, so the result is identical to drawing
+ * everything one by one, but no two threads ever touch the same pixel.
+ */
 #include "tough.h"
+
+#define BAND_ROWS 8
+
+typedef u32 v8u __attribute__((ext_vector_type(8), aligned(4)));   /* 8 pixels, unaligned access */
 
 u32 *gfx_fb;
 int gfx_w, gfx_h;
 
+typedef struct { void (*exec)(const Band *, const void *); i32 ymin, ymax; u32 off; } Cmd;
+
+static Cmd *cmds;
+static int ncmds, cmd_cap;
+static u8 *arena;
+static usize arena_used, arena_cap;
+static u32 *bin_start, *bin_items;
+static usize bin_items_cap;
+static int bin_cap;
+static u8 scratch[1 << 16];          /* target for commands that are fully off-screen */
+
 void gfx_init(int w, int h) {
     gfx_w = w;
     gfx_h = h;
-    gfx_fb = (u32 *)plat_alloc((usize)w * h * 4);
+    gfx_fb = plat_framebuffer();
 }
+
+/* ---------------------------------------------------------------- command queue */
+
+static void *grow(void *old, usize old_size, usize new_size) {
+    void *p = plat_alloc(new_size);
+    if (old && p) mem_copy(p, old, old_size);
+    return p;                        /* the old block is simply dropped; growth is rare */
+}
+
+void *gfx_cmd_push(void (*exec)(const Band *, const void *), int ymin, int ymax, usize size) {
+    if (ymin < 0) ymin = 0;
+    if (ymax >= gfx_h) ymax = gfx_h - 1;
+    size = (size + 15) & ~(usize)15;
+    if (ymin > ymax || size > sizeof scratch) return scratch;
+    if (ncmds == cmd_cap) {
+        int ncap = cmd_cap ? cmd_cap * 2 : 4096;
+        cmds = grow(cmds, sizeof(Cmd) * (usize)cmd_cap, sizeof(Cmd) * (usize)ncap);
+        cmd_cap = ncap;
+    }
+    if (arena_used + size > arena_cap) {
+        usize ncap = arena_cap ? arena_cap * 2 : (1 << 20);
+        while (ncap < arena_used + size) ncap *= 2;
+        arena = grow(arena, arena_used, ncap);
+        arena_cap = ncap;
+    }
+    Cmd *c = &cmds[ncmds++];
+    c->exec = exec;
+    c->ymin = ymin;
+    c->ymax = ymax;
+    c->off = (u32)arena_used;
+    arena_used += size;
+    return arena + c->off;
+}
+
+static void band_job(void *ctx, int i) {
+    (void)ctx;
+    Band b = {gfx_fb, gfx_w, i * BAND_ROWS, (int)min64((i + 1) * BAND_ROWS, gfx_h)};
+    for (u32 k = bin_start[i]; k < bin_start[i + 1]; k++) {
+        const Cmd *c = &cmds[bin_items[k]];
+        c->exec(&b, arena + c->off);
+    }
+}
+
+void gfx_flush(void) {
+    if (ncmds == 0) { g3d_frame_reset(); return; }
+    int nb = (gfx_h + BAND_ROWS - 1) / BAND_ROWS;
+    if (nb + 1 > bin_cap) {
+        bin_cap = nb + 1;
+        bin_start = plat_alloc(sizeof(u32) * (usize)bin_cap);
+    }
+    /* bin the commands by band: count, prefix sum, fill (keeps recorded order inside a band) */
+    mem_set(bin_start, 0, sizeof(u32) * (usize)(nb + 1));
+    usize total = 0;
+    for (int k = 0; k < ncmds; k++) {
+        int b0 = cmds[k].ymin / BAND_ROWS, b1 = cmds[k].ymax / BAND_ROWS;
+        for (int b = b0; b <= b1; b++) bin_start[b + 1]++;
+        total += (usize)(b1 - b0 + 1);
+    }
+    if (total > bin_items_cap) {
+        bin_items_cap = total * 2;
+        bin_items = plat_alloc(sizeof(u32) * bin_items_cap);
+    }
+    for (int b = 0; b < nb; b++) bin_start[b + 1] += bin_start[b];
+    static u32 *fill;
+    static int fill_cap;
+    if (nb > fill_cap) { fill_cap = nb; fill = plat_alloc(sizeof(u32) * (usize)nb); }
+    mem_copy(fill, bin_start, sizeof(u32) * (usize)nb);
+    for (int k = 0; k < ncmds; k++)
+        for (int b = cmds[k].ymin / BAND_ROWS; b <= cmds[k].ymax / BAND_ROWS; b++) bin_items[fill[b]++] = (u32)k;
+    tough_parallel(band_job, 0, nb);
+    ncmds = 0;
+    arena_used = 0;
+    g3d_frame_reset();
+}
+
+/* ---------------------------------------------------------------- helpers */
 
 u32 rgb(i64 r, i64 g, i64 b) {
     return (u32)(clamp64(r, 0, 255) << 16 | clamp64(g, 0, 255) << 8 | clamp64(b, 0, 255));
@@ -20,59 +118,109 @@ u32 gfx_lerp_color(u32 a, u32 b, i64 t, i64 tmax) {
     return rgb(ar + (br - ar) * t / tmax, ag + (bg - ag) * t / tmax, ab + (bb - ab) * t / tmax);
 }
 
-void gfx_clear(u32 color) { mem_fill32(gfx_fb, color, (usize)gfx_w * gfx_h); }
+static inline int row_lo(const Band *b, int y) { return y > b->y0 ? y : b->y0; }
+static inline int row_hi(const Band *b, int y) { return y < b->y1 - 1 ? y : b->y1 - 1; }
 
-void gfx_pixel(int x, int y, u32 color) {
-    if (x >= 0 && y >= 0 && x < gfx_w && y < gfx_h) gfx_fb[y * gfx_w + x] = color;
-}
-
-void gfx_hline(int x0, int x1, int y, u32 color) {
-    if (y < 0 || y >= gfx_h) return;
+static void fill_span(const Band *b, int y, int x0, int x1, u32 color) {
     if (x0 < 0) x0 = 0;
-    if (x1 >= gfx_w) x1 = gfx_w - 1;
-    if (x0 > x1) return;
-    mem_fill32(gfx_fb + y * gfx_w + x0, color, (usize)(x1 - x0 + 1));
+    if (x1 >= b->w) x1 = b->w - 1;
+    if (x0 <= x1) mem_fill32(b->fb + y * b->w + x0, color, (usize)(x1 - x0 + 1));
 }
 
+/* ---------------------------------------------------------------- clear / copy / rect */
+
+typedef struct { u32 color; } ClearCmd;
+static void exec_clear(const Band *b, const void *p) {
+    const ClearCmd *c = p;
+    mem_fill32(b->fb + b->y0 * b->w, c->color, (usize)(b->y1 - b->y0) * b->w);
+}
+void gfx_clear(u32 color) {
+    ClearCmd *c = gfx_cmd_push(exec_clear, 0, gfx_h - 1, sizeof *c);
+    c->color = color;
+}
+
+typedef struct { const u32 *src; } CopyCmd;
+static void exec_copy(const Band *b, const void *p) {
+    const CopyCmd *c = p;
+    mem_copy(b->fb + b->y0 * b->w, c->src + b->y0 * b->w, (usize)(b->y1 - b->y0) * b->w * 4);
+}
+void gfx_copy(const u32 *pixels) {
+    CopyCmd *c = gfx_cmd_push(exec_copy, 0, gfx_h - 1, sizeof *c);
+    c->src = pixels;
+}
+
+typedef struct { i32 x, y, w, h; u32 color; } RectCmd;
+static void exec_rect(const Band *b, const void *p) {
+    const RectCmd *c = p;
+    for (int y = row_lo(b, c->y), y1 = row_hi(b, c->y + c->h - 1); y <= y1; y++)
+        fill_span(b, y, c->x, c->x + c->w - 1, c->color);
+}
 void gfx_rect(int x, int y, int w, int h, u32 color) {
-    for (int yy = y; yy < y + h; yy++) gfx_hline(x, x + w - 1, yy, color);
+    if (w <= 0 || h <= 0 || x >= gfx_w || x + w <= 0) return;
+    RectCmd *c = gfx_cmd_push(exec_rect, y, y + h - 1, sizeof *c);
+    c->x = x; c->y = y; c->w = w; c->h = h; c->color = color;
 }
+void gfx_hline(int x0, int x1, int y, u32 color) { gfx_rect(x0, y, x1 - x0 + 1, 1, color); }
+void gfx_pixel(int x, int y, u32 color) { gfx_rect(x, y, 1, 1, color); }
 
+typedef struct { i32 y0, y1; u32 top, bottom; } GradCmd;
+static void exec_grad(const Band *b, const void *p) {
+    const GradCmd *c = p;
+    for (int y = row_lo(b, c->y0), y1 = row_hi(b, c->y1 - 1); y <= y1; y++)
+        fill_span(b, y, 0, b->w - 1, gfx_lerp_color(c->top, c->bottom, y - c->y0, c->y1 - c->y0));
+}
 void gfx_vgradient(int y0, int y1, u32 top, u32 bottom) {
-    for (int y = y0; y < y1; y++) gfx_hline(0, gfx_w - 1, y, gfx_lerp_color(top, bottom, y - y0, y1 - y0));
+    if (y1 <= y0) return;
+    GradCmd *c = gfx_cmd_push(exec_grad, y0, y1 - 1, sizeof *c);
+    c->y0 = y0; c->y1 = y1; c->top = top; c->bottom = bottom;
 }
 
-void gfx_circle(int cx, int cy, int r, u32 color) {
-    for (int dy = -r; dy <= r; dy++) {
-        int hw = (int)isqrt((i64)r * r - (i64)dy * dy);
-        gfx_hline(cx - hw, cx + hw, cy + dy, color);
+/* ---------------------------------------------------------------- circles, shadows, balls */
+
+typedef struct { i32 cx, cy, r; u32 color; } CircleCmd;
+static void exec_circle(const Band *b, const void *p) {
+    const CircleCmd *c = p;
+    for (int y = row_lo(b, c->cy - c->r), y1 = row_hi(b, c->cy + c->r); y <= y1; y++) {
+        i64 dy = y - c->cy;
+        int hw = (int)isqrt((i64)c->r * c->r - dy * dy);
+        fill_span(b, y, c->cx - hw, c->cx + hw, c->color);
     }
 }
+void gfx_circle(int cx, int cy, int r, u32 color) {
+    if (r <= 0) return;
+    CircleCmd *c = gfx_cmd_push(exec_circle, cy - r, cy + r, sizeof *c);
+    c->cx = cx; c->cy = cy; c->r = r; c->color = color;
+}
 
-void gfx_shadow(int cx, int cy, int rx, int ry, int alpha) {
-    if (rx <= 0 || ry <= 0) return;
-    u32 keep = (u32)(256 - alpha);
-    for (int dy = -ry; dy <= ry; dy++) {
-        int y = cy + dy;
-        if (y < 0 || y >= gfx_h) continue;
-        int hw = (int)(rx * isqrt((i64)ry * ry - (i64)dy * dy) / ry);
-        int x0 = (int)max64(cx - hw, 0), x1 = (int)min64(cx + hw, gfx_w - 1);
-        for (u32 *p = gfx_fb + y * gfx_w + x0, *end = gfx_fb + y * gfx_w + x1; p <= end; p++) {
-            u32 c = *p;
-            *p = ((c & 0xFF00FF) * keep >> 8 & 0xFF00FF) | ((c & 0xFF00) * keep >> 8 & 0xFF00);
+typedef struct { i32 cx, cy, rx, ry, alpha; } ShadowCmd;
+static void exec_shadow(const Band *b, const void *p) {
+    const ShadowCmd *c = p;
+    u32 keep = (u32)(256 - c->alpha);
+    for (int y = row_lo(b, c->cy - c->ry), y1 = row_hi(b, c->cy + c->ry); y <= y1; y++) {
+        i64 dy = y - c->cy;
+        int hw = (int)(c->rx * isqrt((i64)c->ry * c->ry - dy * dy) / c->ry);
+        int x0 = (int)max64(c->cx - hw, 0), x1 = (int)min64(c->cx + hw, b->w - 1);
+        for (u32 *q = b->fb + y * b->w + x0, *end = b->fb + y * b->w + x1; q <= end; q++) {
+            u32 v = *q;
+            *q = ((v & 0xFF00FF) * keep >> 8 & 0xFF00FF) | ((v & 0xFF00) * keep >> 8 & 0xFF00);
         }
     }
 }
+void gfx_shadow(int cx, int cy, int rx, int ry, int alpha) {
+    if (rx <= 0 || ry <= 0) return;
+    ShadowCmd *c = gfx_cmd_push(exec_shadow, cy - ry, cy + ry, sizeof *c);
+    c->cx = cx; c->cy = cy; c->rx = rx; c->ry = ry; c->alpha = alpha;
+}
 
-void gfx_ball(int cx, int cy, int r, u32 color) {
-    if (r <= 0) return;
-    i64 cr = color >> 16 & 255, cg = color >> 8 & 255, cb = color & 255;
+static void exec_ball(const Band *b, const void *p) {
+    const CircleCmd *c = p;
+    int cx = c->cx, cy = c->cy, r = c->r;
+    i64 cr = c->color >> 16 & 255, cg = c->color >> 8 & 255, cb = c->color & 255;
     i64 r2 = (i64)r * r, lx = cx - r * 2 / 5, ly = cy - r * 2 / 5, ll = r2 * 3, spec = r2 / 14 + 1;
-    int y1 = (int)min64(cy + r, gfx_h - 1);
-    for (int y = (int)max64(cy - r, 0); y <= y1; y++) {
+    for (int y = row_lo(b, cy - r), y1 = row_hi(b, cy + r); y <= y1; y++) {
         i64 dy = y - cy, ey = y - ly;
         int hw = (int)isqrt(r2 - dy * dy);
-        int x1 = (int)min64(cx + hw, gfx_w - 1);
+        int x1 = (int)min64(cx + hw, b->w - 1);
         for (int x = (int)max64(cx - hw, 0); x <= x1; x++) {
             i64 ex = x - lx, dx = x - cx, d = ex * ex + ey * ey;
             i64 k = 270 - d * 230 / ll;
@@ -83,9 +231,71 @@ void gfx_ball(int cx, int cy, int r, u32 color) {
                 i64 s = (spec - d) * 230 / spec;
                 rr += s; gg += s; bb += s;
             }
-            gfx_fb[y * gfx_w + x] = rgb(rr, gg, bb);
+            b->fb[y * b->w + x] = rgb(rr, gg, bb);
         }
     }
+}
+void gfx_ball(int cx, int cy, int r, u32 color) {
+    if (r <= 0) return;
+    CircleCmd *c = gfx_cmd_push(exec_ball, cy - r, cy + r, sizeof *c);
+    c->cx = cx; c->cy = cy; c->r = r; c->color = color;
+}
+
+/* ---------------------------------------------------------------- sprites */
+
+Image *image_new(int w, int h) {
+    Image *img = plat_alloc(sizeof *img);
+    img->w = w;
+    img->h = h;
+    img->px = plat_alloc((usize)w * h * 4);
+    return img;
+}
+
+void image_capture(Image *img, int x, int y) {
+    for (int j = 0; j < img->h; j++)
+        for (int i = 0; i < img->w; i++) {
+            int sx = x + i, sy = y + j;
+            u32 c = sx >= 0 && sy >= 0 && sx < gfx_w && sy < gfx_h ? gfx_fb[sy * gfx_w + sx] : 0;
+            img->px[j * img->w + i] = 0xFF000000u | (c & 0xFFFFFF);
+        }
+    img->opaque = 1;
+}
+
+static inline u32 blend(u32 s, u32 d) {
+    u32 a = s >> 24;
+    a += a >> 7;                                            /* 0..256 */
+    u32 ia = 256 - a;
+    return (((s & 0xFF00FF) * a + (d & 0xFF00FF) * ia) >> 8 & 0xFF00FF) |
+           (((s & 0xFF00) * a + (d & 0xFF00) * ia) >> 8 & 0xFF00);
+}
+
+typedef struct { const Image *img; i32 x, y; } SpriteCmd;
+static void exec_sprite(const Band *b, const void *p) {
+    const SpriteCmd *c = p;
+    const Image *img = c->img;
+    int x0 = (int)max64(c->x, 0), x1 = (int)min64(c->x + img->w - 1, b->w - 1);
+    if (x0 > x1) return;
+    for (int y = row_lo(b, c->y), y1 = row_hi(b, c->y + img->h - 1); y <= y1; y++) {
+        const u32 *s = img->px + (y - c->y) * img->w + (x0 - c->x);
+        u32 *d = b->fb + y * b->w + x0;
+        int n = x1 - x0 + 1;
+        if (img->opaque) { mem_copy(d, s, (usize)n * 4); continue; }
+        int i = 0;
+        for (; i + 8 <= n; i += 8) {                         /* 8 pixels per step */
+            v8u sv = *(const v8u *)(s + i), dv = *(v8u *)(d + i);
+            v8u a = sv >> 24;
+            a += a >> 7;
+            v8u ia = 256 - a;
+            *(v8u *)(d + i) = (((sv & 0xFF00FF) * a + (dv & 0xFF00FF) * ia) >> 8 & 0xFF00FF) |
+                              (((sv & 0xFF00) * a + (dv & 0xFF00) * ia) >> 8 & 0xFF00);
+        }
+        for (; i < n; i++) d[i] = blend(s[i], d[i]);
+    }
+}
+void gfx_sprite(const Image *img, int x, int y) {
+    if (!img || x >= gfx_w || x + img->w <= 0) return;
+    SpriteCmd *c = gfx_cmd_push(exec_sprite, y, y + img->h - 1, sizeof *c);
+    c->img = img; c->x = x; c->y = y;
 }
 
 /* ---------------------------------------------------------------- 3x5 font, 5 rows of 3 bits */
@@ -98,8 +308,9 @@ static const u16 font_az[26] = {
 static const u16 font_09[10] = {
     G(7,5,5,5,7), G(2,6,2,2,7), G(6,1,2,4,7), G(6,1,2,1,6), G(5,5,7,1,1),
     G(7,4,6,1,6), G(3,4,7,5,7), G(7,1,2,2,2), G(7,5,7,5,7), G(7,5,7,1,6)};
-static const char font_sym[] = ":.-!/+";
-static const u16 font_symg[6] = {G(0,2,0,2,0), G(0,0,0,0,2), G(0,0,7,0,0), G(2,2,2,0,2), G(1,1,2,4,4), G(0,2,7,2,0)};
+static const char font_sym[] = ":.-!/+=()";
+static const u16 font_symg[9] = {G(0,2,0,2,0), G(0,0,0,0,2), G(0,0,7,0,0), G(2,2,2,0,2), G(1,1,2,4,4),
+                                 G(0,2,7,2,0), G(0,7,0,7,0), G(1,2,2,2,1), G(4,2,2,2,4)};
 #undef G
 
 static u16 glyph(char c) {
@@ -111,13 +322,28 @@ static u16 glyph(char c) {
     return 0;
 }
 
-int gfx_text(int x, int y, const char *s, int scale, u32 color) {
-    for (; *s; s++, x += 4 * scale) {
-        u16 g = glyph(*s);
-        for (int i = 0; i < 15; i++)
-            if (g >> (14 - i) & 1) gfx_rect(x + i % 3 * scale, y + i / 3 * scale, scale, scale, color);
+typedef struct { i32 x, y, scale; u32 color; char text[]; } TextCmd;
+static void exec_text(const Band *b, const void *p) {
+    const TextCmd *c = p;
+    int s = c->scale, x = c->x;
+    for (const char *t = c->text; *t; t++, x += 4 * s) {
+        u16 g = glyph(*t);
+        if (!g) continue;
+        for (int i = 0; i < 15; i++) {
+            if (!(g >> (14 - i) & 1)) continue;
+            int px = x + i % 3 * s, py = c->y + i / 3 * s;
+            for (int y = row_lo(b, py), y1 = row_hi(b, py + s - 1); y <= y1; y++)
+                fill_span(b, y, px, px + s - 1, c->color);
+        }
     }
-    return x;
+}
+
+int gfx_text(int x, int y, const char *s, int scale, u32 color) {
+    usize n = str_len(s);
+    TextCmd *c = gfx_cmd_push(exec_text, y, y + 5 * scale - 1, sizeof *c + n + 1);
+    c->x = x; c->y = y; c->scale = scale; c->color = color;
+    mem_copy(c->text, s, n + 1);                            /* s may be a reused static buffer */
+    return x + (int)n * 4 * scale;
 }
 
 int gfx_text_shadow(int x, int y, const char *s, int scale, u32 color) {

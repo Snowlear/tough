@@ -1,11 +1,14 @@
 # Build a Tough game with the Zig C compiler (used only as a compiler: no libc, no libraries).
-#   .\build.ps1                                  -> build\bounce3d.exe (Windows)
-#   .\build.ps1 examples\bounce.c -Run
+#   .\build.ps1                                  -> build\windows-x64\bounce3d.exe
+#   .\build.ps1 examples\city.c -Run
+#   .\build.ps1 examples\city.c -Run -RunArgs "--threads=1"
 #   .\build.ps1 examples\bounce3d.c -Target linux-arm64     (Raspberry Pi 3/4/5, 64-bit OS)
 #   .\build.ps1 -All                             -> every example for every target
+#   -Cpu baseline                                -> x86-64 builds for CPUs older than 2013 (no AVX2)
 param([string]$Source = "examples\bounce3d.c",
       [ValidateSet("windows-x64", "windows-arm64", "linux-x64", "linux-arm64")][string]$Target = "windows-x64",
-      [switch]$Run, [switch]$All)
+      [ValidateSet("modern", "baseline")][string]$Cpu = "modern",
+      [string[]]$RunArgs = @(), [switch]$Run, [switch]$All)
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 
@@ -18,20 +21,22 @@ if (-not $zig) { throw "zig not found: winget install zig.zig" }
 function Build-One($src, $target) {
     $name = [IO.Path]::GetFileNameWithoutExtension($src)
     $engine = "base", "core", "gfx", "g3d" | ForEach-Object { Join-Path $root "engine\$_.c" }
-    $common = "-O2", "-std=c11", "-ffreestanding", "-nostdlib", "-fno-stack-protector", "-fno-builtin",
+    $common = "-O3", "-std=c11", "-ffreestanding", "-nostdlib", "-fno-stack-protector", "-fno-builtin",
               "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", (Join-Path $root "engine")
     if ($target -like "windows-*") {
         $arch = if ($target -eq "windows-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $root "build\$target\$name.exe"
         $plat = Join-Path $root "engine\platform_win32.c"
         $extra = "-target", "$arch-windows-gnu", "-mno-stack-arg-probe", "-Wl,--subsystem,windows",
-                 "-Wl,--entry,tough_entry", "-lkernel32", "-luser32", "-lgdi32", "-lwinmm"
+                 "-Wl,--entry,tough_entry", "-lkernel32", "-luser32", "-lgdi32", "-lwinmm",
+                 "-lapi-ms-win-core-synch-l1-2-0"
     } else {
         $arch = if ($target -eq "linux-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $root "build\$target\$name"
         $plat = Join-Path $root "engine\platform_linux.c"
         $extra = "-target", "$arch-linux-none", "-static", "-fno-pie", "-no-pie", "-s", "-Wl,--gc-sections"
     }
+    if ($arch -eq "x86_64") { $extra += "-mcpu=" + $(if ($Cpu -eq "modern") { "x86_64_v3" } else { "x86_64" }) }
     New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
     & $zig cc @common @extra @engine $plat (Join-Path $root $src) -o $out
     if ($LASTEXITCODE -ne 0) { throw "build failed: $src ($target)" }
@@ -46,4 +51,4 @@ if ($All) {
     exit 0
 }
 $exe = Build-One $Source $Target
-if ($Run) { & $exe }
+if ($Run) { & $exe @RunArgs }

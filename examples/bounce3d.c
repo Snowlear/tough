@@ -10,7 +10,6 @@
 #define GRAVITY 380          /* FX per step^2 */
 
 static Mesh *floor_mesh, *ball_mesh;
-static u32 *bg;
 static i64 px, py, pz, vx, vy, vz, spin_x, spin_y, squash, yaw = 140, pitch = -80;
 static int rest, manual;
 /* state at the previous update, for drawing between updates */
@@ -40,9 +39,6 @@ static void init(void) {
     g3d_init();
     floor_mesh = mesh_floor(10, FX, 0xE7E2F0, 0x5B4E8C);
     ball_mesh = mesh_sphere(14, 20, 0xF2F2F2, 0xE94F37);
-    gfx_vgradient(0, H, 0x10142C, 0x7A8CC8);
-    bg = plat_alloc(W * H * 4);
-    mem_copy(bg, gfx_fb, W * H * 4);
     reset();
 }
 
@@ -82,7 +78,7 @@ static void update(void) {
 static void draw(void) {
     i64 x3 = TOUGH_LERP(ppx, px), y3 = TOUGH_LERP(ppy, py), z3 = TOUGH_LERP(ppz, pz);
     i64 sq = TOUGH_LERP(psquash, squash), pt = TOUGH_LERP(ppitch, pitch);
-    mem_copy(gfx_fb, bg, W * H * 4);
+    gfx_vgradient(0, gfx_h, 0x10142C, 0x7A8CC8);
     g3d_begin();
     g3d_camera(0, FX / 2, 0, TOUGH_LERP(pyaw, yaw), pt, 11 * FX);
     g3d_draw(floor_mesh, 0, 0, 0, FX, FX, FX, 0, 0);
@@ -98,15 +94,12 @@ static void draw(void) {
     g3d_draw(ball_mesh, x3, y3 - fmul(RADIUS, sq), z3, stretch, flat, stretch,
              TOUGH_LERP(pspin_x, spin_x) >> 8, TOUGH_LERP(pspin_y, spin_y) >> 8);
 
-    gfx_text_shadow(14, 12, "TOUGH ENGINE 3D", 3, 0xFFFFFF);
-    gfx_text_shadow(14, 34, "Z-BUFFER  /  GOURAUD  /  16.16 FIXED POINT  /  NO LIBC", 1, 0xB9C3F0);
-    int x = gfx_text_shadow(W - 150, 12, "FPS ", 2, 0xF6AE2D);
-    gfx_text_shadow(x, 12, str_int(tough_fps), 2, 0xFFFFFF);
-    x = gfx_text_shadow(W - 150, 28, "TRIS ", 2, 0xF6AE2D);
-    gfx_text_shadow(x, 28, str_int(g3d_tris), 2, 0xFFFFFF);
-    gfx_text_shadow(W - 150, 44, tough_fps_limit ? "LIMIT 60" : "UNLIMITED", 2, 0x8AC926);
-    const char *hint = "ARROWS: CAMERA  SPACE: KICK  F: FPS LIMIT  R: RESET  ESC: QUIT";
-    gfx_text_shadow((W - gfx_text_width(hint, 2)) / 2, H - 22, hint, 2, 0xD8D0F0);
+    int ts = (int)max64(gfx_h / 240, 2);                 /* text size follows the resolution */
+    gfx_text_shadow(14, 12, "TOUGH ENGINE 3D", ts + 1, 0xFFFFFF);
+    gfx_text_shadow(14, 14 + 6 * (ts + 1), "Z-BUFFER  /  GOURAUD  /  SIMD  /  ALL CORES  /  NO LIBC", ts - 1, 0xB9C3F0);
+    tough_draw_stats(gfx_w - 76 * ts, 12, ts);
+    const char *hint = "ARROWS: CAMERA  SPACE: KICK  F: FPS LIMIT  +/-: RESOLUTION  F11: FULL SCREEN";
+    gfx_text_shadow((gfx_w - gfx_text_width(hint, ts)) / 2, gfx_h - 8 * ts, hint, ts, 0xD8D0F0);
 }
 
 int tough_main(void) { return tough_run("Tough - 3D Bouncing Ball", W, H, init, update, draw); }
