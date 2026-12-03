@@ -169,10 +169,11 @@ static const char shader_src[] =
     "  float3 L = normalize(float3(dot(V0, lightw.xyz), dot(V1, lightw.xyz), dot(V2, lightw.xyz)));\n"
     "  float3 V = normalize(-v.vpos), R = reflect(-V, n);\n"
     "  float up = dot(R, float3(V0.y, V1.y, V2.y));\n"               /* the reflection's world height */
-    "  float3 sky = lerp(float3(0.60, 0.73, 0.86), float3(0.34, 0.54, 0.80), saturate(up * 1.6));\n"
+    "  float day = saturate(ambient / 190 + sun * 0.25);\n"           /* at night the sea goes dark */
+    "  float3 sky = lerp(float3(0.60, 0.73, 0.86), float3(0.34, 0.54, 0.80), saturate(up * 1.6)) * day;\n"
     "  float fres = 0.02 + 0.98 * pow(1 - saturate(dot(n, V)), 5);\n"
     "  float amb = ambient / 256, diff = amb + max(dot(nw, normalize(lightw.xyz)), 0) * (1 - amb) * sun;\n"
-    "  float3 body = v.base * (0.6 + 0.4 * diff) * (1 + saturate(v.wave.x) * 0.12);\n"
+    "  float3 body = v.base * (0.6 + 0.4 * diff) * (1 + saturate(v.wave.x) * 0.12) * day;\n"
     "  float rl = saturate(dot(R, L));\n"
     "  float3 c = lerp(body, sky, saturate(fres) * 0.72);\n"
     "  c += float3(1.0, 0.96, 0.86) * (pow(rl, 420) * 3.0 + pow(rl, 60) * 0.16) * sun;\n"
