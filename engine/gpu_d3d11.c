@@ -64,7 +64,7 @@ static const GUID IID_Texture2D = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48
 /* ---------------------------------------------------------------- shaders (ours) */
 static const char shader_src[] =
     "cbuffer P : register(b0) { float2 inv_size; float2 focal; float near_z; float fog_s; float fog_e;\n"
-    "                           float ambient; float4 fog_color; };\n"
+    "                           float ambient; float4 fog_color; float time; float3 pad_; };\n"
     "Texture2D atlas : register(t0);\n"
     "Texture2D screen : register(t1);\n"
     "SamplerState pt : register(s0);\n"
@@ -103,23 +103,69 @@ static const char shader_src[] =
     "SamplerState aniso : register(s1);\n"
     "struct MV { float3 pos : POSITION; float3 nrm : NORMAL; float4 col : COLOR; float2 uv : TEXCOORD0; uint ax : AXES;\n"
     "            float4 r0 : INST0; float4 r1 : INST1; float4 r2 : INST2; float4 lt : INST3; float4 tint : INST4;\n"
-    "            float4 sc : INST5; };\n"
+    "            float4 sc : INST5; float4 wd : INST6; };\n"
     "struct MO { float4 pos : SV_Position; float3 base : COLOR; float fog : FOG; float2 uv : TEXCOORD0;\n"
-    "            nointerpolation float tex : TEX; nointerpolation float4 rect : RECT; };\n"
-    "MO vs3d(MV v) { float4 p = float4(v.pos, 1);\n"
+    "            nointerpolation float tex : TEX; nointerpolation float4 rect : RECT;\n"
+    "            float3 vpos : VPOS; float3 wpos : WPOS; float3 wn : WNRM; float2 wave : WAVE;\n"
+    "            nointerpolation float mat : MAT; nointerpolation float3 vx : VX; nointerpolation float3 vy : VY;\n"
+    "            nointerpolation float3 vz : VZ; nointerpolation float3 lw : LW; };\n"
+    /* Water: six trains of waves heading for the shore (deep water: speed from the wavelength), summed
+       in the vertex shader; ripples, reflection of the sky (Fresnel), the sun's glitter, whitecaps and
+       the surf in the shallows per pixel. */
+    "static const float4 WD[6] = { float4(-0.16, -0.99, 27, 0.15), float4(0.38, -0.92, 16, 0.085),\n"
+    "  float4(-0.58, -0.81, 9.5, 0.05), float4(0.12, -0.99, 5.8, 0.026), float4(0.83, -0.56, 3.6, 0.013),\n"
+    "  float4(-0.9, -0.44, 2.3, 0.007) };\n"
+    "float3 waves(float2 p, float t) { float h = 0, gx = 0, gz = 0;\n"
+    "  [unroll] for (int i = 0; i < 6; i++) { float k = 6.2831853 / WD[i].z, w = sqrt(9.81 * k);\n"
+    "    float s, c; sincos(k * dot(WD[i].xy, p) - w * t + i * 1.7, s, c);\n"
+    "    h += WD[i].w * s; gx += WD[i].w * k * WD[i].x * c; gz += WD[i].w * k * WD[i].y * c; }\n"
+    "  return float3(h, gx, gz); }\n"
+    "float hash2(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }\n"
+    "float vnoise2(float2 p) { float2 i = floor(p), f = frac(p); f = f * f * (3 - 2 * f);\n"
+    "  return lerp(lerp(hash2(i), hash2(i + float2(1, 0)), f.x), lerp(hash2(i + float2(0, 1)), hash2(i + 1), f.x), f.y); }\n"
+    "MO vs3d(MV v) { MO o; float3 pos = v.pos, wn = float3(0, 1, 0);\n"
+    "  o.wpos = v.pos + v.wd.xyz; o.wave = float2(0, 0); o.mat = v.wd.w;\n"
+    "  if (v.wd.w > 0.5) { float3 w = waves(o.wpos.xz, time) * v.uv.x;\n"
+    "    pos.y += w.x; o.wpos.y += w.x; wn = normalize(float3(-w.y, 1, -w.z)); o.wave = float2(w.x / 0.3, v.uv.y); }\n"
+    "  float4 p = float4(pos, 1);\n"
     "  float3 vp = float3(dot(v.r0, p), dot(v.r1, p), dot(v.r2, p));\n"
-    "  MO o; o.pos = float4(vp.x * focal.x, vp.y * focal.y, near_z, vp.z);\n"
+    "  o.pos = float4(vp.x * focal.x, vp.y * focal.y, near_z, vp.z);\n"
+    "  o.vpos = vp; o.wn = wn; o.vx = v.r0.xyz; o.vy = v.r1.xyz; o.vz = v.r2.xyz; o.lw = v.lt.xyz;\n"
     "  float l = min(ambient + max(dot(v.nrm, v.lt.xyz), 0) * (256 - ambient), 256);\n"
-    "  o.base = v.col.rgb * v.tint.rgb * l / 256;\n"
+    "  o.base = v.wd.w > 0.5 ? v.col.rgb * v.tint.rgb : v.col.rgb * v.tint.rgb * l / 256;\n"
     "  o.fog = vp.z;\n"                               /* depth; fog per pixel, right on big triangles too */
     "  float4 s = float4(v.sc.xyz, 1);\n"
     "  o.uv = float2(v.uv.x * s[v.ax & 3], v.uv.y * s[(v.ax >> 2) & 3]);\n"
     "  o.tex = (v.lt.w > 0.5 && (v.ax & 16) == 0) ? 1 : 0;\n"
     "  uint tx = (uint)max(v.lt.w, 1), ty = (uint)max(v.sc.w, 1), t = (v.ax >> 8) & 255;\n"
     "  o.rect = float4((float)(t % tx) / tx, (float)(t / tx % ty) / ty, 1.0 / tx, 1.0 / ty); return o; }\n"
+    "float3 water(MO v) { float t = time; float2 p = v.wpos.xz, g = float2(0, 0);\n"
+    "  [unroll] for (int i = 0; i < 4; i++) { float a = i * 2.39996 + 0.6, k = 6.2831853 / (1.1 + i * 0.63);\n"
+    "    float2 d = float2(cos(a), sin(a)); g += d * cos(k * dot(d, p) - sqrt(9.81 * k) * t + i * 3.1) * k * 0.0045; }\n"
+    "  float near = saturate(1 - v.vpos.z / 450); g *= near;\n"                /* ripples fade: no shimmer far off */
+    "  float3 nw = normalize(v.wn + float3(-g.x, 0, -g.y));\n"
+    "  float3 n = normalize(float3(dot(v.vx, nw), dot(v.vy, nw), dot(v.vz, nw)));\n"
+    "  float3 L = normalize(float3(dot(v.vx, v.lw), dot(v.vy, v.lw), dot(v.vz, v.lw)));\n"
+    "  float3 V = normalize(-v.vpos), R = reflect(-V, n);\n"
+    "  float up = dot(R, float3(v.vx.y, v.vy.y, v.vz.y));\n"               /* the reflection's world height */
+    "  float3 sky = lerp(float3(0.60, 0.73, 0.86), float3(0.34, 0.54, 0.80), saturate(up * 1.6));\n"
+    "  float fres = 0.02 + 0.98 * pow(1 - saturate(dot(n, V)), 5);\n"
+    "  float amb = ambient / 256, diff = amb + max(dot(nw, normalize(v.lw)), 0) * (1 - amb);\n"
+    "  float3 body = v.base * (0.6 + 0.4 * diff) * (1 + saturate(v.wave.x) * 0.12);\n"
+    "  float rl = saturate(dot(R, L));\n"
+    "  float3 c = lerp(body, sky, saturate(fres) * 0.72);\n"
+    "  c += float3(1.0, 0.96, 0.86) * (pow(rl, 420) * 3.0 + pow(rl, 60) * 0.16);\n"
+    "  float depth = v.wave.y, nz = vnoise2(p * 0.35 + float2(t * 0.05, 0)) * 0.6 + vnoise2(p * 1.3) * 0.4;\n"
+    "  float band = frac(depth * 0.9 + t * 0.16 + nz * 0.25);\n"
+    "  float lines = saturate(1 - abs(band - 0.88) / 0.07) * saturate(1 - depth / 2.4) * smoothstep(0.3, 0.6, nz);\n"
+    "  float swash = saturate(1 - depth / 0.4) * smoothstep(0.25, 0.55, vnoise2(p * 2 + t * 0.3));\n"
+    "  float caps = smoothstep(0.8, 1.0, v.wave.x) * smoothstep(0.6, 0.85, vnoise2(p * 0.6 + t * 0.12)) * saturate(depth / 3 - 1) * near;\n"
+    "  float foam = saturate(lines + swash + caps * 0.8);\n"
+    "  return lerp(c, float3(0.93, 0.95, 0.96) * (0.78 + 0.22 * diff), foam); }\n"
     "float4 ps3d(MO v) : SV_Target { float3 c = v.base;\n"
     "  float2 gx = ddx(v.uv), gy = ddy(v.uv);\n"
-    "  if (v.tex > 0.5) {\n"
+    "  if (v.mat > 0.5) c = water(v);\n"
+    "  else if (v.tex > 0.5) {\n"
     "    float2 uv = v.uv;\n"
     "    if (v.rect.z < 1 || v.rect.w < 1) {\n"
     "      uv = v.rect.xy + frac(v.uv) * v.rect.zw; gx *= v.rect.zw; gy *= v.rect.zw;\n"
@@ -227,16 +273,17 @@ int gpu_init(void *window) {
     InputElem e2[5] = {{"POSITION", 0, FMT_RG32F, 0, 0, 0, 0}, {"TEXCOORD", 0, FMT_RG32F, 0, 8, 0, 0},
                        {"TEXCOORD", 1, FMT_RGBA32F, 0, 16, 0, 0}, {"COLOR", 0, FMT_RGBA8, 0, 32, 0, 0},
                        {"MODE", 0, FMT_R32U, 0, 36, 0, 0}};
-    InputElem e3[11] = {{"POSITION", 0, FMT_RGB32F, 0, 0, 0, 0}, {"NORMAL", 0, FMT_RGB32F, 0, 12, 0, 0},
+    InputElem e3[12] = {{"POSITION", 0, FMT_RGB32F, 0, 0, 0, 0}, {"NORMAL", 0, FMT_RGB32F, 0, 12, 0, 0},
                         {"COLOR", 0, FMT_RGBA8, 0, 24, 0, 0}, {"TEXCOORD", 0, FMT_RG32F, 0, 28, 0, 0},
                         {"AXES", 0, FMT_R32U, 0, 36, 0, 0},
                         {"INST", 0, FMT_RGBA32F, 1, 0, 1, 1}, {"INST", 1, FMT_RGBA32F, 1, 16, 1, 1},
                         {"INST", 2, FMT_RGBA32F, 1, 32, 1, 1}, {"INST", 3, FMT_RGBA32F, 1, 48, 1, 1},
-                        {"INST", 4, FMT_RGBA32F, 1, 64, 1, 1}, {"INST", 5, FMT_RGBA32F, 1, 80, 1, 1}};
+                        {"INST", 4, FMT_RGBA32F, 1, 64, 1, 1}, {"INST", 5, FMT_RGBA32F, 1, 80, 1, 1},
+                        {"INST", 6, FMT_RGBA32F, 1, 96, 1, 1}};
     M(dev, DEV_CreateInputLayout, HRESULT, const InputElem *, u32, const void *, usize, void **)
         (dev, e2, 5, blob_ptr(b_vs2d), blob_size(b_vs2d), &layout2d);
     M(dev, DEV_CreateInputLayout, HRESULT, const InputElem *, u32, const void *, usize, void **)
-        (dev, e3, 11, blob_ptr(b_vs3d), blob_size(b_vs3d), &layout3d);
+        (dev, e3, 12, blob_ptr(b_vs3d), blob_size(b_vs3d), &layout3d);
     RELEASE(b_vs2d); RELEASE(b_ps2d); RELEASE(b_vs3d); RELEASE(b_ps3d); RELEASE(b_vsb); RELEASE(b_psb);
     if (!vs2d || !ps2d || !vs3d || !ps3d || !vsblit || !psblit || !layout2d || !layout3d) return 0;
 
@@ -379,10 +426,11 @@ static GpuMesh *upload_mesh(const Mesh *m) {
     for (int t = 0; t < m->ntris; t++) {
         const Tri *tr = &m->tris[t];
         int corner[3] = {tr->a, tr->b, tr->c};
-        u32 col = rgba8(tr->color);
+        u32 tcol = rgba8(tr->color);
         for (int k = 0; k < 3; k++) {
             int vi = corner[k];
             u32 at = first[vi];                      /* 1 + first copy of this vertex, 0 for none yet */
+            u32 col = m->verts[vi].color ? rgba8(m->verts[vi].color & 0xFFFFFF) : tcol;   /* its own colour, or the triangle's */
             if (!at || v[at - 1].color != col) {
                 const Vertex *s = &m->verts[vi];
                 MeshVertex *d = &v[nv];

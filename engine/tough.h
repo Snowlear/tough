@@ -154,7 +154,7 @@ static inline i64 fmul(i64 a, i64 b) { return (a * b) >> 16; }
 enum { UVA_X = 0, UVA_Y = 1, UVA_Z = 2, UVA_ONE = 3, UV_FLAT = 16 };
 #define UVAX(u, v) ((u32)(u) | (u32)(v) << 2)
 #define UV_TILE(n) ((u32)(n) << 8)                   /* tile of an atlas texture (Image tiles_x, tiles_y) */
-typedef struct { i64 x, y, z, nx, ny, nz; i32 u, v; u32 uvax; } Vertex;
+typedef struct { i64 x, y, z, nx, ny, nz; i32 u, v; u32 uvax, color; } Vertex;   /* color: 0 = the triangle's */
 typedef struct { i32 a, b, c; u32 color; } Tri;
 typedef struct {
     int nverts, ntris, cap_v, cap_t;
@@ -163,7 +163,12 @@ typedef struct {
     Image *texture;                  /* optional; sides of textured boxes, textured grids */
     i64 radius;                      /* engine: bounding sphere */
     void *gpu;                       /* engine: GPU copy, made on first draw */
+    u32 material;                    /* MAT_PLAIN, or MAT_WATER: waves and reflections on the GPU */
 } Mesh;
+/* Water (GPU only; the CPU draws it plain): the mesh's vertices are its surface at rest, in world
+ * orientation and scale. Per vertex, u is the wave strength (0 calm .. 1 open sea) and v the depth in
+ * metres (surf breaks in the shallows); the colour is the water's own. */
+enum { MAT_PLAIN = 0, MAT_WATER = 1 };
 /* Where and how a mesh is drawn: m = model->world matrix (with scale), n = rotation for normals,
  * uvs = per-axis scale for textures, tint multiplies every color (0xFFFFFF = none). */
 typedef struct { i64 x, y, z; i64 m[9], n[9], uvs[3]; u32 tint; } Pose;
@@ -200,6 +205,7 @@ void  mesh_free(Mesh *m);
 int   mesh_vertex(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz);
 int   mesh_vertex_uv(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz, i64 u, i64 v, u32 uvax);
 void  mesh_tri(Mesh *m, int a, int b, int c, u32 color);
+void  mesh_vertex_color(Mesh *m, int v, u32 color);      /* a colour of its own: smooth across triangles */
 /* building blocks; corner points are FX triples, clockwise seen from outside */
 void  mesh_add_tri(Mesh *m, const i64 *a, const i64 *b, const i64 *c, u32 color);
 void  mesh_add_quad(Mesh *m, const i64 *a, const i64 *b, const i64 *c, const i64 *d, u32 color);
@@ -222,8 +228,9 @@ extern const char *tough_gpu_name;
 
 typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVertex;    /* color: RGBA8 */
 /* light.w: 0 untextured, else the texture's tiles_x; scale.w: its tiles_y */
-typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4]; } GpuInstance;
-typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4]; } GpuParams;
+/* world.xyz: the pose's position (metres), world.w: the mesh's material */
+typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4], world[4]; } GpuInstance;
+typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4], time, pad[3]; } GpuParams;
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
 
 int  gpu_init(void *window);

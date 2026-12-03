@@ -154,6 +154,7 @@ void g3d_gpu_params(GpuParams *p) {
     p->fog[1] = (f32)(fog_color >> 8 & 255) / 255;
     p->fog[2] = (f32)(fog_color & 255) / 255;
     p->fog[3] = 1;
+    p->time = ((f32)tough_ticks + (f32)tough_alpha / FX) / 60.0f;       /* seconds, smooth between steps */
 }
 
 void g3d_begin(void) {
@@ -578,6 +579,10 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
         c->inst.tint[3] = 1;
         for (int i = 0; i < 3; i++) c->inst.scale[i] = (f32)ps->uvs[i] / FX;
         c->inst.scale[3] = m->texture && m->texture->tiles_y > 1 ? (f32)m->texture->tiles_y : 1.0f;
+        c->inst.world[0] = (f32)ps->x / FX;
+        c->inst.world[1] = (f32)ps->y / FX;
+        c->inst.world[2] = (f32)ps->z / FX;
+        c->inst.world[3] = (f32)m->material;
         g3d_tris += m->ntris;
         return 1;
     }
@@ -613,7 +618,16 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
         const VVert *a = &vbuf[tr->a], *b = &vbuf[tr->b], *c = &vbuf[tr->c];
         const Image *tex = m->texture && !((m->verts[tr->a].uvax | m->verts[tr->b].uvax | m->verts[tr->c].uvax) & UV_FLAT)
                                ? m->texture : 0;
-        u32 color = ps->tint == 0xFFFFFF ? tr->color : modulate(tr->color, ps->tint);
+        u32 color = tr->color;
+        if (m->verts[tr->a].color | m->verts[tr->b].color | m->verts[tr->c].color) {   /* vertex colours: their mean */
+            u32 cs[3] = {m->verts[tr->a].color, m->verts[tr->b].color, m->verts[tr->c].color}, r = 0, gg = 0, bb = 0;
+            for (int k = 0; k < 3; k++) {
+                u32 cc = cs[k] ? cs[k] : tr->color;
+                r += cc >> 16 & 255; gg += cc >> 8 & 255; bb += cc & 255;
+            }
+            color = (r / 3) << 16 | (gg / 3) << 8 | bb / 3;
+        }
+        if (ps->tint != 0xFFFFFF) color = modulate(color, ps->tint);
         u32 tile = m->verts[tr->a].uvax >> 8 & 255;
         if (all_in || (a->z >= NEAR_Z && b->z >= NEAR_Z && c->z >= NEAR_Z)) setup_tri(a, b, c, color, tex, tile);
         else if (a->z >= NEAR_Z || b->z >= NEAR_Z || c->z >= NEAR_Z) clip_tri(a, b, c, color, tex, tile);
@@ -678,12 +692,17 @@ int mesh_vertex_uv(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz, i64 u, 
     vx->nx = nx; vx->ny = ny; vx->nz = nz;
     vx->u = (i32)u; vx->v = (i32)v;
     vx->uvax = uvax;
+    vx->color = 0;
     m->radius = 0;
     return m->nverts++;
 }
 
 int mesh_vertex(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz) {
     return mesh_vertex_uv(m, x, y, z, nx, ny, nz, 0, 0, UVAX(UVA_ONE, UVA_ONE) | UV_FLAT);
+}
+
+void mesh_vertex_color(Mesh *m, int v, u32 color) {
+    if (v >= 0 && v < m->nverts) m->verts[v].color = 0xFF000000u | (color & 0xFFFFFF);
 }
 
 void mesh_tri(Mesh *m, int a, int b, int c, u32 color) {
