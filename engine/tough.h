@@ -262,6 +262,7 @@ void  g3d_frame_reset(void);                         /* called by the engine aft
 extern int tough_gpu;                                /* 1: the GPU draws this frame (key G toggles) */
 extern int tough_gpu_ready;                          /* a GPU device exists; it also shows CPU frames */
 extern const char *tough_gpu_name;
+extern int tough_msaa;                               /* samples per pixel on the GPU: 4 (the default) or 1; before the first frame */
 
 typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVertex;    /* color: RGBA8 */
 /* light.w: 0 untextured, else the texture's tiles_x; scale.w: its tiles_y */

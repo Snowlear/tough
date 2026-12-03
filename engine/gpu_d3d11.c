@@ -50,12 +50,12 @@ enum { CPU_WRITE = 0x10000, CPU_READ = 0x20000, MAP_READ = 1, MAP_DISCARD = 4 };
 /* virtual table slots used below (order from the Direct3D 11 and DXGI interface definitions) */
 enum { DEV_CreateBuffer = 3, DEV_CreateTexture2D = 5, DEV_CreateSRV = 7, DEV_CreateRTV = 9, DEV_CreateDSV = 10,
        DEV_CreateInputLayout = 11, DEV_CreateVS = 12, DEV_CreatePS = 15, DEV_CreateBlend = 20,
-       DEV_CreateDepth = 21, DEV_CreateRaster = 22, DEV_CreateSampler = 23 };
+       DEV_CreateDepth = 21, DEV_CreateRaster = 22, DEV_CreateSampler = 23, DEV_CheckMSQuality = 30 };
 enum { CTX_VSSetCB = 7, CTX_PSSetSRV = 8, CTX_PSSetShader = 9, CTX_PSSetSamplers = 10, CTX_VSSetShader = 11,
        CTX_Draw = 13, CTX_Map = 14, CTX_Unmap = 15, CTX_PSSetCB = 16, CTX_IASetLayout = 17, CTX_IASetVB = 18,
        CTX_IASetIB = 19, CTX_DrawIndexedInstanced = 20, CTX_DrawInstanced = 21, CTX_IASetTopology = 24, CTX_OMSetRT = 33, CTX_OMSetBlend = 35, CTX_OMSetDepth = 36,
        CTX_RSSetState = 43, CTX_RSSetViewports = 44, CTX_CopyResource = 47, CTX_UpdateSub = 48,
-       CTX_ClearRTV = 50, CTX_ClearDSV = 53, CTX_GenerateMips = 54 };
+       CTX_ClearRTV = 50, CTX_ClearDSV = 53, CTX_GenerateMips = 54, CTX_Resolve = 57 };
 enum { SC_Present = 8, SC_GetBuffer = 9, SC_ResizeBuffers = 13 };
 enum { BLOB_Ptr = 3, BLOB_Size = 4 };
 
@@ -166,6 +166,7 @@ static const char shader_src[] =
     "  o.rect = float4((float)(t % tx) / tx, (float)(t / tx % ty) / ty, 1.0 / tx, 1.0 / ty); return o; }\n"
     "Texture2D scene : register(t4);\n"
     "Texture2D sdepth : register(t5);\n"
+    "Texture2DMS<float, 4> msdepth : register(t6);\n"
     /* A ray from the water through the frame drawn so far (view space): it steps out, growing, until it
        is just behind what the depth buffer holds there, homes in on the crossing, and takes the colour
        found; fading out towards the screen's edges, where what it would meet is not drawn. */
@@ -266,7 +267,10 @@ static const char shader_src[] =
     "struct BO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
     "BO vsblit(uint id : SV_VertexID) { BO o; float2 uv = float2((id << 1) & 2, id & 2); o.uv = uv;\n"
     "  o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
-    "float4 psblit(BO v) : SV_Target { return float4(atlas.Sample(pt, v.uv).rgb, 1); }\n";
+    "float4 psblit(BO v) : SV_Target { return float4(atlas.Sample(pt, v.uv).rgb, 1); }\n"
+    /* the multisampled depth made plain for the sea to read: the nearest of the samples (depth is reversed) */
+    "float psdepth(BO v) : SV_Target { int2 p = int2(v.pos.xy);\n"
+    "  return max(max(msdepth.Load(p, 0), msdepth.Load(p, 1)), max(msdepth.Load(p, 2), msdepth.Load(p, 3))); }\n";
 
 /* ---------------------------------------------------------------- state */
 typedef HRESULT (WINAPI *CreateDeviceFn)(void *, u32, HANDLE, u32, const u32 *, u32, u32, const SwapDesc *,
@@ -282,6 +286,13 @@ static int back_w, back_h, tearing;
 static void *rt_tex, *rt_rtv, *rt_srv, *depth_tex, *depth_dsv, *stage_tex;
 static void *depth_srv, *depth_ro, *scene_tex, *scene_srv, *depth_nowrite;   /* the sea's look back into the frame */
 static int water_pass;
+/* Multisampling: the frame is drawn into a 4x target (edges smooth, thin lines whole), resolved into
+ * rt_tex for the sea's look back, for the window and for a readback. cur_*: the targets drawn into now. */
+int tough_msaa = 4;
+static u32 feature_level;
+static void *ms_tex, *ms_rtv, *ms_depth, *ms_dsv, *ms_ro, *ms_dsrv, *rdepth_tex, *rdepth_rtv, *rdepth_srv, *psdepth;
+static void *cur_rtv, *cur_dsv, *cur_ro, *cur_dsrv;
+static int ms_on, ms_pending;
 static int rt_w, rt_h;
 static void *vs2d, *ps2d, *vs3d, *ps3d, *vsblit, *psblit, *layout2d, *layout3d;
 static void *cbuf, *quad_vb, *inst_vb;
@@ -349,11 +360,13 @@ int gpu_init(void *window) {
         if (create(0, 1, 0, 0x20, 0, 0, 7, &sd, &swap, &dev, &level, &ctx) < 0) return 0;
     }
     if (level < 0xa000) return 0;                    /* needs Direct3D 10-class hardware (shader model 4) */
+    feature_level = level;
 
     void *b_vs2d = compile(compile_fn, "vs2d", "vs_4_0"), *b_ps2d = compile(compile_fn, "ps2d", "ps_4_0");
     void *b_vs3d = compile(compile_fn, "vs3d", "vs_4_0"), *b_ps3d = compile(compile_fn, "ps3d", "ps_4_0");
     void *b_vsb = compile(compile_fn, "vsblit", "vs_4_0"), *b_psb = compile(compile_fn, "psblit", "ps_4_0");
     void *b_vss[2] = {compile(compile_fn, "vsshadow0", "vs_4_0"), compile(compile_fn, "vsshadow1", "vs_4_0")};
+    void *b_psd = level >= 0xa100 ? compile(compile_fn, "psdepth", "ps_4_1") : 0;   /* reading multisampled depth: 10.1 */
     if (!b_vs2d || !b_ps2d || !b_vs3d || !b_ps3d || !b_vsb || !b_psb) return 0;
 #define SHADER(slot, blob, out) M(dev, slot, HRESULT, const void *, usize, void *, void **)(dev, blob_ptr(blob), blob_size(blob), 0, &out)
     SHADER(DEV_CreateVS, b_vs2d, vs2d);
@@ -364,6 +377,7 @@ int gpu_init(void *window) {
     SHADER(DEV_CreatePS, b_psb, psblit);
     for (int c = 0; c < 2; c++)
         if (b_vss[c]) { SHADER(DEV_CreateVS, b_vss[c], shadow_vs[c]); RELEASE(b_vss[c]); }
+    if (b_psd) { SHADER(DEV_CreatePS, b_psd, psdepth); RELEASE(b_psd); }
 #undef SHADER
     InputElem e2[5] = {{"POSITION", 0, FMT_RG32F, 0, 0, 0, 0}, {"TEXCOORD", 0, FMT_RG32F, 0, 8, 0, 0},
                        {"TEXCOORD", 1, FMT_RGBA32F, 0, 16, 0, 0}, {"COLOR", 0, FMT_RGBA8, 0, 32, 0, 0},
@@ -395,7 +409,7 @@ int gpu_init(void *window) {
     dd.depth = 0;
     dd.write = 0;
     M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &dd, &depth_off);
-    RasterDesc rd = {3 /* SOLID */, 1 /* NONE */, 0, 0, 0, 0, 1, 0, 0, 0};
+    RasterDesc rd = {3 /* SOLID */, 1 /* NONE */, 0, 0, 0, 0, 1, 0, 1 /* multisample */, 0};
     M(dev, DEV_CreateRaster, HRESULT, const RasterDesc *, void **)(dev, &rd, &raster_2d);
     rd.cull = 3;                                     /* BACK; our front faces are clockwise on screen */
     M(dev, DEV_CreateRaster, HRESULT, const RasterDesc *, void **)(dev, &rd, &raster_3d);
@@ -446,16 +460,58 @@ static void ensure_target(int w, int h) {
     }
     scene_tex = make_texture(w, h, FMT_BGRA8, BIND_SRV, USAGE_DEFAULT);
     scene_srv = scene_tex ? make_srv(scene_tex) : 0;
+    /* the 4x targets, when the hardware has them (and reads multisampled depth back: 10.1) */
+    RELEASE(ms_rtv); RELEASE(ms_tex); RELEASE(ms_dsv); RELEASE(ms_ro); RELEASE(ms_dsrv); RELEASE(ms_depth);
+    RELEASE(rdepth_srv); RELEASE(rdepth_rtv); RELEASE(rdepth_tex);
+    ms_on = 0;
+    u32 qc = 0, qd = 0;
+    if (tough_msaa >= 4 && psdepth && feature_level >= 0xa100) {
+        M(dev, DEV_CheckMSQuality, HRESULT, u32, u32, u32 *)(dev, FMT_BGRA8, 4, &qc);
+        M(dev, DEV_CheckMSQuality, HRESULT, u32, u32, u32 *)(dev, 41 /* R32_FLOAT */, 4, &qd);
+    }
+    if (qc && qd) {
+        TexDesc c = {(u32)w, (u32)h, 1, 1, FMT_BGRA8, 4, 0, USAGE_DEFAULT, BIND_RT, 0, 0};
+        TexDesc d = {(u32)w, (u32)h, 1, 1, 39 /* R32_TYPELESS */, 4, 0, USAGE_DEFAULT, BIND_DS | BIND_SRV, 0, 0};
+        M(dev, DEV_CreateTexture2D, HRESULT, const TexDesc *, const void *, void **)(dev, &c, 0, &ms_tex);
+        M(dev, DEV_CreateTexture2D, HRESULT, const TexDesc *, const void *, void **)(dev, &d, 0, &ms_depth);
+        if (ms_tex) ms_rtv = make_rtv(ms_tex);
+        if (ms_depth) {
+            u32 dsv[6] = {40, 5 /* TEXTURE2DMS */, 0, 0, 0, 0}, ro[6] = {40, 5, 1 /* READ_ONLY_DEPTH */, 0, 0, 0};
+            u32 srv[6] = {41, 6 /* TEXTURE2DMS */, 0, 0, 0, 0};
+            M(dev, DEV_CreateDSV, HRESULT, void *, const void *, void **)(dev, ms_depth, dsv, &ms_dsv);
+            M(dev, DEV_CreateDSV, HRESULT, void *, const void *, void **)(dev, ms_depth, ro, &ms_ro);
+            M(dev, DEV_CreateSRV, HRESULT, void *, const void *, void **)(dev, ms_depth, srv, &ms_dsrv);
+        }
+        rdepth_tex = make_texture(w, h, 41 /* R32_FLOAT */, BIND_RT | BIND_SRV, USAGE_DEFAULT);
+        if (rdepth_tex) { rdepth_rtv = make_rtv(rdepth_tex); rdepth_srv = make_srv(rdepth_tex); }
+        ms_on = ms_rtv && ms_dsv && ms_ro && ms_dsrv && rdepth_rtv && rdepth_srv;
+    }
+    cur_rtv = ms_on ? ms_rtv : rt_rtv;
+    cur_dsv = ms_on ? ms_dsv : depth_dsv;
+    cur_ro = ms_on ? ms_ro : depth_ro;
+    cur_dsrv = ms_on ? rdepth_srv : depth_srv;
+}
+
+/* the 4x frame into rt_tex, once, when it is to be shown or read */
+static void resolve_frame(void) {
+    if (!ms_pending) return;
+    ms_pending = 0;
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
+    M(ctx, CTX_Resolve, void, void *, u32, void *, u32, u32)(ctx, rt_tex, 0, ms_tex, 0, FMT_BGRA8);
+    mode = 0;
 }
 
 void gpu_frame(int w, int h, const GpuParams *p) {
+    static int last_msaa = -1;
+    if (last_msaa != tough_msaa) { last_msaa = tough_msaa; rt_w = -1; }      /* changed: the targets again */
     ensure_target(w, h);
+    ms_pending = ms_on;
     Mapped m;
     if (M(ctx, CTX_Map, HRESULT, void *, u32, u32, u32, Mapped *)(ctx, cbuf, 0, MAP_DISCARD, 0, &m) >= 0) {
         mem_copy(m.data, p, sizeof *p);
         M(ctx, CTX_Unmap, void, void *, u32)(ctx, cbuf, 0);
     }
-    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rt_rtv, depth_dsv);
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &cur_rtv, cur_dsv);
     Viewport vp = {0, 0, (f32)w, (f32)h, 0, 1};
     M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
     M(ctx, CTX_VSSetCB, void, u32, u32, void *const *)(ctx, 0, 1, &cbuf);
@@ -513,7 +569,7 @@ void gpu_quads(const GpuQuadVertex *v, int n) {
 }
 
 void gpu_clear_depth(void) {
-    M(ctx, CTX_ClearDSV, void, void *, u32, f32, u8)(ctx, depth_dsv, 1 /* DEPTH */, 0.0f, 0);
+    M(ctx, CTX_ClearDSV, void, void *, u32, f32, u8)(ctx, cur_dsv, 1 /* DEPTH */, 0.0f, 0);
 }
 
 typedef struct { f32 x, y, z, nx, ny, nz; u32 color; f32 u, v; u32 axes; } MeshVertex;
@@ -608,11 +664,27 @@ void gpu_shadow_begin(int c) {
 /* The sea is drawn last, over a copy of the frame so far, reading its depth (not writing it): its
  * reflections are rays marched through that depth. 0 when there is nothing to read. */
 int gpu_water_begin(void) {
-    if (!scene_tex || !scene_srv || !depth_srv || !depth_ro) return 0;
+    if (!scene_tex || !scene_srv || !cur_dsrv || !cur_ro) return 0;
     M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
-    M(ctx, CTX_CopyResource, void, void *, void *)(ctx, scene_tex, rt_tex);
-    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rt_rtv, depth_ro);
-    void *srv[2] = {scene_srv, depth_srv};
+    if (ms_on) {                                     /* the frame so far resolved; its depth made plain */
+        M(ctx, CTX_Resolve, void, void *, u32, void *, u32, u32)(ctx, scene_tex, 0, ms_tex, 0, FMT_BGRA8);
+        M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rdepth_rtv, 0);
+        M(ctx, CTX_IASetLayout, void, void *)(ctx, 0);
+        M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vsblit, 0, 0);
+        M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, psdepth, 0, 0);
+        M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 6, 1, &ms_dsrv);
+        M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, depth_off, 0);
+        M(ctx, CTX_RSSetState, void, void *)(ctx, raster_2d);
+        f32 bf[4] = {0, 0, 0, 0};
+        M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, 0, bf, 0xFFFFFFFF);
+        M(ctx, CTX_Draw, void, u32, u32)(ctx, 3, 0);
+        M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, blend_premul, bf, 0xFFFFFFFF);
+        void *none = 0;
+        M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 6, 1, &none);
+        M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
+    } else M(ctx, CTX_CopyResource, void, void *, void *)(ctx, scene_tex, rt_tex);
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &cur_rtv, cur_ro);
+    void *srv[2] = {scene_srv, cur_dsrv};
     M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 4, 2, srv);
     water_pass = 1;
     mode = 0;
@@ -622,7 +694,7 @@ int gpu_water_begin(void) {
 void gpu_water_end(void) {
     void *none[2] = {0, 0};
     M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 4, 2, none);
-    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rt_rtv, depth_dsv);
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &cur_rtv, cur_dsv);
     water_pass = 0;
     mode = 0;
 }
@@ -630,7 +702,7 @@ void gpu_water_end(void) {
 /* back to the frame, the shadow map now to read */
 void gpu_shadow_end(void) {
     shadow_casc = -1;
-    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rt_rtv, depth_dsv);
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &cur_rtv, cur_dsv);
     Viewport vp = {0, 0, (f32)rt_w, (f32)rt_h, 0, 1};
     M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
     M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 3, 1, &shadow_srv);
@@ -696,8 +768,10 @@ void gpu_present(const u32 *cpu_pixels, int w, int h, int client_w, int client_h
     if (client_w <= 0 || client_h <= 0) return;
     if (cpu_pixels) {                                /* a CPU-rendered frame: upload it first */
         ensure_target(w, h);
+        ms_pending = 0;
         M(ctx, CTX_UpdateSub, void, void *, u32, const Box *, const void *, u32, u32)(ctx, rt_tex, 0, 0, cpu_pixels, (u32)w * 4, 0);
     }
+    resolve_frame();
     if (!back_rtv || client_w != back_w || client_h != back_h) {
         RELEASE(back_rtv);
         M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
@@ -732,6 +806,7 @@ void gpu_present(const u32 *cpu_pixels, int w, int h, int client_w, int client_h
 
 int gpu_readback(u32 *dst, int w, int h) {
     if (!rt_tex || w != rt_w || h != rt_h) return 0;
+    resolve_frame();
     if (!stage_tex) stage_tex = make_texture(w, h, FMT_BGRA8, 0, USAGE_STAGING);
     if (!stage_tex) return 0;
     M(ctx, CTX_CopyResource, void, void *, void *)(ctx, stage_tex, rt_tex);

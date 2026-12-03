@@ -3,6 +3,7 @@
 
 int tough_gpu, tough_gpu_ready;
 const char *tough_gpu_name = "CPU";
+int tough_msaa = 4;
 
 int  gpu_init(void *window) { (void)window; return 0; }
 void gpu_frame(int w, int h, const GpuParams *p) { (void)w; (void)h; (void)p; }
