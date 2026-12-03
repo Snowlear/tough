@@ -57,9 +57,10 @@ int   plat_write_file(const char *path, const void *data, usize size);
 void *plat_read_file(const char *path, usize *size);
 int   plat_has_arg(const char *flag);
 const char *plat_arg(const char *prefix);           /* text after "--name=" on the command line, or 0 */
+const char *plat_beside_exe(const char *name);      /* the full path of a file next to the program (static buffer) */
 void  plat_exit(int code);
 int   plat_cpu_count(void);
-int   plat_thread_start(void (*fn)(void *), void *arg);   /* 1 on success */
+int   plat_thread_start(void (*fn)(void *), void *arg, usize stack);   /* 1 on success; stack 0: the usual */
 void  plat_wait(volatile i32 *addr, i32 seen);       /* sleep while *addr == seen (may wake spuriously) */
 void  plat_wake_all(volatile i32 *addr);
 
@@ -75,6 +76,7 @@ int  mouse_wheel(void);                              /* wheel notches since the 
 int  mouse_dx(void);                                 /* the mouse's own motion since the last update step, in its */
 int  mouse_dy(void);                                 /* counts, not stopped by the screen's edge: + = right, down */
 extern int tough_mouse_look;                         /* 1: looking round with the mouse - the pointer hidden, held in the window */
+extern f32 tough_mouse_sens;                         /* mouse_dx / mouse_dy are multiplied by it (1: as the mouse gives them) */
 void input_clear_hits(void);
 void input_release_all(void);                        /* the window lost focus: nothing stays held down */
 
@@ -173,6 +175,7 @@ typedef struct {
     Image *texture;                  /* optional; sides of textured boxes, textured grids */
     i64 radius;                      /* engine: bounding sphere */
     void *gpu;                       /* engine: GPU copy, made on first draw */
+    void *parts;                     /* engine: a big mesh's triangles in parts, each culled on its own (GPU) */
     u32 material;                    /* MAT_PLAIN, MAT_WATER: waves and reflections on the GPU, ...; | MAT_NO_SHADOW */
 } Mesh;
 /* Water (GPU only; the CPU draws it plain): the mesh's vertices are its surface at rest, in world
@@ -207,6 +210,8 @@ void  g3d_sky(u32 sun_color, u32 zenith, u32 horizon);
 #define G3D_LIGHTS 24
 void  g3d_add_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength);
 void  g3d_fog(u32 color, i64 start, i64 end);        /* distances in FX; beyond `end` nothing is drawn */
+void  g3d_set_fov(int degrees);                      /* vertical field of view, 20..120; 0: the classic ~58 degrees */
+extern int g3d_lights_max;                           /* how many of the frame's own lights are drawn (0..G3D_LIGHTS) */
 void  g3d_begin(void);                               /* clear the depth buffer */
 void  g3d_camera(i64 tx, i64 ty, i64 tz, i64 yaw, i64 pitch, i64 dist);   /* orbit around a target */
 void  g3d_camera_free(i64 x, i64 y, i64 z, i64 yaw, i64 pitch);          /* stand at a point; fine angles */
@@ -267,7 +272,9 @@ void  g3d_frame_reset(void);                         /* called by the engine aft
 extern int tough_gpu;                                /* 1: the GPU draws this frame (key G toggles) */
 extern int tough_gpu_ready;                          /* a GPU device exists; it also shows CPU frames */
 extern const char *tough_gpu_name;
-extern int tough_msaa;                               /* samples per pixel on the GPU: 4 (the default) or 1; before the first frame */
+extern int tough_msaa;                               /* samples per pixel on the GPU: 1, 2, 4 (the default) or 8; may change any time */
+int  gpu_msaa_max(void);                             /* the most samples this GPU smooths edges with (1: none) */
+extern int tough_shadow_size;                        /* texels across each of the sun's two shadow cascades: 1024, 2048 (default), 4096 */
 
 typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVertex;    /* color: RGBA8 */
 /* light.w: 0 untextured, else the texture's tiles_x; scale.w: its tiles_y */
@@ -277,18 +284,37 @@ typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4], world[4];
  * cascades' axes (scaled to -1..1) and centres, relative to the camera */
 /* nl: how many lights, how far from the camera the farthest reaches; lp, ld, lc: each light's place (view space) and reach, the way it points and the
  * cosine of its outer cone, its colour (times strength) and the cosine of its inner cone */
-typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4], time, sun, shadows, pad;
+typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4], time, sun, shadows, stexel;   /* stexel: 1 / the shadow map's size */
                  f32 vi0[4], vi1[4], vi2[4], lightw[4], sr[2][4], su[2][4], sf[2][4], sc[2][4];
                  f32 sunc[4], skyz[4], skyh[4];          /* the sun's colour; the sky overhead, at the horizon */
                  f32 nl[4], lp[G3D_LIGHTS][4], ld[G3D_LIGHTS][4], lc[G3D_LIGHTS][4]; } GpuParams;
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
 void g3d_light_mask(GpuMeshCmd *c);                  /* which of the frame's lights reach it: into tint.w */
+/* A big mesh (ground, a town's quarter) is split on its first draw into parts, one per cell of a grid
+ * over it; its GPU copy has the triangles part by part (the Mesh itself keeps its order), and each pass
+ * draws only the parts it sees. */
+typedef struct { f32 c[3], r; u32 first, count; } MeshPart;   /* sphere in model space; triangles first.. in `order` */
+typedef struct { int n, ntris; u32 *order; MeshPart part[]; } MeshParts;   /* order: the triangles, part by part */
+const MeshParts *g3d_mesh_parts(const Mesh *m);      /* 0: drawn whole */
+f32  g3d_inst_scale(const GpuInstance *in);          /* its largest scale */
+/* which passes a sphere (model space, radius already scaled) of a drawn instance reaches, of those asked:
+ * bit 0 the view, bit 1 + c the sun's cascade c */
+int  g3d_sphere_passes(const GpuInstance *in, const f32 *c, f32 r, int want);
 
+/* GPU timing: with tough_gpu_profile on, tough_gpu_ms[i] is how long the GPU took up to mark i from the
+ * mark before (smoothed): GPU_SHADOW the sun's view, GPU_SCENE the 3D, GPU_WATER the sea, GPU_GLASS the
+ * glass, GPU_2D what is drawn over it, GPU_SHOW resolving and stretching the frame to the window */
+enum { GPU_START, GPU_SHADOW, GPU_SCENE, GPU_WATER, GPU_GLASS, GPU_2D, GPU_SHOW, GPU_MARKS };
+extern int tough_gpu_profile;
+extern f32 tough_gpu_ms[GPU_MARKS];
+void gpu_mark(int id);
 int  gpu_init(void *window);
 void gpu_frame(int w, int h, const GpuParams *p);
 void gpu_quads(const GpuQuadVertex *v, int n);
 void gpu_clear_depth(void);
-void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n);
+void gpu_instances(const GpuInstance *inst, int n);   /* the frame's instances, all passes, in one upload */
+void gpu_mesh_draw(Mesh *m, int first, int n);       /* n of them from `first`, one instanced draw */
+void gpu_mesh_draw_part(Mesh *m, u32 index0, u32 count, int inst);   /* some of its triangles, one instance */
 int  gpu_shadows_ready(void);
 void gpu_shadow_begin(int cascade);                  /* draw meshes into the sun's depth map */
 void gpu_shadow_end(void);
@@ -320,6 +346,16 @@ extern int tough_fps_limit;                          /* 0 = draw as fast as poss
 extern i64 tough_alpha;                              /* FX: where this frame sits between the last two updates */
 extern i64 tough_draw_us, tough_present_us;          /* averaged cost of the last frames, microseconds */
 extern int tough_pixel_scale;                        /* screen pixels per framebuffer pixel (default 1) */
+extern int tough_render_scale;                       /* percent of those pixels drawn, 25..100 (default 100); below 100 the GPU
+                                                        stretches the frame smoothly to the window */
+extern int tough_vsync;                              /* 1: each frame waits for the screen's refresh (GPU) */
+void tough_set_fullscreen(int on);                   /* as F11 does */
+int  tough_fullscreen(void);
+/* Work in the background: fn runs on a thread of its own while the main loop goes on - update() and
+ * draw() keep being called, so the game can show a loading screen. tough_background_done() is 1 once fn
+ * has returned (and when nothing was started). fn must not draw; tough_parallel works from it. */
+void tough_background(void (*fn)(void));
+int  tough_background_done(void);
 
 void tough_set_fps_limit(int fps);                   /* 0 = unlimited; also --fps=N on the command line */
 /* Renderer: the GPU when there is one (Windows: Direct3D 11), otherwise every CPU core. Key G switches

@@ -129,6 +129,16 @@ static void *read_whole(const char *path, usize *size) {
     return p;
 }
 
+const char *plat_beside_exe(const char *name) {
+    static char full[1024];
+    i64 n = sys6(SYS_readlinkat, AT_FDCWD, (i64)"/proc/self/exe", (i64)full, 700, 0, 0);
+    while (n > 0 && full[n - 1] != '/') n--;
+    usize k = str_len(name);
+    if (n < 0 || (usize)n + k >= sizeof full) n = 0;
+    mem_copy(full + n, name, k + 1);
+    return full;
+}
+
 void *plat_read_file(const char *path, usize *size) {
     if (path[0] != '/') {                                                        /* next to the program first */
         char full[1024];
@@ -293,8 +303,8 @@ int plat_cpu_count(void) {
     return count > 0 ? count : 1;
 }
 
-int plat_thread_start(void (*fn)(void *), void *arg) {
-    usize size = 256 * 1024;
+int plat_thread_start(void (*fn)(void *), void *arg, usize stack_size) {
+    usize size = stack_size ? stack_size : 256 * 1024;
     u8 *stack = plat_alloc(size);
     if (!stack) return 0;
     /* CLONE_VM | FS | FILES | SIGHAND | THREAD | SYSVSEM */

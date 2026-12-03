@@ -453,119 +453,219 @@ static void gpu_text(const TextCmd *c) {
     }
 }
 
-/* draw a run of consecutive mesh commands, grouped by mesh into instanced draws; in a shadow pass
- * only those that reach into the cascade */
-static int shadow_pass = -1;
-/* the water held back from the frame's pass, to be drawn last (gpu_water_begin) */
-#define WATER_GROUPS 16
-#define WATER_INST 128
-static const Mesh *water_mesh[WATER_GROUPS];
-static int water_n[WATER_GROUPS], nwater, water_used;
-static GpuInstance water_inst[WATER_INST];
-/* ... and the glass, drawn after the sea: see-through, blended */
-#define GLASS_GROUPS 64
-#define GLASS_INST 2048
-static const Mesh *glass_mesh[GLASS_GROUPS];
-static int glass_n[GLASS_GROUPS], nglass, glass_used;
-static GpuInstance glass_inst[GLASS_INST];
-static int gpu_meshes(int first) {
-    static GpuInstance *inst;
-    static int inst_cap;
-    int last = first;
-    while (last < ncmds && cmds[last].exec == g3d_exec_gpu_mesh) last++;
-    int n = last - first;
-    if (n > inst_cap) {
-        if (inst) plat_free(inst, sizeof(GpuInstance) * (usize)inst_cap);
-        inst_cap = n * 2;
-        inst = plat_alloc(sizeof(GpuInstance) * (usize)inst_cap);
+/* ---------------------------------------------------------------- the frame's 3D, batched
+ * Every mesh command of the frame is looked at once. Inside each run of consecutive mesh commands (2D
+ * commands between runs keep their place) the commands are grouped by mesh, and each group becomes one
+ * instanced draw per pass: the two shadow cascades (only what reaches into each), the frame, and, held
+ * back to the end, the sea and the glass. All the instances of all the passes go to the GPU in one
+ * upload; each draw picks its part of it. */
+typedef struct { const Mesh *mesh; const MeshParts *parts; i32 n[3], at[3], fill[3], pd[3], npd[3]; } Group;   /* [0] the frame, [1..2] the cascades */
+typedef struct { u32 first, count; i32 inst; } PartDraw;   /* a run of a big mesh's parts: indices, the instance */
+typedef struct { const Mesh *mesh; u32 run; i32 group; } GroupSlot;
+
+static Group *groups;
+static int ngroups, groups_cap;
+static i32 *cmd_group;                       /* per command: its group, -1 for 2D */
+static u8 *cmd_shadow;                       /* per command: bit c - it reaches into cascade c */
+static int cmd_info_cap;
+static GroupSlot *gslots;                    /* mesh -> group, open addressing; `run` tells which run filled it */
+static u32 gslot_mask, run_serial;
+static i32 *run_group0;                      /* each run: its first group */
+static int nruns, runs_cap;
+static GpuInstance *frame_inst;
+static int frame_inst_cap;
+static i32 *late_water, *late_glass;         /* groups drawn after everything else */
+static u8 *inst_bits;                        /* per frame instance: the cascades it reaches */
+static int inst_bits_cap;
+static PartDraw *pdraws;                     /* the big meshes' draws, group by group, pass by pass */
+static int npdraws, pdraws_cap;
+static int nlate_water, nlate_glass;
+
+static void *grow_to(void *p, int *cap, int need, usize item) {
+    if (need <= *cap) return p;
+    int ncap = *cap ? *cap : 256;
+    while (ncap < need) ncap *= 2;
+    void *n = plat_alloc(item * (usize)ncap);
+    if (p) {
+        mem_copy(n, p, item * (usize)*cap);
+        plat_free(p, item * (usize)*cap);
     }
-    enum { GROUPS = 256 };
-    const Mesh *mesh[GROUPS];
-    int count[GROUPS], start[GROUPS];
-    int k = first;
-    while (k < last) {                               /* up to GROUPS different meshes per pass */
-        int groups = 0, end = k;
-        for (; end < last; end++) {
-            if (shadow_pass >= 0 && !g3d_shadow_wants((const GpuMeshCmd *)(arena + cmds[end].off), shadow_pass)) continue;
-            const Mesh *m = ((const GpuMeshCmd *)(arena + cmds[end].off))->mesh;
-            int g = 0;
-            while (g < groups && mesh[g] != m) g++;
-            if (g == groups) {
-                if (groups == GROUPS) break;
-                mesh[groups] = m;
-                count[groups++] = 0;
-            }
-            count[g]++;
+    *cap = ncap;
+    return n;
+}
+
+static int group_of(const Mesh *m) {
+    u32 h = (u32)(((usize)m >> 4) * 0x9E3779B1u) & gslot_mask;
+    for (;; h = (h + 1) & gslot_mask) {
+        GroupSlot *s = &gslots[h];
+        if (s->run != run_serial) {                      /* empty in this run: a new group */
+            groups = grow_to(groups, &groups_cap, ngroups + 1, sizeof *groups);
+            mem_set(&groups[ngroups], 0, sizeof *groups);
+            groups[ngroups].mesh = m;
+            groups[ngroups].parts = g3d_mesh_parts(m);
+            s->mesh = m;
+            s->run = run_serial;
+            s->group = ngroups;
+            return ngroups++;
         }
-        for (int g = 0, at = 0; g < groups; g++) { start[g] = at; at += count[g]; count[g] = 0; }
-        for (int i = k; i < end; i++) {
-            const GpuMeshCmd *c = (const GpuMeshCmd *)(arena + cmds[i].off);
-            if (shadow_pass >= 0 && !g3d_shadow_wants(c, shadow_pass)) continue;
-            int g = 0;
-            while (mesh[g] != c->mesh) g++;
-            inst[start[g] + count[g]++] = c->inst;
-        }
-        for (int g = 0; g < groups; g++) {
-            if (shadow_pass < 0 && (mesh[g]->material & 255) == MAT_WATER && nwater < WATER_GROUPS && water_used + count[g] <= WATER_INST) {
-                water_mesh[nwater] = mesh[g];
-                water_n[nwater++] = count[g];
-                mem_copy(water_inst + water_used, inst + start[g], sizeof(GpuInstance) * (usize)count[g]);
-                water_used += count[g];
-                continue;
-            }
-            if (shadow_pass < 0 && (mesh[g]->material & 255) == MAT_GLASS && nglass < GLASS_GROUPS && glass_used + count[g] <= GLASS_INST) {
-                glass_mesh[nglass] = mesh[g];
-                glass_n[nglass++] = count[g];
-                mem_copy(glass_inst + glass_used, inst + start[g], sizeof(GpuInstance) * (usize)count[g]);
-                glass_used += count[g];
-                continue;
-            }
-            gpu_mesh_batch((Mesh *)mesh[g], inst + start[g], count[g]);
-        }
-        k = end;
+        if (s->mesh == m) return s->group;
     }
-    return last;
+}
+
+/* group the frame's mesh commands, count what each pass draws, and send all the instances up */
+static void batch_frame(int shadows, int lights) {
+    if (ncmds > cmd_info_cap) {                           /* per command: its group and cascades */
+        if (cmd_group) { plat_free(cmd_group, sizeof *cmd_group * (usize)cmd_info_cap); plat_free(cmd_shadow, (usize)cmd_info_cap); }
+        cmd_info_cap = ncmds * 2;
+        cmd_group = plat_alloc(sizeof *cmd_group * (usize)cmd_info_cap);
+        cmd_shadow = plat_alloc((usize)cmd_info_cap);
+    }
+    u32 want = 64;
+    while (want < (u32)ncmds * 2) want *= 2;
+    if (want > gslot_mask + 1) {                          /* the table: at least twice the commands */
+        if (gslots) plat_free(gslots, sizeof *gslots * (usize)(gslot_mask + 1));
+        gslots = plat_alloc(sizeof *gslots * (usize)want);
+        gslot_mask = want - 1;
+        run_serial = 0;
+    }
+    ngroups = nruns = 0;
+    run_group0 = grow_to(run_group0, &runs_cap, 2, sizeof *run_group0);   /* room for the end mark, runs or not */
+    int prev_mesh = 0;
+    for (int k = 0; k < ncmds; k++) {
+        if (cmds[k].exec != g3d_exec_gpu_mesh) { cmd_group[k] = -1; prev_mesh = 0; continue; }
+        GpuMeshCmd *c = (GpuMeshCmd *)(arena + cmds[k].off);
+        if (!prev_mesh) {                                 /* a new run */
+            run_group0 = grow_to(run_group0, &runs_cap, nruns + 2, sizeof *run_group0);
+            run_group0[nruns++] = ngroups;
+            if (++run_serial == 0) {                      /* wrapped: forget every slot */
+                mem_set(gslots, 0, sizeof *gslots * (usize)(gslot_mask + 1));
+                run_serial = 1;
+            }
+            prev_mesh = 1;
+        }
+        if (lights) g3d_light_mask(c);
+        int g = cmd_group[k] = group_of(c->mesh);
+        groups[g].n[0]++;
+        u8 bits = 0;
+        if (shadows) bits = (u8)(g3d_shadow_wants(c, 0) | g3d_shadow_wants(c, 1) << 1);
+        cmd_shadow[k] = bits;
+        if (groups[g].parts) continue;                    /* big: its parts are picked pass by pass below */
+        groups[g].n[1] += bits & 1;
+        groups[g].n[2] += bits >> 1;
+    }
+    run_group0[nruns] = ngroups;
+    int at = 0;                                           /* the cascades' instances first, then the frame's */
+    for (int p = 1; p <= 3; p++)
+        for (int g = 0; g < ngroups; g++) {
+            int pass = p % 3;
+            groups[g].at[pass] = at;
+            at += groups[g].n[pass];
+        }
+    frame_inst = grow_to(frame_inst, &frame_inst_cap, at, sizeof *frame_inst);
+    inst_bits = grow_to(inst_bits, &inst_bits_cap, at, 1);
+    for (int k = 0; k < ncmds; k++) {
+        int g = cmd_group[k];
+        if (g < 0) continue;
+        const GpuInstance *in = &((const GpuMeshCmd *)(arena + cmds[k].off))->inst;
+        Group *G = &groups[g];
+        inst_bits[G->at[0] + G->fill[0]] = cmd_shadow[k];
+        frame_inst[G->at[0] + G->fill[0]++] = *in;
+        if (G->parts) continue;
+        if (cmd_shadow[k] & 1) frame_inst[G->at[1] + G->fill[1]++] = *in;
+        if (cmd_shadow[k] & 2) frame_inst[G->at[2] + G->fill[2]++] = *in;
+    }
+    npdraws = 0;                                          /* the big meshes: for each pass, the parts it sees */
+    for (int g = 0; g < ngroups; g++) {
+        Group *G = &groups[g];
+        if (!G->parts) continue;
+        const MeshParts *P = G->parts;
+        for (int pass = 0; pass < 3; pass++) {
+            G->pd[pass] = npdraws;
+            for (int i = G->at[0]; i < G->at[0] + G->n[0]; i++) {
+                int want = pass == 0 ? 1 : (inst_bits[i] >> (pass - 1) & 1) << pass;
+                if (!want) continue;
+                f32 sc = g3d_inst_scale(&frame_inst[i]);
+                int open = 0;
+                for (int q = 0; q < P->n; q++) {
+                    const MeshPart *pt = &P->part[q];
+                    if (!g3d_sphere_passes(&frame_inst[i], pt->c, pt->r * sc, want)) { open = 0; continue; }
+                    if (open) { pdraws[npdraws - 1].count += pt->count * 3; continue; }   /* the parts lie one after another */
+                    pdraws = grow_to(pdraws, &pdraws_cap, npdraws + 1, sizeof *pdraws);
+                    pdraws[npdraws++] = (PartDraw){pt->first * 3, pt->count * 3, i};
+                    open = 1;
+                }
+            }
+            G->npd[pass] = npdraws - G->pd[pass];
+        }
+    }
+    gpu_instances(frame_inst, at);
+}
+
+/* a group in a pass: one instanced draw, or a big mesh's visible parts */
+static void draw_group(int g, int pass) {
+    const Group *G = &groups[g];
+    if (!G->parts) { gpu_mesh_draw((Mesh *)G->mesh, G->at[pass], G->n[pass]); return; }
+    for (int i = G->pd[pass]; i < G->pd[pass] + G->npd[pass]; i++)
+        gpu_mesh_draw_part((Mesh *)G->mesh, pdraws[i].first, pdraws[i].count, pdraws[i].inst);
+}
+
+/* one run's groups for the frame; the sea and the glass are kept for the end */
+static void draw_run(int r) {
+    for (int g = run_group0[r]; g < run_group0[r + 1]; g++) {
+        const Group *G = &groups[g];
+        u32 mat = G->mesh->material & 255;
+        if (mat == MAT_WATER) { late_water[nlate_water++] = g; continue; }
+        if (mat == MAT_GLASS) { late_glass[nlate_glass++] = g; continue; }
+        draw_group(g, 0);
+    }
 }
 
 static void gpu_run(void) {
     GpuParams p;
     g3d_gpu_params(&p);
-    if (p.nl[0] > 0.5f)                                               /* each draw: the lights that reach it */
-        for (int k = 0; k < ncmds; k++)
-            if (cmds[k].exec == g3d_exec_gpu_mesh) g3d_light_mask((GpuMeshCmd *)(arena + cmds[k].off));
+    int shadows = p.shadows > 0.5f && gpu_shadows_ready();
+    batch_frame(shadows, p.nl[0] > 0.5f);
+    static int late_cap;
+    if (ngroups > late_cap) {                             /* room for every group in the late lists */
+        if (late_water) { plat_free(late_water, sizeof(i32) * (usize)late_cap); plat_free(late_glass, sizeof(i32) * (usize)late_cap); }
+        late_cap = ngroups * 2;
+        late_water = plat_alloc(sizeof(i32) * (usize)late_cap);
+        late_glass = plat_alloc(sizeof(i32) * (usize)late_cap);
+    }
+    nlate_water = nlate_glass = 0;
     gpu_frame(gfx_w, gfx_h, &p);
-    if (p.shadows > 0.5f && gpu_shadows_ready())                         /* the sun's view first, both cascades */
+    if (shadows)                                          /* the sun's view first, both cascades */
         for (int c = 0; c < 2; c++) {
             gpu_shadow_begin(c);
-            shadow_pass = c;
-            for (int k = 0; k < ncmds;) k = cmds[k].exec == g3d_exec_gpu_mesh ? gpu_meshes(k) : k + 1;
-            shadow_pass = -1;
+            for (int g = 0; g < ngroups; g++) draw_group(g, c + 1);
             gpu_shadow_end();
         }
+    gpu_mark(GPU_SHADOW);
     const f32 W = (f32)gfx_w, H = (f32)gfx_h;
     const u32 white = 0xFFFFFFFFu;
-    int last_mesh = -1;
-    for (int k = 0; k < ncmds; k++) if (cmds[k].exec == g3d_exec_gpu_mesh) last_mesh = k;
-    nwater = water_used = 0;
-    nglass = glass_used = 0;
+    int run = 0;
     for (int k = 0; k < ncmds;) {
         const Cmd *c = &cmds[k];
         const void *a = arena + c->off;
         void (*e)(const Band *, const void *) = c->exec;
         if (e == g3d_exec_gpu_mesh) {
             qflush();
-            k = gpu_meshes(k);
-            if (k > last_mesh && nwater) {                               /* the 3D is done: now the sea */
+            draw_run(run++);
+            while (k < ncmds && cmds[k].exec == g3d_exec_gpu_mesh) k++;
+            if (run == nruns) gpu_mark(GPU_SCENE);
+            if (run == nruns && nlate_water) {                           /* the 3D is done: now the sea */
                 int ok = gpu_water_begin();
-                for (int g = 0, at = 0; g < nwater; at += water_n[g], g++) gpu_mesh_batch((Mesh *)water_mesh[g], water_inst + at, water_n[g]);
+                for (int i = 0; i < nlate_water; i++) draw_group(late_water[i], 0);
                 if (ok) gpu_water_end();
-                nwater = 0;
+                nlate_water = 0;
+                gpu_mark(GPU_WATER);
             }
-            if (k > last_mesh && nglass) {                               /* ... and last the glass */
+            if (run == nruns && nlate_glass) {                           /* ... and last the glass */
                 gpu_glass_begin();
-                for (int g = 0, at = 0; g < nglass; at += glass_n[g], g++) gpu_mesh_batch((Mesh *)glass_mesh[g], glass_inst + at, glass_n[g]);
+                for (int i = 0; i < nlate_glass; i++) draw_group(late_glass[i], 0);
                 gpu_glass_end();
-                nglass = 0;
+                nlate_glass = 0;
+                gpu_mark(GPU_GLASS);
             }
             continue;
         }
@@ -611,4 +711,5 @@ static void gpu_run(void) {
         k++;
     }
     qflush();
+    gpu_mark(GPU_2D);
 }

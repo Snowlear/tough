@@ -147,10 +147,19 @@ void g3d_fog(u32 color, i64 start, i64 end) {
     fog_scale = 256.0f / (fog_end - fog_start);
 }
 
+/* the focal length in pixels for the frame's height: from the field of view, or the classic h * 0.9 */
+static int fov_deg;
+void g3d_set_fov(int degrees) { fov_deg = degrees <= 0 ? 0 : (int)clamp64(degrees, 20, 120); }
+static i64 focal_for(int h) {
+    if (!fov_deg) return h * 9 / 10;
+    i64 half = (i64)fov_deg * (1024 * 256) / 720;                 /* half the angle, fine units */
+    return (i64)h / 2 * fcos_fine(half) / max64(fsin_fine(half), 1);
+}
+
 void g3d_init(void) {
     if (!sintab[256]) build_sintab();
     g3d_light(-35, 80, -45);
-    g3d_focal = gfx_h * 9 / 10;
+    g3d_focal = focal_for(gfx_h);
 }
 
 /* ---------------------------------------------------------------- frame */
@@ -168,6 +177,7 @@ void g3d_exec_gpu_mesh(const Band *b, const void *p) { (void)b; (void)p; }
 #define LIGHT_CANDIDATES 512
 typedef struct { f32 x, y, z, dx, dy, dz, range, cin, cout, r, g, b; } DynLight;
 static DynLight dyn_lights[LIGHT_CANDIDATES];
+int g3d_lights_max = G3D_LIGHTS;
 static int ndyn, npicked;
 static f32 picked[G3D_LIGHTS][4];                    /* the lights in use: world x, y, z, reach */
 
@@ -196,8 +206,8 @@ static void pick_lights(GpuParams *p) {
         f32 d = tough_sqrtf(rx * rx + ry * ry + rz * rz);
         score[i] = vz + l->range < 0 || d - l->range > fog_end ? 1e30f : d - l->range * 0.5f;   /* all behind: no use */
     }
-    int n = 0;
-    while (n < G3D_LIGHTS) {
+    int n = 0, most = (int)clamp64(g3d_lights_max, 0, G3D_LIGHTS);
+    while (n < most) {
         int best = -1;
         for (int i = 0; i < ndyn; i++)
             if (score[i] < 1e29f && (best < 0 || score[i] < score[best])) best = i;
@@ -242,6 +252,38 @@ void g3d_light_mask(GpuMeshCmd *c) {
     in->tint[3] = (f32)mask;
 }
 
+/* the frame's camera for the GPU's culling: its place, its rotation (world -> view), the frustum's slopes */
+static f32 fc_cam[3], fc_V[3][3], fc_tx, fc_ty, fc_kx, fc_ky;
+
+f32 g3d_inst_scale(const GpuInstance *in) {
+    f32 s = 0;
+    for (int j = 0; j < 3; j++) {                                   /* the largest scale: a column's length */
+        f32 l = in->r0[j] * in->r0[j] + in->r1[j] * in->r1[j] + in->r2[j] * in->r2[j];
+        if (l > s) s = l;
+    }
+    return tough_sqrtf(s);
+}
+
+int g3d_sphere_passes(const GpuInstance *in, const f32 *c, f32 r, int want) {
+    f32 v[3] = {in->r0[0] * c[0] + in->r0[1] * c[1] + in->r0[2] * c[2] + in->r0[3],
+                in->r1[0] * c[0] + in->r1[1] * c[1] + in->r1[2] * c[2] + in->r1[3],
+                in->r2[0] * c[0] + in->r2[1] * c[1] + in->r2[2] * c[2] + in->r2[3]};
+    int out = 0;
+    if (want & 1 && !(v[2] + r < NEAR_Z || v[2] - r > fog_end || v[0] - r * fc_kx > v[2] * fc_tx || -v[0] - r * fc_kx > v[2] * fc_tx ||
+                      v[1] - r * fc_ky > v[2] * fc_ty || -v[1] - r * fc_ky > v[2] * fc_ty)) out |= 1;
+    if (want & 6) {
+        f32 w[3];                                                   /* back to the world, from the camera */
+        for (int j = 0; j < 3; j++) w[j] = fc_V[0][j] * v[0] + fc_V[1][j] * v[1] + fc_V[2][j] * v[2] + fc_cam[j];
+        for (int k = 0; k < 2; k++) {
+            if (!(want & 2 << k)) continue;
+            f32 d[3] = {w[0] - sh_w[k][0], w[1] - sh_w[k][1], w[2] - sh_w[k][2]};
+            f32 a = d[0] * sh_r[k][0] + d[1] * sh_r[k][1] + d[2] * sh_r[k][2], b = d[0] * sh_u[k][0] + d[1] * sh_u[k][1] + d[2] * sh_u[k][2];
+            if (a < sh_half[k] + r && a > -sh_half[k] - r && b < sh_half[k] + r && b > -sh_half[k] - r) out |= 2 << k;
+        }
+    }
+    return out;
+}
+
 void g3d_gpu_params(GpuParams *p) {
     p->inv_w = 1.0f / (f32)gfx_w;
     p->inv_h = 1.0f / (f32)gfx_h;
@@ -266,9 +308,15 @@ void g3d_gpu_params(GpuParams *p) {
     f32 vcy = (f32)cam_cy / FX, vsy = (f32)cam_sy / FX, vcp = (f32)cam_cp / FX, vsp = (f32)cam_sp / FX;
     f32 c0[3] = {vcy, -vsp * vsy, vcp * vsy}, c1[3] = {0, vcp, vsp}, c2[3] = {-vsy, -vsp * vcy, vcp * vcy};
     for (int i = 0; i < 3; i++) { p->vi0[i] = c0[i]; p->vi1[i] = c1[i]; p->vi2[i] = c2[i]; }
+    f32 V[3][3] = {{vcy, 0, -vsy}, {-vsp * vsy, vcp, -vsp * vcy}, {vcp * vsy, vsp, vcp * vcy}};
+    mem_copy(fc_V, V, sizeof V);
+    fc_cam[0] = (f32)cam_x / FX; fc_cam[1] = (f32)cam_y / FX; fc_cam[2] = (f32)cam_z / FX;
+    fc_tx = gfx_w * 0.5f / (f32)g3d_focal; fc_ty = gfx_h * 0.5f / (f32)g3d_focal;
+    fc_kx = 1.0f + fc_tx * 0.5f + fc_tx * fc_tx * 0.25f; fc_ky = 1.0f + fc_ty * 0.5f + fc_ty * fc_ty * 0.25f;
     f32 L[3] = {(f32)light_x / FX, (f32)light_y / FX, (f32)light_z / FX};
     for (int i = 0; i < 3; i++) p->lightw[i] = L[i];
     p->shadows = shadows_on && L[1] > 0.02f && sun_k > FX / 4 ? 1.0f : 0.0f;
+    p->stexel = 1.0f / (f32)tough_shadow_size;
     /* two cascades: near the camera and sharp, wider and coarser; each centred a little ahead of the
      * camera and snapped to its texels, so the shadows stay still while the camera moves */
     f32 fw[3] = {c0[2], 0, c2[2]}, fl = tough_sqrtf(fw[0] * fw[0] + fw[2] * fw[2]);
@@ -283,7 +331,7 @@ void g3d_gpu_params(GpuParams *p) {
     if (half[1] > 2000) half[1] = 2000;
     for (int c = 0; c < 2; c++) {
         f32 ctr[3] = {cam[0] + fw[0] * half[c] * 0.7f, cam[1], cam[2] + fw[2] * half[c] * 0.7f};
-        f32 texel = 2 * half[c] / 2048;
+        f32 texel = 2 * half[c] / (f32)tough_shadow_size;
         f32 pr = ctr[0] * r[0] + ctr[1] * r[1] + ctr[2] * r[2], pu = ctr[0] * u[0] + ctr[1] * u[1] + ctr[2] * u[2];
         f32 dr = (f32)(i64)(pr / texel) * texel - pr, du = (f32)(i64)(pu / texel) * texel - pu;
         for (int i = 0; i < 3; i++) {
@@ -307,7 +355,7 @@ void g3d_begin(void) {
         zbuf_w = gfx_w;
         zbuf_h = gfx_h;
     }
-    g3d_focal = gfx_h * 9 / 10;                              /* ~58 degree vertical field of view */
+    g3d_focal = focal_for(gfx_h);                            /* ~58 degree vertical field of view, unless set */
     gfx_cmd_push(g3d_exec_zclear, 0, gfx_h - 1, sizeof(ZClearCmd));
     g3d_tris = g3d_objects = g3d_culled = 0;
 }
@@ -667,6 +715,97 @@ static void mesh_bounds(Mesh *m) {
     m->radius = (isqrt(r2) << 4) + 16;
 }
 
+/* ---------------------------------------------------------------- big meshes in parts */
+
+static char whole_mesh;                                      /* parts == &whole_mesh: small, drawn whole */
+
+const MeshParts *g3d_mesh_parts(const Mesh *m) { return m->parts && m->parts != &whole_mesh ? m->parts : 0; }
+
+static void parts_free(Mesh *m) {
+    MeshParts *p = (MeshParts *)g3d_mesh_parts(m);
+    if (p) {
+        plat_free(p->order, sizeof(u32) * (usize)p->ntris);
+        plat_free(p, sizeof *p + sizeof(MeshPart) * (usize)p->n);
+    }
+    m->parts = 0;
+}
+
+/* Cells of a grid over the mesh (seen from above), each taking the triangles whose middle lies in it;
+ * `order` lists the triangles cell by cell, so a part is a run of it. Only before the GPU copy is made,
+ * which is made in that order. */
+static void mesh_split(Mesh *m) {
+    parts_free(m);
+    m->parts = &whole_mesh;
+    f32 rad = (f32)m->radius / FX;
+    if (m->gpu || m->ntris < 2048 || rad < 48) return;
+    f32 x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
+    for (int i = 0; i < m->nverts; i++) {
+        f32 x = (f32)m->verts[i].x / FX, z = (f32)m->verts[i].z / FX;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (z < z0) z0 = z;
+        if (z > z1) z1 = z;
+    }
+    f32 cell = clampf(rad / 8, 16, 96);
+    int nx = (int)((x1 - x0) / cell) + 1, nz = (int)((z1 - z0) / cell) + 1;
+    if (nx > 32) nx = 32;
+    if (nz > 32) nz = 32;
+    if (nx * nz < 2) return;
+    f32 sx = nx / (x1 - x0 + 1e-3f), sz = nz / (z1 - z0 + 1e-3f);
+    u32 *cell_of = plat_alloc(sizeof(u32) * (usize)m->ntris), *start = plat_alloc(sizeof(u32) * (usize)(nx * nz + 1));
+    for (int t = 0; t < m->ntris; t++) {
+        const Tri *tr = &m->tris[t];
+        const Vertex *a = &m->verts[tr->a], *b = &m->verts[tr->b], *c = &m->verts[tr->c];
+        f32 x = (f32)(a->x + b->x + c->x) / (3.0f * FX), z = (f32)(a->z + b->z + c->z) / (3.0f * FX);
+        int ix = (int)((x - x0) * sx), iz = (int)((z - z0) * sz);
+        ix = ix < 0 ? 0 : ix >= nx ? nx - 1 : ix;
+        iz = iz < 0 ? 0 : iz >= nz ? nz - 1 : iz;
+        cell_of[t] = (u32)(iz * nx + ix);
+        start[cell_of[t] + 1]++;
+    }
+    int used = 0;
+    for (int k = 0; k < nx * nz; k++) { used += start[k + 1] > 0; start[k + 1] += start[k]; }
+    MeshParts *P = plat_alloc(sizeof *P + sizeof(MeshPart) * (usize)used);
+    P->n = 0;
+    P->ntris = m->ntris;
+    P->order = plat_alloc(sizeof(u32) * (usize)m->ntris);
+    for (int k = 0; k < nx * nz; k++)
+        if (start[k + 1] > start[k]) {
+            MeshPart *q = &P->part[P->n++];
+            q->first = start[k];
+            q->count = start[k + 1] - start[k];
+        }
+    for (int t = 0; t < m->ntris; t++) P->order[start[cell_of[t]]++] = (u32)t;
+    for (int k = 0; k < P->n; k++) {                         /* each part's sphere: its box's middle, out to its farthest corner */
+        MeshPart *q = &P->part[k];
+        f32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (u32 t = q->first; t < q->first + q->count; t++) {
+            const Tri *tr = &m->tris[P->order[t]];
+            const i32 ix[3] = {tr->a, tr->b, tr->c};
+            for (int j = 0; j < 3; j++) {
+                const Vertex *v = &m->verts[ix[j]];
+                f32 p[3] = {(f32)v->x / FX, (f32)v->y / FX, (f32)v->z / FX};
+                for (int d = 0; d < 3; d++) { if (p[d] < lo[d]) lo[d] = p[d]; if (p[d] > hi[d]) hi[d] = p[d]; }
+            }
+        }
+        f32 r2 = 0;
+        for (int d = 0; d < 3; d++) q->c[d] = (lo[d] + hi[d]) * 0.5f;
+        for (u32 t = q->first; t < q->first + q->count; t++) {
+            const Tri *tr = &m->tris[P->order[t]];
+            const i32 ix[3] = {tr->a, tr->b, tr->c};
+            for (int j = 0; j < 3; j++) {
+                const Vertex *v = &m->verts[ix[j]];
+                f32 dx = (f32)v->x / FX - q->c[0], dy = (f32)v->y / FX - q->c[1], dz = (f32)v->z / FX - q->c[2], d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > r2) r2 = d2;
+            }
+        }
+        q->r = tough_sqrtf(r2) + 0.01f;
+    }
+    plat_free(cell_of, sizeof(u32) * (usize)m->ntris);
+    plat_free(start, sizeof(u32) * (usize)(nx * nz + 1));
+    m->parts = P;
+}
+
 static inline i64 uv_scale(const Pose *p, u32 axis) { return axis < 3 ? p->uvs[axis] : FX; }
 
 /* is a sphere (centre, radius in FX) at least partly inside the view and closer than the fog's end? */
@@ -683,7 +822,8 @@ int g3d_visible(i64 x, i64 y, i64 z, i64 radius) {
 int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
     Mesh *m = (Mesh *)cm;
     if (m->nverts == 0) return 0;
-    if (!m->radius) mesh_bounds(m);
+    if (!m->radius) { mesh_bounds(m); if (m->parts) parts_free(m); }
+    if (tough_gpu && !m->parts) mesh_split(m);            /* before its GPU copy, made in the parts' order */
     /* frustum culling with the bounding sphere */
     f32 smax = (f32)max64(max64(abs64(ps->uvs[0]), abs64(ps->uvs[1])), abs64(ps->uvs[2])) / FX;
     f32 r = (f32)m->radius / FX * smax;
@@ -819,6 +959,7 @@ Mesh *mesh_new(int maxv, int maxt) {
 void mesh_free(Mesh *m) {
     if (!m) return;
     gpu_mesh_free(m->gpu);
+    parts_free(m);
     plat_free(m->verts, sizeof(Vertex) * (usize)m->cap_v);
     plat_free(m->tris, sizeof(Tri) * (usize)m->cap_t);
     plat_free(m, sizeof *m);

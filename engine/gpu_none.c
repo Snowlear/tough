@@ -4,12 +4,19 @@
 int tough_gpu, tough_gpu_ready;
 const char *tough_gpu_name = "CPU";
 int tough_msaa = 4;
+int tough_shadow_size = 2048;
+int gpu_msaa_max(void) { return 1; }
+int tough_gpu_profile;
+f32 tough_gpu_ms[GPU_MARKS];
+void gpu_mark(int id) { (void)id; }
 
 int  gpu_init(void *window) { (void)window; return 0; }
 void gpu_frame(int w, int h, const GpuParams *p) { (void)w; (void)h; (void)p; }
 void gpu_quads(const GpuQuadVertex *v, int n) { (void)v; (void)n; }
 void gpu_clear_depth(void) {}
-void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n) { (void)m; (void)inst; (void)n; }
+void gpu_instances(const GpuInstance *inst, int n) { (void)inst; (void)n; }
+void gpu_mesh_draw(Mesh *m, int first, int n) { (void)m; (void)first; (void)n; }
+void gpu_mesh_draw_part(Mesh *m, u32 index0, u32 count, int inst) { (void)m; (void)index0; (void)count; (void)inst; }
 void gpu_mesh_free(void *gpu) { (void)gpu; }
 void gpu_texture_free(void *tex) { (void)tex; }
 int gpu_shadows_ready(void) { return 0; }

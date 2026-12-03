@@ -51,6 +51,8 @@ enum { CPU_WRITE = 0x10000, CPU_READ = 0x20000, MAP_READ = 1, MAP_DISCARD = 4 };
 enum { DEV_CreateBuffer = 3, DEV_CreateTexture2D = 5, DEV_CreateSRV = 7, DEV_CreateRTV = 9, DEV_CreateDSV = 10,
        DEV_CreateInputLayout = 11, DEV_CreateVS = 12, DEV_CreatePS = 15, DEV_CreateBlend = 20,
        DEV_CreateDepth = 21, DEV_CreateRaster = 22, DEV_CreateSampler = 23, DEV_CheckMSQuality = 30 };
+enum { CTX_Begin = 27, CTX_End = 28, CTX_GetData = 29 };
+enum { DEV_CreateQuery = 24 };
 enum { CTX_VSSetCB = 7, CTX_PSSetSRV = 8, CTX_PSSetShader = 9, CTX_PSSetSamplers = 10, CTX_VSSetShader = 11,
        CTX_Draw = 13, CTX_Map = 14, CTX_Unmap = 15, CTX_PSSetCB = 16, CTX_IASetLayout = 17, CTX_IASetVB = 18,
        CTX_IASetIB = 19, CTX_DrawIndexedInstanced = 20, CTX_DrawInstanced = 21, CTX_IASetTopology = 24, CTX_OMSetRT = 33, CTX_OMSetBlend = 35, CTX_OMSetDepth = 36,
@@ -64,7 +66,7 @@ static const GUID IID_Texture2D = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48
 /* ---------------------------------------------------------------- shaders (ours) */
 static const char shader_src[] =
     "cbuffer P : register(b0) { float2 inv_size; float2 focal; float near_z; float fog_s; float fog_e;\n"
-    "                           float ambient; float4 fog_color; float time; float sun; float shadows; float pad_;\n"
+    "                           float ambient; float4 fog_color; float time; float sun; float shadows; float stexel;\n"
     "                           float4 vi0; float4 vi1; float4 vi2; float4 lightw;\n"
     "                           float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; float4 sunc; float4 skyz; float4 skyh;\n"
     "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; };\n"
@@ -121,7 +123,7 @@ static const char shader_src[] =
     "  return float3(dot(sr[c].xyz, w), dot(su[c].xyz, w), dot(sf[c].xyz, w)); }\n"
     "float shadow_at(float3 l, float c) { float2 uv = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5); float d = l.z * 0.5 + 0.5;\n"
     "  if (uv.x < 0 || uv.x > 1 || uv.y < 0 || uv.y > 1 || d > 1) return 1;\n"
-    "  float2 t = float2((uv.x + c) * 0.5, uv.y), k = float2(1.0 / 4096, 1.0 / 2048); float s = 0;\n"
+    "  float2 t = float2((uv.x + c) * 0.5, uv.y), k = float2(stexel * 0.5, stexel); float s = 0;\n"
     "  [unroll] for (int i = -1; i <= 1; i++) [unroll] for (int j = -1; j <= 1; j++)\n"
     "    s += shadowmap.SampleCmpLevelZero(cmp, t + float2(i, j) * k, d - 0.0005);\n"
     "  return s / 9; }\n"
@@ -166,7 +168,7 @@ static const char shader_src[] =
     "  o.rect = float4((float)(t % tx) / tx, (float)(t / tx % ty) / ty, 1.0 / tx, 1.0 / ty); return o; }\n"
     "Texture2D scene : register(t4);\n"
     "Texture2D sdepth : register(t5);\n"
-    "Texture2DMS<float, 4> msdepth : register(t6);\n"
+    "Texture2DMS<float> msdepth : register(t6);\n"
     /* A ray from the water through the frame drawn so far (view space): it steps out, growing, until it
        is just behind what the depth buffer holds there, homes in on the crossing, and takes the colour
        found; fading out towards the screen's edges, where what it would meet is not drawn. */
@@ -296,8 +298,8 @@ static const char shader_src[] =
     "  o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
     "float4 psblit(BO v) : SV_Target { return float4(atlas.Sample(pt, v.uv).rgb, 1); }\n"
     /* the multisampled depth made plain for the sea to read: the nearest of the samples (depth is reversed) */
-    "float psdepth(BO v) : SV_Target { int2 p = int2(v.pos.xy);\n"
-    "  return max(max(msdepth.Load(p, 0), msdepth.Load(p, 1)), max(msdepth.Load(p, 2), msdepth.Load(p, 3))); }\n";
+    "float psdepth(BO v) : SV_Target { int2 p = int2(v.pos.xy); uint w, h, n; msdepth.GetDimensions(w, h, n); float d = 0;\n"
+    "  [loop] for (uint i = 0; i < n; i++) d = max(d, msdepth.Load(p, i)); return d; }\n";
 
 /* ---------------------------------------------------------------- state */
 typedef HRESULT (WINAPI *CreateDeviceFn)(void *, u32, HANDLE, u32, const u32 *, u32, u32, const SwapDesc *,
@@ -317,18 +319,22 @@ static int water_pass, glass_pass;
  * rt_tex for the sea's look back, for the window and for a readback. cur_*: the targets drawn into now. */
 int tough_msaa = 4;
 static u32 feature_level;
+static int msaa_best = 1;                            /* the most samples both the colour and the depth formats take */
 static void *ms_tex, *ms_rtv, *ms_depth, *ms_dsv, *ms_ro, *ms_dsrv, *rdepth_tex, *rdepth_rtv, *rdepth_srv, *psdepth;
 static void *cur_rtv, *cur_dsv, *cur_ro, *cur_dsrv;
 static int ms_on, ms_pending;
 static int rt_w, rt_h;
 static void *vs2d, *ps2d, *vs3d, *ps3d, *vsblit, *psblit, *layout2d, *layout3d;
 static void *cbuf, *quad_vb, *inst_vb;
+static void *bound_vb, *bound_tex;                   /* what the mesh draws last bound (0: unknown) */
 static usize quad_cap, inst_cap;
 static void *blend_premul, *depth_on, *depth_off, *raster_2d, *raster_3d, *sampler, *sampler_aniso;
 static void *atlas_tex, *atlas_srv, *screen_tex, *screen_srv;
 static void *shadow_tex, *shadow_dsv, *shadow_srv, *shadow_vs[2], *shadow_raster, *shadow_depth, *shadow_cmp;
 static int shadow_casc = -1;                         /* the cascade being drawn, -1 for the frame itself */
-#define SHADOW_SIZE 2048
+int tough_shadow_size = 2048;
+static int shadow_made;                              /* the size the shadow map was made at */
+static void *sampler_smooth;                         /* bilinear, for a frame drawn smaller than the window */
 static int screen_w, screen_h, atlas_x, atlas_y, atlas_row;
 static int mode;                                     /* 0 none, 2 = 2D state bound, 3 = 3D state bound */
 #define ATLAS 4096
@@ -448,14 +454,15 @@ int gpu_init(void *window) {
     atlas_srv = atlas_tex ? make_srv(atlas_tex) : 0;
     if (!cbuf || !blend_premul || !depth_on || !depth_off || !raster_2d || !raster_3d || !sampler || !sampler_aniso ||
         !atlas_srv) return 0;
-    /* the shadow map: two cascades side by side, depth only, read back with a comparing sampler */
-    TexDesc sd_ = {SHADOW_SIZE * 2, SHADOW_SIZE, 1, 1, 39 /* R32_TYPELESS */, 1, 0, USAGE_DEFAULT, BIND_DS | BIND_SRV, 0, 0};
-    M(dev, DEV_CreateTexture2D, HRESULT, const TexDesc *, const void *, void **)(dev, &sd_, 0, &shadow_tex);
-    if (shadow_tex) {
-        u32 dsv[6] = {40 /* D32_FLOAT */, 3 /* TEXTURE2D */, 0, 0, 0, 0}, srv[6] = {41 /* R32_FLOAT */, 4 /* TEXTURE2D */, 0, 1, 0, 0};
-        M(dev, DEV_CreateDSV, HRESULT, void *, const void *, void **)(dev, shadow_tex, dsv, &shadow_dsv);
-        M(dev, DEV_CreateSRV, HRESULT, void *, const void *, void **)(dev, shadow_tex, srv, &shadow_srv);
-    }
+    SamplerDesc lin = {0x15 /* MIN_MAG_MIP_LINEAR */, 3, 3, 3, 0, 1, 8, {0, 0, 0, 0}, 0, 3.4e38f};   /* CLAMP */
+    M(dev, DEV_CreateSampler, HRESULT, const SamplerDesc *, void **)(dev, &lin, &sampler_smooth);
+    if (psdepth && feature_level >= 0xa100)          /* smooth edges: as many samples as both formats take */
+        for (u32 n = 2; n <= 8; n *= 2) {
+            u32 qc = 0, qd = 0;
+            M(dev, DEV_CheckMSQuality, HRESULT, u32, u32, u32 *)(dev, FMT_BGRA8, n, &qc);
+            M(dev, DEV_CheckMSQuality, HRESULT, u32, u32, u32 *)(dev, 41 /* R32_FLOAT */, n, &qd);
+            if (qc && qd) msaa_best = (int)n;
+        }
     RasterDesc rs = {3, 1 /* NONE */, 0, 0, 0, 2.5f, 0 /* no depth clip */, 0, 0, 0};
     M(dev, DEV_CreateRaster, HRESULT, const RasterDesc *, void **)(dev, &rs, &shadow_raster);
     DepthDesc sdd = {1, 1, 2 /* LESS */, 0, 0xFF, 0xFF, {1, 1, 1, 8}, {1, 1, 1, 8}};
@@ -466,7 +473,97 @@ int gpu_init(void *window) {
     return 1;
 }
 
+/* ---------------------------------------------------------------- GPU timing
+ * tough_gpu_profile: timestamps between the passes of a frame, read back PROF_FRAMES frames later (by
+ * then the GPU has long finished them); tough_gpu_ms[i] is the smoothed time up to mark i from the mark
+ * before it. */
+int tough_gpu_profile;
+f32 tough_gpu_ms[GPU_MARKS];
+#define PROF_FRAMES 4
+static void *prof_dis[PROF_FRAMES], *prof_ts[PROF_FRAMES][GPU_MARKS];
+static u32 prof_used[PROF_FRAMES];
+static int prof_frame, prof_open;
+
+static void *make_query(u32 kind) {
+    u32 qd[2] = {kind, 0};
+    void *q = 0;
+    M(dev, DEV_CreateQuery, HRESULT, const u32 *, void **)(dev, qd, &q);
+    return q;
+}
+
+void gpu_mark(int id) {
+    if (!prof_open || id < 0 || id >= GPU_MARKS) return;
+    int f = prof_frame % PROF_FRAMES;
+    if (!prof_ts[f][id]) prof_ts[f][id] = make_query(2 /* TIMESTAMP */);
+    if (!prof_ts[f][id]) return;
+    M(ctx, CTX_End, void, void *)(ctx, prof_ts[f][id]);
+    prof_used[f] |= 1u << id;
+}
+
+/* the results of the frame whose queries are about to be used again */
+static void prof_collect(int f) {
+    if (!prof_used[f] || !prof_dis[f]) return;
+    struct { u64 freq; i32 disjoint; } dj = {0, 1};
+    for (int tries = 0; tries < 100000; tries++)
+        if (M(ctx, CTX_GetData, HRESULT, void *, void *, u32, u32)(ctx, prof_dis[f], &dj, sizeof dj, 0) == 0) break;
+    u64 t[GPU_MARKS] = {0};
+    int ok = !dj.disjoint && dj.freq;
+    for (int i = 0; i < GPU_MARKS && ok; i++)
+        if (prof_used[f] >> i & 1)
+            while (M(ctx, CTX_GetData, HRESULT, void *, void *, u32, u32)(ctx, prof_ts[f][i], &t[i], 8, 0) != 0) {}
+    if (ok) {
+        int prev = -1;
+        for (int i = 0; i < GPU_MARKS; i++) {
+            if (!(prof_used[f] >> i & 1)) continue;
+            if (prev >= 0) {
+                f32 ms = (f32)(t[i] - t[prev]) * 1000.0f / (f32)dj.freq;
+                tough_gpu_ms[i] += (ms - tough_gpu_ms[i]) / 16;
+            }
+            prev = i;
+        }
+    }
+    prof_used[f] = 0;
+}
+
+static void prof_begin(void) {
+    prof_open = 0;
+    if (!tough_gpu_profile) return;
+    int f = prof_frame % PROF_FRAMES;
+    prof_collect(f);
+    if (!prof_dis[f]) prof_dis[f] = make_query(3 /* TIMESTAMP_DISJOINT */);
+    if (!prof_dis[f]) return;
+    M(ctx, CTX_Begin, void, void *)(ctx, prof_dis[f]);
+    prof_open = 1;
+    gpu_mark(0);
+}
+
+static void prof_end(void) {
+    if (!prof_open) return;
+    gpu_mark(GPU_MARKS - 1);
+    M(ctx, CTX_End, void, void *)(ctx, prof_dis[prof_frame % PROF_FRAMES]);
+    prof_open = 0;
+    prof_frame++;
+}
+
 /* ---------------------------------------------------------------- frame */
+
+int gpu_msaa_max(void) { return msaa_best; }
+
+/* the shadow map: two cascades side by side, depth only, read back with a comparing sampler; made again
+ * when tough_shadow_size changes */
+static void ensure_shadow_map(void) {
+    int size = tough_shadow_size <= 1024 ? 1024 : tough_shadow_size >= 4096 ? 4096 : 2048;
+    if (shadow_made == size) return;
+    RELEASE(shadow_srv); RELEASE(shadow_dsv); RELEASE(shadow_tex);
+    shadow_made = size;
+    TexDesc sd_ = {(u32)size * 2, (u32)size, 1, 1, 39 /* R32_TYPELESS */, 1, 0, USAGE_DEFAULT, BIND_DS | BIND_SRV, 0, 0};
+    M(dev, DEV_CreateTexture2D, HRESULT, const TexDesc *, const void *, void **)(dev, &sd_, 0, &shadow_tex);
+    if (shadow_tex) {
+        u32 dsv[6] = {40 /* D32_FLOAT */, 3 /* TEXTURE2D */, 0, 0, 0, 0}, srv[6] = {41 /* R32_FLOAT */, 4 /* TEXTURE2D */, 0, 1, 0, 0};
+        M(dev, DEV_CreateDSV, HRESULT, void *, const void *, void **)(dev, shadow_tex, dsv, &shadow_dsv);
+        M(dev, DEV_CreateSRV, HRESULT, void *, const void *, void **)(dev, shadow_tex, srv, &shadow_srv);
+    }
+}
 
 static void ensure_target(int w, int h) {
     if (rt_tex && w == rt_w && h == rt_h) return;
@@ -491,14 +588,11 @@ static void ensure_target(int w, int h) {
     RELEASE(ms_rtv); RELEASE(ms_tex); RELEASE(ms_dsv); RELEASE(ms_ro); RELEASE(ms_dsrv); RELEASE(ms_depth);
     RELEASE(rdepth_srv); RELEASE(rdepth_rtv); RELEASE(rdepth_tex);
     ms_on = 0;
-    u32 qc = 0, qd = 0;
-    if (tough_msaa >= 4 && psdepth && feature_level >= 0xa100) {
-        M(dev, DEV_CheckMSQuality, HRESULT, u32, u32, u32 *)(dev, FMT_BGRA8, 4, &qc);
-        M(dev, DEV_CheckMSQuality, HRESULT, u32, u32, u32 *)(dev, 41 /* R32_FLOAT */, 4, &qd);
-    }
-    if (qc && qd) {
-        TexDesc c = {(u32)w, (u32)h, 1, 1, FMT_BGRA8, 4, 0, USAGE_DEFAULT, BIND_RT, 0, 0};
-        TexDesc d = {(u32)w, (u32)h, 1, 1, 39 /* R32_TYPELESS */, 4, 0, USAGE_DEFAULT, BIND_DS | BIND_SRV, 0, 0};
+    u32 samples = 1;                                 /* the most asked for that the hardware takes: 8, 4, 2 */
+    while (samples * 2 <= (u32)tough_msaa && samples * 2 <= (u32)msaa_best) samples *= 2;
+    if (samples > 1) {
+        TexDesc c = {(u32)w, (u32)h, 1, 1, FMT_BGRA8, samples, 0, USAGE_DEFAULT, BIND_RT, 0, 0};
+        TexDesc d = {(u32)w, (u32)h, 1, 1, 39 /* R32_TYPELESS */, samples, 0, USAGE_DEFAULT, BIND_DS | BIND_SRV, 0, 0};
         M(dev, DEV_CreateTexture2D, HRESULT, const TexDesc *, const void *, void **)(dev, &c, 0, &ms_tex);
         M(dev, DEV_CreateTexture2D, HRESULT, const TexDesc *, const void *, void **)(dev, &d, 0, &ms_depth);
         if (ms_tex) ms_rtv = make_rtv(ms_tex);
@@ -532,6 +626,7 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     static int last_msaa = -1;
     if (last_msaa != tough_msaa) { last_msaa = tough_msaa; rt_w = -1; }      /* changed: the targets again */
     ensure_target(w, h);
+    prof_begin();
     ms_pending = ms_on;
     Mapped m;
     if (M(ctx, CTX_Map, HRESULT, void *, u32, u32, u32, Mapped *)(ctx, cbuf, 0, MAP_DISCARD, 0, &m) >= 0) {
@@ -549,6 +644,7 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, blend_premul, blend_factor, 0xFFFFFFFF);
     M(ctx, CTX_IASetTopology, void, u32)(ctx, 4);   /* triangle list */
     mode = 0;
+    bound_vb = bound_tex = 0;
 }
 
 static void bind_2d(void) {
@@ -590,6 +686,7 @@ static void *upload(void **buf, usize *cap, u32 bind, const void *data, usize by
 void gpu_quads(const GpuQuadVertex *v, int n) {
     if (n <= 0 || !upload(&quad_vb, &quad_cap, BIND_VB, v, sizeof *v * (usize)n)) return;
     bind_2d();
+    bound_vb = 0;
     u32 stride = sizeof *v, offset = 0;
     M(ctx, CTX_IASetVB, void, u32, u32, void *const *, const u32 *, const u32 *)(ctx, 0, 1, &quad_vb, &stride, &offset);
     M(ctx, CTX_Draw, void, u32, u32)(ctx, (u32)n, 0);
@@ -627,8 +724,10 @@ static GpuMesh *upload_mesh(const Mesh *m) {
     u32 *idx = plat_alloc(sizeof(u32) * corners), *first = plat_alloc(sizeof(u32) * ((usize)m->nverts + 1));
     GpuMesh *g = plat_alloc(sizeof *g);
     u32 nv = 0;
+    const MeshParts *P = g3d_mesh_parts(m);              /* a big mesh: its triangles part by part */
+    const u32 *order = P && P->ntris == m->ntris ? P->order : 0;
     for (int t = 0; t < m->ntris; t++) {
-        const Tri *tr = &m->tris[t];
+        const Tri *tr = &m->tris[order ? order[t] : (u32)t];
         int corner[3] = {tr->a, tr->b, tr->c};
         u32 tcol = rgba8(tr->color);
         for (int k = 0; k < 3; k++) {
@@ -669,7 +768,7 @@ void gpu_mesh_free(void *gpu) {
     plat_free(g, sizeof *g);
 }
 
-int gpu_shadows_ready(void) { return shadow_dsv && shadow_srv && shadow_vs[0] && shadow_vs[1] && shadow_raster && shadow_depth && shadow_cmp; }
+int gpu_shadows_ready(void) { ensure_shadow_map(); return shadow_dsv && shadow_srv && shadow_vs[0] && shadow_vs[1] && shadow_raster && shadow_depth && shadow_cmp; }
 
 /* the sun's view: depth only into one half of the shadow map */
 void gpu_shadow_begin(int c) {
@@ -677,7 +776,7 @@ void gpu_shadow_begin(int c) {
     M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 3, 1, &none);  /* not read while it is drawn */
     M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, shadow_dsv);
     if (c == 0) M(ctx, CTX_ClearDSV, void, void *, u32, f32, u8)(ctx, shadow_dsv, 1, 1.0f, 0);
-    Viewport vp = {(f32)(c * SHADOW_SIZE), 0, SHADOW_SIZE, SHADOW_SIZE, 0, 1};
+    Viewport vp = {(f32)(c * shadow_made), 0, (f32)shadow_made, (f32)shadow_made, 0, 1};
     M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
     M(ctx, CTX_IASetLayout, void, void *)(ctx, layout3d);
     M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, shadow_vs[c], 0, 0);
@@ -740,22 +839,42 @@ void gpu_shadow_end(void) {
     mode = 0;
 }
 
-void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n) {
-    if (n <= 0 || m->ntris <= 0) return;
+/* the frame's instances, every pass's, in one upload; the draws below pick their part of it */
+static int inst_ok;
+void gpu_instances(const GpuInstance *inst, int n) {
+    inst_ok = n > 0 && upload(&inst_vb, &inst_cap, BIND_VB, inst, sizeof *inst * (usize)n);
+    bound_vb = 0;
+}
+
+static void mesh_draw(Mesh *m, u32 index0, u32 count, int first, int n);
+void gpu_mesh_draw(Mesh *m, int first, int n) { mesh_draw(m, 0, 0, first, n); }
+void gpu_mesh_draw_part(Mesh *m, u32 index0, u32 count, int inst) { if (count) mesh_draw(m, index0, count, inst, 1); }
+
+/* count 0: all of its triangles */
+static void mesh_draw(Mesh *m, u32 index0, u32 count, int first, int n) {
+    if (!inst_ok || n <= 0 || m->ntris <= 0) return;
     u32 mat = m->material & 255;
     if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || mat == MAT_GLASS || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, glass, the ground cast none */
     if (!m->gpu) m->gpu = upload_mesh(m);            /* first use */
     GpuMesh *g = m->gpu;
     if (!g->vb || !g->ib) return;
-    if (!upload(&inst_vb, &inst_cap, BIND_VB, inst, sizeof *inst * (usize)n)) return;
-    if (shadow_casc < 0) bind_3d();
-    void *tex = m->texture ? mesh_texture(m->texture) : 0;
-    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 2, 1, &tex);
-    void *vbs[2] = {g->vb, inst_vb};
-    u32 strides[2] = {sizeof(MeshVertex), sizeof(GpuInstance)}, offsets[2] = {0, 0};
-    M(ctx, CTX_IASetVB, void, u32, u32, void *const *, const u32 *, const u32 *)(ctx, 0, 2, vbs, strides, offsets);
-    M(ctx, CTX_IASetIB, void, void *, u32, u32)(ctx, g->ib, FMT_R32U, 0);
-    M(ctx, CTX_DrawIndexedInstanced, void, u32, u32, u32, i32, u32)(ctx, g->count, (u32)n, 0, 0, 0);
+    if (shadow_casc < 0) {
+        if (mode != 3) bound_vb = 0;                 /* 2D or a pass between: the buffers again */
+        bind_3d();
+        void *tex = m->texture ? mesh_texture(m->texture) : 0;
+        if (tex != bound_tex) {
+            M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 2, 1, &tex);
+            bound_tex = tex;
+        }
+    }
+    if (g->vb != bound_vb) {
+        void *vbs[2] = {g->vb, inst_vb};
+        u32 strides[2] = {sizeof(MeshVertex), sizeof(GpuInstance)}, offsets[2] = {0, 0};
+        M(ctx, CTX_IASetVB, void, u32, u32, void *const *, const u32 *, const u32 *)(ctx, 0, 2, vbs, strides, offsets);
+        M(ctx, CTX_IASetIB, void, void *, u32, u32)(ctx, g->ib, FMT_R32U, 0);
+        bound_vb = g->vb;
+    }
+    M(ctx, CTX_DrawIndexedInstanced, void, u32, u32, u32, i32, u32)(ctx, count ? count : g->count, (u32)n, index0, 0, (u32)first);
 }
 
 void gpu_screen_image(const u32 *pixels, int w, int h) {
@@ -823,7 +942,8 @@ void gpu_present(const u32 *cpu_pixels, int w, int h, int client_w, int client_h
     M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vsblit, 0, 0);
     M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, psblit, 0, 0);
     M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 0, 1, &rt_srv);
-    M(ctx, CTX_PSSetSamplers, void, u32, u32, void *const *)(ctx, 0, 1, &sampler);
+    void *smp = tough_render_scale < 100 && sampler_smooth ? sampler_smooth : sampler;   /* drawn smaller: smooth, else pixel-exact */
+    M(ctx, CTX_PSSetSamplers, void, u32, u32, void *const *)(ctx, 0, 1, &smp);
     M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, depth_off, 0);
     M(ctx, CTX_RSSetState, void, void *)(ctx, raster_2d);
     f32 blend_factor[4] = {0, 0, 0, 0};
@@ -831,7 +951,8 @@ void gpu_present(const u32 *cpu_pixels, int w, int h, int client_w, int client_h
     M(ctx, CTX_Draw, void, u32, u32)(ctx, 3, 0);
     void *none = 0;
     M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 0, 1, &none);   /* rt_tex is a target again next frame */
-    M(swap, SC_Present, HRESULT, u32, u32)(swap, 0, tearing ? 0x200 /* ALLOW_TEARING */ : 0);
+    prof_end();
+    M(swap, SC_Present, HRESULT, u32, u32)(swap, tough_vsync ? 1 : 0, tearing && !tough_vsync ? 0x200 /* ALLOW_TEARING */ : 0);
     mode = 0;
 }
 

@@ -19,10 +19,14 @@ i64 tough_alpha;                 /* FX: 0 = previous update, FX = latest update 
 i64 tough_draw_us, tough_present_us;
 int tough_threads = 1;
 int tough_pixel_scale = 1;       /* native resolution; -1 = picked so the first frame is the size asked for */
+int tough_render_scale = 100;    /* percent of the window's pixels drawn */
+int tough_vsync;
+f32 tough_mouse_sens = 1;
 static int base_w, base_h, is_fullscreen;
 
 static u8 keys[KEY_COUNT], hits[KEY_COUNT];
 static int m_x, m_y, m_down, m_hit, r_down, r_hit, wheel, m_dx, m_dy;
+static f32 sens_x, sens_y;                   /* what the sensitivity left over: carried to the next step */
 int tough_mouse_look;
 
 /* a --shot run takes no input: what is typed into its window while it runs belongs to someone else */
@@ -46,6 +50,9 @@ void input_mouse_wheel(int notches) { if (!tough_shot) wheel += notches; }
 void input_mouse_delta(int dx, int dy) { if (!tough_shot) { m_dx += dx; m_dy += dy; } }
 void input_clear_hits(void) {
     mem_set(hits, 0, sizeof hits);
+    f32 vx = (f32)m_dx * tough_mouse_sens + sens_x, vy = (f32)m_dy * tough_mouse_sens + sens_y;
+    sens_x = vx - (f32)(int)vx;
+    sens_y = vy - (f32)(int)vy;
     m_hit = r_hit = wheel = m_dx = m_dy = 0;
 }
 /* keys released while another window had the focus never reach us: let go of everything */
@@ -63,11 +70,13 @@ int mouse_hit(void) { return m_hit; }
 int mouse_right_down(void) { return r_down; }
 int mouse_right_hit(void) { return r_hit; }
 int mouse_wheel(void) { return wheel; }
-int mouse_dx(void) { return m_dx; }
-int mouse_dy(void) { return m_dy; }
+int mouse_dx(void) { return (int)((f32)m_dx * tough_mouse_sens + sens_x); }
+int mouse_dy(void) { return (int)((f32)m_dy * tough_mouse_sens + sens_y); }
 
 void tough_set_fps_limit(int fps) { tough_fps_limit = fps > 0 ? fps : 0; }
 void tough_set_pixel_scale(int scale) { tough_pixel_scale = scale < -1 ? -1 : scale > 16 ? 16 : scale; }
+void tough_set_fullscreen(int on) { on = !!on; if (on != is_fullscreen) plat_fullscreen(is_fullscreen = on); }
+int tough_fullscreen(void) { return is_fullscreen; }
 
 /* match the framebuffer to the window (or screen); returns 0 while there is nothing to draw on */
 static int sync_size(void) {
@@ -77,6 +86,8 @@ static int sync_size(void) {
     if (tough_pixel_scale < 0) tough_pixel_scale = (int)max64(min64(vw / base_w, vh / base_h), 1);
     int w = tough_pixel_scale ? (int)max64(vw / tough_pixel_scale, 1) : base_w;
     int h = tough_pixel_scale ? (int)max64(vh / tough_pixel_scale, 1) : base_h;
+    int rs = (int)clamp64(tough_render_scale, 25, 100);
+    if (tough_pixel_scale && rs < 100) { w = (int)max64(w * rs / 100, 1); h = (int)max64(h * rs / 100, 1); }
     if (w != gfx_w || h != gfx_h) {
         if (!plat_resize_framebuffer(w, h)) return 0;
         gfx_init(w, h);
@@ -92,7 +103,7 @@ static void engine_keys(void) {
         int down = key_down(k[i]), pressed = down && !was[i];
         was[i] = (u8)down;
         if (!pressed) continue;
-        if (i == 0) plat_fullscreen(is_fullscreen = !is_fullscreen);
+        if (i == 0) tough_set_fullscreen(!is_fullscreen);
         if (i == 1 && tough_pixel_scale > 1) tough_pixel_scale--;                     /* + : sharper */
         if (i == 2 && tough_pixel_scale > 0 && tough_pixel_scale < 16) tough_pixel_scale++;   /* - : faster */
         if (i == 3 && tough_gpu_ready) tough_gpu = !tough_gpu;                              /* G : GPU / CPU */
@@ -145,9 +156,13 @@ static void worker_main(void *arg) {
     }
 }
 
+/* one job at a time: a second thread asking while the pool is busy (a background load while frames are
+ * drawn on the CPU) runs its job itself */
+static volatile i32 pool_busy;
+
 void tough_parallel(void (*fn)(void *ctx, int i), void *ctx, int count) {
     if (count <= 0) return;
-    if (tough_threads <= 1 || count == 1) {
+    if (tough_threads <= 1 || count == 1 || __atomic_exchange_n(&pool_busy, 1, __ATOMIC_ACQUIRE)) {
         for (int i = 0; i < count; i++) fn(ctx, i);
         return;
     }
@@ -159,9 +174,29 @@ void tough_parallel(void (*fn)(void *ctx, int i), void *ctx, int count) {
     __atomic_store_n(&job_next, (u64)(u32)gen << 32, __ATOMIC_RELEASE);
     __atomic_store_n(&job_gen, gen, __ATOMIC_RELEASE);
     plat_wake_all(&job_gen);
-    run_items(gen);                                          /* the main thread works too */
+    run_items(gen);                                          /* the caller works too */
     while (__atomic_load_n(&job_done, __ATOMIC_ACQUIRE) < count) cpu_relax();
+    __atomic_store_n(&pool_busy, 0, __ATOMIC_RELEASE);
 }
+
+/* ---------------------------------------------------------------- background work */
+
+static volatile i32 bg_running;
+static void (*bg_fn)(void);
+
+static void bg_main(void *arg) {
+    (void)arg;
+    bg_fn();
+    __atomic_store_n(&bg_running, 0, __ATOMIC_RELEASE);
+}
+
+void tough_background(void (*fn)(void)) {
+    bg_fn = fn;
+    __atomic_store_n(&bg_running, 1, __ATOMIC_RELEASE);
+    if (!plat_thread_start(bg_main, 0, 16 << 20)) bg_main(0);   /* no thread: here and now */
+}
+
+int tough_background_done(void) { return !__atomic_load_n(&bg_running, __ATOMIC_ACQUIRE); }
 
 static void start_threads(void) {
     const char *arg = plat_arg("--threads=");
@@ -169,7 +204,7 @@ static void start_threads(void) {
     if (want > TOUGH_MAX_THREADS) want = TOUGH_MAX_THREADS;
     tough_threads = 1;
     for (int i = 1; i < want; i++) {
-        if (!plat_thread_start(worker_main, 0)) break;
+        if (!plat_thread_start(worker_main, 0, 0)) break;
         tough_threads++;
     }
 }

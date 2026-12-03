@@ -52,6 +52,7 @@ IMPORT i32    WINAPI StretchDIBits(HANDLE, i32, i32, i32, i32, i32, i32, i32, i3
                                    const BITMAPINFO *, u32, u32);
 IMPORT HANDLE WINAPI CreateDIBSection(HANDLE, const BITMAPINFO *, u32, void **, HANDLE, u32);
 IMPORT HANDLE WINAPI CreateCompatibleDC(HANDLE);
+IMPORT HANDLE WINAPI GetStockObject(i32);
 IMPORT HANDLE WINAPI SelectObject(HANDLE, HANDLE);
 IMPORT i32    WINAPI BitBlt(HANDLE, i32, i32, i32, i32, HANDLE, i32, i32, u32);
 IMPORT i32    WINAPI StretchBlt(HANDLE, i32, i32, i32, i32, HANDLE, i32, i32, i32, i32, u32);
@@ -171,6 +172,7 @@ int plat_init(const char *title, int w, int h) {
     wc.proc = wndproc;
     wc.inst = inst;
     wc.cursor = LoadCursorA(0, (const char *)32512);
+    wc.brush = GetStockObject(4);                                               /* BLACK_BRUSH: dark until the first frame, never white */
     wc.icon = LoadImageA(inst, (const char *)1, 1 /* IMAGE_ICON */, 0, 0, 0x40 /* DEFAULTSIZE */);   /* the game's icon, resource 1, if it has one */
     wc.iconSm = LoadImageA(inst, (const char *)1, 1, GetSystemMetrics(49), GetSystemMetrics(50), 0);   /* SM_CXSMICON, SM_CYSMICON */
     wc.cls = "ToughWindow";
@@ -303,6 +305,16 @@ const char *plat_arg(const char *prefix) {
     return i < 0 ? 0 : cmd + i + str_len(prefix);
 }
 
+const char *plat_beside_exe(const char *name) {
+    static char full[1024];
+    u32 n = GetModuleFileNameA(0, full, 700);
+    while (n > 0 && full[n - 1] != '\\' && full[n - 1] != '/') n--;
+    usize k = str_len(name);
+    if (n + k >= sizeof full) n = 0;
+    mem_copy(full + n, name, k + 1);
+    return full;
+}
+
 int plat_write_file(const char *path, const void *data, usize size) {
     HANDLE f = CreateFileA(path, 0x40000000, 0, 0, 2, 0x80, 0);                 /* GENERIC_WRITE, CREATE_ALWAYS */
     if (f == (HANDLE)-1) return 0;
@@ -363,12 +375,13 @@ static u32 WINAPI thread_main(void *p) {
     return 0;
 }
 
-int plat_thread_start(void (*fn)(void *), void *arg) {
+int plat_thread_start(void (*fn)(void *), void *arg, usize stack) {
     if (nstarts >= TOUGH_MAX_THREADS) return 0;
     ThreadStart *s = &starts[nstarts++];
     s->fn = fn;
     s->arg = arg;
-    HANDLE t = CreateThread(0, 256 * 1024, thread_main, s, 0, 0);
+    /* the stack is committed whole: built without stack probes, a big frame could step over a guard page */
+    HANDLE t = CreateThread(0, stack ? stack : 256 * 1024, thread_main, s, 0, 0);
     if (!t) return 0;
     CloseHandle(t);
     return 1;

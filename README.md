@@ -124,6 +124,14 @@ one, which is much faster than GDI (the 2D `bounce.c` went from 574 to ~3500 FPS
   texture of the render size, then stretched to the window with point sampling. Images are packed into
   one texture atlas on first use; meshes are uploaded on first use, with shared vertices and an index
   buffer (a vertex is copied only where triangles of different colours meet at it).
+* The meshes of a frame are grouped **once**, for every pass (the sun's two shadow cascades, the frame,
+  the sea and the glass held back to the end), and all their instances go to the GPU in **one upload**;
+  each draw picks its part of it, and buffers and textures are bound only when they change.
+* A **big mesh** (radius over 48 m, over 2048 triangles: a town's quarter, the ground) is split on its
+  first draw into parts, one per cell of a grid over it. Its GPU copy keeps the triangles part by part
+  (the `Mesh` itself keeps its order), and each pass draws only the parts it sees: the frame those in
+  the view, each shadow cascade those in its square. Nothing that would be seen is left out, so the
+  picture is the same; far less is drawn.
 * Game logic runs at a fixed **60 Hz**; each frame is drawn at the real moment between the last two
   steps (`tough_alpha`, `TOUGH_LERP(previous, current)`), so every frame above 60 is a smoother one.
   The frame rate is unlimited by default; `tough_set_fps_limit(60)`, `--fps=60` or **F** cap it.
@@ -170,8 +178,18 @@ camera moves. `plat_read_file` reads a whole file, looking next to the program f
 Input: `key_down`, `key_hit`, `mouse_x`, `mouse_y`, `mouse_down` / `mouse_hit` (left button),
 `mouse_right_down` / `mouse_right_hit` and `mouse_wheel` (notches since the last update). A drag keeps
 reporting outside the window, and every key is let go when the window loses the focus.
-`tough_parallel(fn, ctx, count)` runs your own work on every core. The whole API is in
-[engine/tough.h](engine/tough.h).
+`tough_parallel(fn, ctx, count)` runs your own work on every core; `tough_background(fn)` runs a slow
+start (building a world) on a thread of its own while `update` and `draw` go on, so a game can show a
+loading screen from its first frame (`tough_background_done()` says when it has finished).
+
+Settings a game can offer, all applied live: `tough_render_scale` (percent of the window's pixels drawn,
+stretched smoothly), `tough_msaa` (1, 2, 4 or 8 samples; `gpu_msaa_max()` says what the card takes),
+`tough_shadow_size` (1024, 2048 or 4096 texels per cascade), `g3d_set_fov(degrees)`, `g3d_lights_max`
+(how many of the frame's own lights are drawn), `tough_set_fps_limit`, `tough_vsync`,
+`tough_set_fullscreen` and `tough_mouse_sens`. `plat_beside_exe(name)` is the path of a file next to
+the program, for a settings file. With `tough_gpu_profile` on, `tough_gpu_ms[]` says how long the GPU
+took for each part of the frame (the shadows, the 3D, the sea, the glass, 2D, showing it). The whole API
+is in [engine/tough.h](engine/tough.h).
 
 ## Layout
 
