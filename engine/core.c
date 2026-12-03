@@ -24,21 +24,24 @@ static int base_w, base_h, is_fullscreen;
 static u8 keys[KEY_COUNT], hits[KEY_COUNT];
 static int m_x, m_y, m_down, m_hit, r_down, r_hit, wheel;
 
+/* a --shot run takes no input: what is typed into its window while it runs belongs to someone else */
 void input_key(int key, int down) {
-    if (key <= KEY_NONE || key >= KEY_COUNT) return;
+    if (key <= KEY_NONE || key >= KEY_COUNT || tough_shot) return;
     if (down && !keys[key]) hits[key] = 1;
     keys[key] = (u8)down;
 }
-void input_mouse_move(int x, int y) { m_x = x; m_y = y; }
+void input_mouse_move(int x, int y) { if (!tough_shot) { m_x = x; m_y = y; } }
 void input_mouse_button(int down) {
+    if (tough_shot) return;
     if (down && !m_down) m_hit = 1;
     m_down = down;
 }
 void input_mouse_right(int down) {
+    if (tough_shot) return;
     if (down && !r_down) r_hit = 1;
     r_down = down;
 }
-void input_mouse_wheel(int notches) { wheel += notches; }
+void input_mouse_wheel(int notches) { if (!tough_shot) wheel += notches; }
 void input_clear_hits(void) {
     mem_set(hits, 0, sizeof hits);
     m_hit = r_hit = wheel = 0;

@@ -170,7 +170,9 @@ typedef struct {
 /* Water (GPU only; the CPU draws it plain): the mesh's vertices are its surface at rest, in world
  * orientation and scale. Per vertex, u is the wave strength (0 calm .. 1 open sea) and v the depth in
  * metres (surf breaks in the shallows); the colour is the water's own. */
-enum { MAT_PLAIN = 0, MAT_WATER = 1, MAT_EMISSIVE = 2 };   /* emissive: lit lamps, screens - no light or shade */
+/* emissive: lit lamps, screens - no light or shade; gloss: paint, glass, metal - lit like plain, with the
+ * sun's highlight and a little of the sky in it (GPU; the CPU draws it plain) */
+enum { MAT_PLAIN = 0, MAT_WATER = 1, MAT_EMISSIVE = 2, MAT_GLOSS = 3 };
 /* Where and how a mesh is drawn: m = model->world matrix (with scale), n = rotation for normals,
  * uvs = per-axis scale for textures, tint multiplies every color (0xFFFFFF = none). */
 typedef struct { i64 x, y, z; i64 m[9], n[9], uvs[3]; u32 tint; } Pose;

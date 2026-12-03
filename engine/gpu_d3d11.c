@@ -148,9 +148,11 @@ static const char shader_src[] =
     "  float4 p = float4(pos, 1);\n"
     "  float3 vp = float3(dot(v.r0, p), dot(v.r1, p), dot(v.r2, p));\n"
     "  o.pos = float4(vp.x * focal.x, vp.y * focal.y, near_z, vp.z);\n"
+    "  if (v.wd.w > 2.5) wn = normalize(float3(dot(v.r0.xyz, v.nrm), dot(v.r1.xyz, v.nrm), dot(v.r2.xyz, v.nrm)));\n"
     "  o.vpos = vp; o.wn = wn; o.ls0 = to_light(vp, 0); o.ls1 = to_light(vp, 1);\n"
     "  float3 col = v.col.rgb * v.tint.rgb; float dl = max(dot(v.nrm, v.lt.xyz), 0) * (256 - ambient) * sun;\n"
-    "  o.base = v.wd.w > 0.5 ? col : col * ambient / 256; o.diffc = v.wd.w > 0.5 ? float3(0, 0, 0) : col * dl / 256;\n"
+    "  bool unlit = v.wd.w > 0.5 && v.wd.w < 2.5;\n"
+    "  o.base = unlit ? col : col * ambient / 256; o.diffc = unlit ? float3(0, 0, 0) : col * dl / 256;\n"
     "  o.fog = vp.z;\n"                               /* depth; fog per pixel, right on big triangles too */
     "  float4 s = float4(v.sc.xyz, 1);\n"
     "  o.uv = float2(v.uv.x * s[v.ax & 3], v.uv.y * s[(v.ax >> 2) & 3]);\n"
@@ -182,12 +184,12 @@ static const char shader_src[] =
     "  float foam = saturate(lines + swash + caps * 0.8);\n"
     "  return lerp(c, float3(0.93, 0.95, 0.96) * (0.78 + 0.22 * diff), foam); }\n"
     "float4 ps3d(MO v) : SV_Target { float sh = 1;\n"
-    "  if (shadows > 0.5 && v.mat < 0.5)\n"
+    "  if (shadows > 0.5 && (v.mat < 0.5 || v.mat > 2.5))\n"
     "    sh = abs(v.ls0.x) < 0.96 && abs(v.ls0.y) < 0.96 ? shadow_at(v.ls0, 0) : shadow_at(v.ls1, 1);\n"
     "  float3 c = v.base + v.diffc * sh;\n"
     "  float2 gx = ddx(v.uv), gy = ddy(v.uv);\n"
     "  if (v.mat > 0.5 && v.mat < 1.5) c = water(v);\n"
-    "  else if (v.mat > 1.5) c = v.base;\n"
+    "  else if (v.mat > 1.5 && v.mat < 2.5) c = v.base;\n"
     "  else if (v.tex > 0.5) {\n"
     "    float2 uv = v.uv;\n"
     "    if (v.rect.z < 1 || v.rect.w < 1) {\n"
@@ -196,6 +198,16 @@ static const char shader_src[] =
     "      if (m > lim) { gx *= lim / m; gy *= lim / m; }\n"
     "    }\n"
     "    c *= meshtex.SampleGrad(aniso, uv, gx, gy).rgb;\n"
+    "  }\n"
+    "  if (v.mat > 2.5) {\n"                         /* gloss: the sun's highlight, the sky at a glance */
+    "    float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
+    "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos);\n"
+    "    float3 L = normalize(float3(dot(V0, lightw.xyz), dot(V1, lightw.xyz), dot(V2, lightw.xyz)));\n"
+    "    float3 H = normalize(L + Vd); float nh = saturate(dot(n, H)), nv = saturate(dot(n, Vd));\n"
+    "    float up = dot(reflect(-Vd, n), float3(V0.y, V1.y, V2.y));\n"
+    "    float3 sky = lerp(fog_color.rgb, float3(0.42, 0.6, 0.85), saturate(up));\n"
+    "    c = lerp(c, sky * (0.35 + 0.65 * sun), pow(1 - nv, 4) * 0.35);\n"
+    "    c += float3(1, 0.97, 0.9) * (pow(nh, 90) * 0.9 + pow(nh, 18) * 0.08) * sun * sh;\n"
     "  }\n"
     "  return float4(lerp(c, fog_color.rgb, saturate((v.fog - fog_s) / (fog_e - fog_s))), 1); }\n"
     /* final pass: the render texture stretched over the window */
@@ -539,7 +551,7 @@ void gpu_shadow_end(void) {
 
 void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n) {
     if (n <= 0 || m->ntris <= 0) return;
-    if (shadow_casc >= 0 && m->material != MAT_PLAIN) return;                 /* water and lamps cast no shadow */
+    if (shadow_casc >= 0 && (m->material == MAT_WATER || m->material == MAT_EMISSIVE)) return;   /* water and lamps cast no shadow */
     if (!m->gpu) m->gpu = upload_mesh(m);            /* first use */
     GpuMesh *g = m->gpu;
     if (!g->vb || !g->ib) return;
