@@ -113,3 +113,8 @@ lang/                     Tough dili: kendi derleyicimiz (x86-64 makine kodu + P
 * Rasterizer: near-plane kırpma, doku (texture) haritalama, birden çok çekirdekle çizim
 * Ses: kendi mikserimiz, platform katmanından sadece ses tamponu
 * Tough dili için C üreten bir arka uç: oyun mantığını Tough ile yazıp her platformda çalıştırmak
+
+## Lisans
+
+[MIT](LICENSE): Tough ile yaptığın oyunları ve motorda yaptığın değişiklikleri kapalı kaynak da dahil
+istediğin gibi kullanabilir, dağıtabilir ve satabilirsin; tek şart lisans metnini kodla birlikte tutmak.
