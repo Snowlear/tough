@@ -99,9 +99,27 @@ void g3d_init(void) {
 /* ---------------------------------------------------------------- frame */
 
 typedef struct { int unused; } ZClearCmd;
-static void exec_zclear(const Band *b, const void *p) {
+void g3d_exec_zclear(const Band *b, const void *p) {
     (void)p;
     mem_fill32((u32 *)zbuf + b->y0 * b->w, 0, (usize)(b->y1 - b->y0) * b->w);
+}
+
+/* marker for meshes recorded for the GPU; the CPU renderer never sees them */
+void g3d_exec_gpu_mesh(const Band *b, const void *p) { (void)b; (void)p; }
+
+void g3d_gpu_params(GpuParams *p) {
+    p->inv_w = 1.0f / (f32)gfx_w;
+    p->inv_h = 1.0f / (f32)gfx_h;
+    p->fx = (f32)g3d_focal / (gfx_w * 0.5f);
+    p->fy = (f32)g3d_focal / (gfx_h * 0.5f);
+    p->near_z = NEAR_Z;
+    p->fog_s = fog_start;
+    p->fog_e = fog_end;
+    p->ambient = (f32)ambient;
+    p->fog[0] = (f32)(fog_color >> 16 & 255) / 255;
+    p->fog[1] = (f32)(fog_color >> 8 & 255) / 255;
+    p->fog[2] = (f32)(fog_color & 255) / 255;
+    p->fog[3] = 1;
 }
 
 void g3d_begin(void) {
@@ -111,7 +129,7 @@ void g3d_begin(void) {
         zbuf_h = gfx_h;
     }
     g3d_focal = gfx_h * 9 / 10;                              /* ~58 degree vertical field of view */
-    gfx_cmd_push(exec_zclear, 0, gfx_h - 1, sizeof(ZClearCmd));
+    gfx_cmd_push(g3d_exec_zclear, 0, gfx_h - 1, sizeof(ZClearCmd));
     g3d_tris = g3d_objects = g3d_culled = 0;
 }
 
@@ -354,6 +372,31 @@ int g3d_draw(const Mesh *cm, i64 px, i64 py, i64 pz, i64 sx, i64 sy, i64 sz, i64
         return 0;
     }
     g3d_objects++;
+    if (tough_gpu) {
+        /* model -> view on the GPU: rows of V * S * Ry * Rx, translation V * (position - camera) */
+        f32 cx_ = (f32)fcos(rx) / FX, sx_ = (f32)fsin(rx) / FX, cy_ = (f32)fcos(ry) / FX, sy_ = (f32)fsin(ry) / FX;
+        f32 R[3][3] = {{cy_, sy_ * sx_, sy_ * cx_}, {0, cx_, -sx_}, {-sy_, cy_ * sx_, cy_ * cx_}};
+        f32 S[3] = {(f32)sx / FX, (f32)sy / FX, (f32)sz / FX};
+        f32 vcy = (f32)cam_cy / FX, vsy = (f32)cam_sy / FX, vcp = (f32)cam_cp / FX, vsp = (f32)cam_sp / FX;
+        f32 V[3][3] = {{vcy, 0, -vsy}, {-vsp * vsy, vcp, -vsp * vcy}, {vcp * vsy, vsp, vcp * vcy}};
+        f32 dx = (f32)(px - cam_x) / FX, dy = (f32)(py - cam_y) / FX, dz = (f32)(pz - cam_z) / FX;
+        GpuMeshCmd *c = gfx_cmd_push(g3d_exec_gpu_mesh, 0, gfx_h - 1, sizeof *c);
+        c->mesh = m;
+        f32 *rows[3] = {c->inst.r0, c->inst.r1, c->inst.r2};
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                f32 v = 0;
+                for (int k = 0; k < 3; k++) v += V[i][k] * S[k] * R[k][j];
+                rows[i][j] = v;
+            }
+            rows[i][3] = V[i][0] * dx + V[i][1] * dy + V[i][2] * dz;
+        }
+        f32 L[3] = {(f32)light_x / FX, (f32)light_y / FX, (f32)light_z / FX};
+        for (int j = 0; j < 3; j++) c->inst.light[j] = R[0][j] * L[0] + R[1][j] * L[1] + R[2][j] * L[2];
+        c->inst.light[3] = 0;
+        g3d_tris += m->ntris;
+        return 1;
+    }
     if (m->nverts > vbuf_cap) {
         vbuf_cap = m->nverts * 2;
         vbuf = plat_alloc(sizeof(VVert) * (usize)vbuf_cap);

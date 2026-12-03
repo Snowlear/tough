@@ -66,15 +66,16 @@ static int sync_size(void) {
 
 /* engine hotkeys, with their own edge detection (key_hit lasts until the next update step) */
 static void engine_keys(void) {
-    static u8 was[3];
-    const int k[3] = {KEY_F11, KEY_PLUS, KEY_MINUS};
-    for (int i = 0; i < 3; i++) {
+    static u8 was[4];
+    const int k[4] = {KEY_F11, KEY_PLUS, KEY_MINUS, KEY_G};
+    for (int i = 0; i < 4; i++) {
         int down = key_down(k[i]), pressed = down && !was[i];
         was[i] = (u8)down;
         if (!pressed) continue;
         if (i == 0) plat_fullscreen(is_fullscreen = !is_fullscreen);
         if (i == 1 && tough_pixel_scale > 1) tough_pixel_scale--;                     /* + : sharper */
         if (i == 2 && tough_pixel_scale > 0 && tough_pixel_scale < 16) tough_pixel_scale++;   /* - : faster */
+        if (i == 3 && tough_gpu_ready) tough_gpu = !tough_gpu;                              /* G : GPU / CPU */
     }
 }
 
@@ -173,6 +174,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
     base_w = w;
     base_h = h;
     if (!plat_init(title, w, h)) return 1;
+    tough_gpu = tough_gpu_ready && !plat_has_arg("--cpu");      /* --cpu: draw on the CPU, show via the GPU */
     start_threads();
     gfx_init(w, h);
     sync_size();
@@ -246,8 +248,13 @@ int tough_draw_stats(int x, int y, int scale) {
     tx = gfx_text_shadow(x, y, str_int(gfx_w), scale, 0xFFFFFF);
     tx = gfx_text_shadow(tx, y, "X", scale, 0xB9C3F0);
     tx = gfx_text_shadow(tx, y, str_int(gfx_h), scale, 0xFFFFFF);
-    tx = gfx_text_shadow(tx, y, "  CORES ", scale, 0xF6AE2D);
-    gfx_text_shadow(tx, y, str_int(tough_threads), scale, 0xFFFFFF);
+    if (tough_gpu) {
+        gfx_text_shadow(tx, y, "  GPU", scale, 0x8AC926);
+    } else {
+        tx = gfx_text_shadow(tx, y, "  CPU ", scale, 0xF6AE2D);
+        tx = gfx_text_shadow(tx, y, str_int(tough_threads), scale, 0xFFFFFF);
+        gfx_text_shadow(tx, y, " CORES", scale, 0xF6AE2D);
+    }
     y += line;
     gfx_text_shadow(x, y, tough_fps_limit ? "LIMIT 60" : "UNLIMITED", scale, 0x8AC926);
     return y + line;

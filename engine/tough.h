@@ -101,7 +101,7 @@ void tough_parallel(void (*fn)(void *ctx, int i), void *ctx, int count);
 extern u32 *gfx_fb;
 extern int gfx_w, gfx_h;
 
-typedef struct { int w, h, opaque; u32 *px; } Image; /* 0xAARRGGBB pixels */
+typedef struct { int w, h, opaque; u32 *px; int gpu_x, gpu_y, gpu_ok; } Image;   /* 0xAARRGGBB pixels; gpu_*: engine */
 
 void gfx_init(int w, int h);
 void gfx_flush(void);                                /* draw every queued command now */
@@ -139,7 +139,7 @@ static inline i64 fmul(i64 a, i64 b) { return (a * b) >> 16; }
 
 typedef struct { i64 x, y, z, nx, ny, nz; } Vertex;
 typedef struct { i32 a, b, c; u32 color; } Tri;
-typedef struct { int nverts, ntris; Vertex *verts; Tri *tris; i64 radius; } Mesh;   /* radius: computed */
+typedef struct { int nverts, ntris; Vertex *verts; Tri *tris; i64 radius; void *gpu; } Mesh;   /* radius, gpu: engine */
 
 extern i64 g3d_focal;
 extern int g3d_tris;                                 /* triangles queued this frame */
@@ -163,6 +163,33 @@ Mesh *mesh_floor(int n, i64 size, u32 c1, u32 c2);
 Mesh *mesh_box(u32 side, u32 roof);                  /* 1x1x1, standing on y = 0 */
 void  g3d_frame_reset(void);                         /* called by the engine after each flush */
 
+/* ---------------------------------------------------------------- GPU back end (gpu_*.c)
+ * The command queue is the same for both renderers: on the GPU, gfx.c turns 2D commands into quads
+ * and g3d.c turns meshes into instanced draws. Meshes and images are uploaded on first use; change
+ * them before their first draw. Custom commands made with gfx_cmd_push run on the CPU renderer only. */
+extern int tough_gpu;                                /* 1: the GPU draws this frame (key G toggles) */
+extern int tough_gpu_ready;                          /* a GPU device exists; it also shows CPU frames */
+extern const char *tough_gpu_name;
+
+typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVertex;    /* color: RGBA8 */
+typedef struct { f32 r0[4], r1[4], r2[4], light[4]; } GpuInstance;   /* model -> view rows, model-space light */
+typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4]; } GpuParams;
+typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
+
+int  gpu_init(void *window);
+void gpu_frame(int w, int h, const GpuParams *p);
+void gpu_quads(const GpuQuadVertex *v, int n);
+void gpu_clear_depth(void);
+void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n);
+void gpu_screen_image(const u32 *pixels, int w, int h);
+int  gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1);
+void gpu_present(const u32 *cpu_pixels, int w, int h, int client_w, int client_h);   /* cpu_pixels 0: GPU frame */
+int  gpu_readback(u32 *dst, int w, int h);
+
+void g3d_exec_zclear(const Band *b, const void *p);  /* command markers the GPU translator recognizes */
+void g3d_exec_gpu_mesh(const Band *b, const void *p);
+void g3d_gpu_params(GpuParams *p);
+
 /* ---------------------------------------------------------------- core (core.c) */
 extern int tough_fps;
 extern i64 tough_ticks;                              /* update steps since start */
@@ -173,6 +200,9 @@ extern i64 tough_draw_us, tough_present_us;          /* averaged cost of the las
 extern int tough_pixel_scale;                        /* screen pixels per framebuffer pixel (default 1) */
 
 void tough_set_fps_limit(int fps);                   /* 0 = unlimited; also --fps=N on the command line */
+/* Renderer: the GPU when there is one (Windows: Direct3D 11), otherwise every CPU core. Key G switches
+ * at run time; --cpu starts on the CPU renderer, --gdi does not use the GPU at all. */
+
 /* The framebuffer follows the window: gfx_w = window width / scale, so read gfx_w and gfx_h every frame.
  * scale 0 keeps the size given to tough_run and stretches it; -1 picks the scale that makes the first
  * frame the size given to tough_run (pixel-art games). Also --scale=N; key + renders sharper, - faster.

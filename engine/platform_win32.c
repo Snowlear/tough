@@ -145,7 +145,10 @@ int plat_init(const char *title, int w, int h) {
     client_h = h * scale;
     use_stretchdibits = plat_has_arg("--gdi-stretchdibits");
     memdc = CreateCompatibleDC(hdc);
-    return plat_resize_framebuffer(w, h) != 0;
+    if (!plat_resize_framebuffer(w, h)) return 0;
+    /* the GPU, when there is one, draws frames and also shows CPU-rendered ones; --gdi turns it off */
+    if (!plat_has_arg("--gdi")) tough_gpu_ready = gpu_init(hwnd);
+    return 1;
 }
 
 /* The framebuffer is a DIB section: GDI reads our pixels in place, no copy into the driver first. */
@@ -214,6 +217,10 @@ int plat_pump(void) {
 
 void plat_present(void) {
     if (client_w <= 0 || client_h <= 0) return;                                  /* minimized */
+    if (tough_gpu_ready) {
+        gpu_present(tough_gpu ? 0 : pixels, fb_w, fb_h, client_w, client_h);
+        return;
+    }
     if (use_stretchdibits)
         StretchDIBits(hdc, 0, 0, client_w, client_h, 0, 0, fb_w, fb_h, pixels, &bmi, 0, 0x00CC0020);
     else if (client_w == fb_w && client_h == fb_h)

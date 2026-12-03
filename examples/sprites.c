@@ -1,6 +1,6 @@
 /* Tough example: a fast-scrolling 2D stress test - parallax layers and thousands of alpha-blended sprites.
  *   up / down - more / fewer sprites    left / right - scroll speed    F - toggle 60 FPS limit
- *   +/- - resolution    F11 - full screen */
+ *   +/- - resolution    F11 - full screen    --sprites=N on the command line */
 #include "tough.h"
 
 #define MAX_SPRITES 50000
@@ -67,6 +67,8 @@ static void init(void) {
     mountains = make_layer(1024, 300, 120, 60, 200, 0x3B3F7A, 0x1E2148, 0);
     hills = make_layer(1024, 200, 90, 30, 500, 0x2B6F5B, 0x103028, 0);
     for (int i = 0; i < MAX_SPRITES; i++) respawn(&sprites[i]);
+    const char *n = plat_arg("--sprites=");                /* --sprites=20000 */
+    if (n) count = (int)clamp64(str_to_int(n), 0, MAX_SPRITES);
 }
 
 static void update(void) {
@@ -109,11 +111,11 @@ static void draw(void) {
     }
     int ts = (int)max64(gfx_h / 240, 2);
     gfx_text_shadow(14, 12, "TOUGH SPRITES", ts + 1, 0xFFFFFF);
-    gfx_text_shadow(14, 14 + 6 * (ts + 1), "ALPHA BLENDING  /  SIMD  /  ALL CORES  /  PARALLAX", ts - 1, 0xDDE6FF);
-    int y = tough_draw_stats(gfx_w - 76 * ts, 12, ts);
-    int x = gfx_text_shadow(gfx_w - 76 * ts, y, "SPRITES ", ts, 0xF6AE2D);
+    gfx_text_shadow(14, 14 + 6 * (ts + 1), "ALPHA BLENDING  /  PARALLAX  /  GPU OR SIMD ON ALL CORES", ts - 1, 0xDDE6FF);
+    int y = tough_draw_stats(gfx_w - 92 * ts, 12, ts);
+    int x = gfx_text_shadow(gfx_w - 92 * ts, y, "SPRITES ", ts, 0xF6AE2D);
     gfx_text_shadow(x, y, str_int(count), ts, 0xFFFFFF);
-    const char *hint = "UP/DOWN: SPRITES  LEFT/RIGHT: SPEED  F: FPS LIMIT  +/-: RESOLUTION  F11: FULL SCREEN";
+    const char *hint = "UP/DOWN: SPRITES  LEFT/RIGHT: SPEED  G: GPU/CPU  F: FPS LIMIT  +/-: RESOLUTION  F11: FULL SCREEN";
     gfx_text_shadow((gfx_w - gfx_text_width(hint, ts)) / 2, gfx_h - 8 * ts, hint, ts, 0xFFFFFF);
 }
 

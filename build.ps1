@@ -26,19 +26,19 @@ function Build-One($src, $target) {
     if ($target -like "windows-*") {
         $arch = if ($target -eq "windows-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $root "build\$target\$name.exe"
-        $plat = Join-Path $root "engine\platform_win32.c"
+        $plat = (Join-Path $root "engine\platform_win32.c"), (Join-Path $root "engine\gpu_d3d11.c")
         $extra = "-target", "$arch-windows-gnu", "-mno-stack-arg-probe", "-Wl,--subsystem,windows",
                  "-Wl,--entry,tough_entry", "-lkernel32", "-luser32", "-lgdi32", "-lwinmm",
                  "-lapi-ms-win-core-synch-l1-2-0"
     } else {
         $arch = if ($target -eq "linux-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $root "build\$target\$name"
-        $plat = Join-Path $root "engine\platform_linux.c"
+        $plat = (Join-Path $root "engine\platform_linux.c"), (Join-Path $root "engine\gpu_none.c")
         $extra = "-target", "$arch-linux-none", "-static", "-fno-pie", "-no-pie", "-s", "-Wl,--gc-sections"
     }
     if ($arch -eq "x86_64") { $extra += "-mcpu=" + $(if ($Cpu -eq "modern") { "x86_64_v3" } else { "x86_64" }) }
     New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
-    & $zig cc @common @extra @engine $plat (Join-Path $root $src) -o $out
+    & $zig cc @common @extra @engine @plat (Join-Path $root $src) -o $out
     if ($LASTEXITCODE -ne 0) { throw "build failed: $src ($target)" }
     Write-Host ("{0,-14} {1}  ({2:N0} bytes)" -f $target, $out, (Get-Item $out).Length)
     return $out

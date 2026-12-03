@@ -1,0 +1,438 @@
+/*
+ * Tough GPU back end: Direct3D 11, the GPU interface Windows itself provides.
+ *
+ * No SDK headers and no libraries: the COM interfaces are called through their virtual tables by
+ * index, the structures are declared here, and d3d11.dll / d3dcompiler_47.dll (both part of Windows)
+ * are loaded at run time. The shaders below are ours. If anything is missing, gpu_init returns 0 and
+ * the engine keeps using its CPU renderer.
+ *
+ * Frame: everything is drawn into an offscreen texture of the render size (gfx_w x gfx_h), which is
+ * then stretched to the window with point sampling (pixel-exact for pixel art) and presented.
+ */
+#include "tough.h"
+
+#define WINAPI __stdcall
+typedef i32 HRESULT;
+typedef void *HANDLE;
+typedef struct { u32 a; u16 b, c; u8 d[8]; } GUID;
+
+/* call method `i` of a COM object: M(obj, i, return type, argument types...)(obj, args...) */
+#define VT(o) (*(void ***)(o))
+#define M(o, i, R, ...) ((R (WINAPI *)(void *, ##__VA_ARGS__))VT(o)[i])
+#define RELEASE(o) do { if (o) { M(o, 2, u32)(o); (o) = 0; } } while (0)
+
+__declspec(dllimport) HANDLE WINAPI LoadLibraryA(const char *);
+__declspec(dllimport) void *WINAPI GetProcAddress(HANDLE, const char *);
+
+/* ---------------------------------------------------------------- Direct3D / DXGI structures */
+typedef struct { u32 width, height, refresh_num, refresh_den, format, scanline, scaling; } ModeDesc;
+typedef struct { ModeDesc buffer; u32 samples, quality, usage, count; HANDLE window; i32 windowed;
+                 u32 effect, flags; } SwapDesc;
+typedef struct { u32 width, height, mips, array, format, samples, quality, usage, bind, cpu, misc; } TexDesc;
+typedef struct { u32 bytes, usage, bind, cpu, misc, stride; } BufDesc;
+typedef struct { const void *mem; u32 pitch, slice; } SubData;
+typedef struct { void *data; u32 pitch, depth; } Mapped;
+typedef struct { const char *name; u32 index, format, slot, offset, cls, step; } InputElem;
+typedef struct { f32 x, y, w, h, zmin, zmax; } Viewport;
+typedef struct { u32 fill, cull; i32 ccw, bias; f32 bias_clamp, slope_bias; i32 clip, scissor, msaa, aa_lines; } RasterDesc;
+typedef struct { i32 enable; u32 src, dst, op, src_a, dst_a, op_a; u8 mask; } TargetBlend;
+typedef struct { i32 alpha_to_coverage, independent; TargetBlend rt[8]; } BlendDesc;
+typedef struct { u32 fail, depth_fail, pass, func; } StencilOp;
+typedef struct { i32 depth; u32 write, func; i32 stencil; u8 read_mask, write_mask; StencilOp front, back; } DepthDesc;
+typedef struct { u32 filter, u, v, w; f32 lod_bias; u32 aniso, cmp; f32 border[4], min_lod, max_lod; } SamplerDesc;
+typedef struct { u32 left, top, front, right, bottom, back; } Box;
+
+enum { FMT_RGBA32F = 2, FMT_RGB32F = 6, FMT_RG32F = 16, FMT_RGBA8 = 28, FMT_D32F = 40, FMT_R32U = 42, FMT_BGRA8 = 87 };
+enum { BIND_VB = 1, BIND_CB = 4, BIND_SRV = 8, BIND_RT = 0x20, BIND_DS = 0x40 };
+enum { USAGE_DEFAULT = 0, USAGE_IMMUTABLE = 1, USAGE_DYNAMIC = 2, USAGE_STAGING = 3 };
+enum { CPU_WRITE = 0x10000, CPU_READ = 0x20000, MAP_READ = 1, MAP_DISCARD = 4 };
+
+/* virtual table slots used below (order from the Direct3D 11 and DXGI interface definitions) */
+enum { DEV_CreateBuffer = 3, DEV_CreateTexture2D = 5, DEV_CreateSRV = 7, DEV_CreateRTV = 9, DEV_CreateDSV = 10,
+       DEV_CreateInputLayout = 11, DEV_CreateVS = 12, DEV_CreatePS = 15, DEV_CreateBlend = 20,
+       DEV_CreateDepth = 21, DEV_CreateRaster = 22, DEV_CreateSampler = 23 };
+enum { CTX_VSSetCB = 7, CTX_PSSetSRV = 8, CTX_PSSetShader = 9, CTX_PSSetSamplers = 10, CTX_VSSetShader = 11,
+       CTX_Draw = 13, CTX_Map = 14, CTX_Unmap = 15, CTX_PSSetCB = 16, CTX_IASetLayout = 17, CTX_IASetVB = 18,
+       CTX_DrawInstanced = 21, CTX_IASetTopology = 24, CTX_OMSetRT = 33, CTX_OMSetBlend = 35, CTX_OMSetDepth = 36,
+       CTX_RSSetState = 43, CTX_RSSetViewports = 44, CTX_CopyResource = 47, CTX_UpdateSub = 48,
+       CTX_ClearRTV = 50, CTX_ClearDSV = 53 };
+enum { SC_Present = 8, SC_GetBuffer = 9, SC_ResizeBuffers = 13 };
+enum { BLOB_Ptr = 3, BLOB_Size = 4 };
+
+static const GUID IID_Texture2D = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
+
+/* ---------------------------------------------------------------- shaders (ours) */
+static const char shader_src[] =
+    "cbuffer P : register(b0) { float2 inv_size; float2 focal; float near_z; float fog_s; float fog_e;\n"
+    "                           float ambient; float4 fog_color; };\n"
+    "Texture2D atlas : register(t0);\n"
+    "Texture2D screen : register(t1);\n"
+    "SamplerState pt : register(s0);\n"
+    /* 2D quads: solid, sprite, circle, shadow, lit ball, full-screen image */
+    "struct Q { float2 pos : POSITION; float2 uv : TEXCOORD0; float4 p : TEXCOORD1; float4 col : COLOR; uint mode : MODE; };\n"
+    "struct QO { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 p : TEXCOORD1; float4 col : COLOR;\n"
+    "            nointerpolation uint mode : MODE; };\n"
+    "QO vs2d(Q v) { QO o; o.pos = float4(v.pos.x * 2 * inv_size.x - 1, 1 - v.pos.y * 2 * inv_size.y, 0, 1);\n"
+    "  o.uv = v.uv; o.p = v.p; o.col = v.col; o.mode = v.mode; return o; }\n"
+    "float4 ps2d(QO v) : SV_Target {\n"
+    "  if (v.mode == 1) { float4 t = atlas.Sample(pt, v.uv); return float4(t.rgb * t.a, t.a); }\n"
+    "  if (v.mode == 5) return float4(screen.Sample(pt, v.uv).rgb, 1);\n"
+    "  if (v.mode >= 2) {\n"
+    "    float2 q = v.p.xy / v.p.zw;\n"
+    "    if (dot(q, q) > 1) discard;\n"
+    "    if (v.mode == 3) return float4(0, 0, 0, v.col.a);\n"
+    "    if (v.mode == 4) {\n"
+    "      float r = v.p.z, dx = v.p.x, dy = v.p.y, r2 = r * r;\n"
+    "      float ex = dx + r * 0.4, ey = dy + r * 0.4, d = ex * ex + ey * ey;\n"
+    "      float k = 270 - d * 230 / (r2 * 3);\n"
+    "      k = max(k * (1024 - (dx * dx + dy * dy) * 380 / r2) / 1024, 28);\n"
+    "      float3 c = floor(v.col.rgb * 255 + 0.5) * k / 256;\n"
+    "      float spec = r2 / 14 + 1;\n"
+    "      if (d < spec) c += (spec - d) * 230 / spec;\n"
+    "      return float4(saturate(c / 255), 1);\n"
+    "    }\n"
+    "  }\n"
+    "  return float4(v.col.rgb, 1);\n"
+    "}\n"
+    /* 3D meshes: per-instance model->view rows, Gouraud light and fog per vertex, reversed depth */
+    "struct MV { float3 pos : POSITION; float3 nrm : NORMAL; float4 col : COLOR;\n"
+    "            float4 r0 : INST0; float4 r1 : INST1; float4 r2 : INST2; float4 lt : INST3; };\n"
+    "struct MO { float4 pos : SV_Position; float4 col : COLOR; };\n"
+    "MO vs3d(MV v) { float4 p = float4(v.pos, 1);\n"
+    "  float3 vp = float3(dot(v.r0, p), dot(v.r1, p), dot(v.r2, p));\n"
+    "  MO o; o.pos = float4(vp.x * focal.x, vp.y * focal.y, near_z, vp.z);\n"
+    "  float l = min(ambient + max(dot(v.nrm, v.lt.xyz), 0) * (256 - ambient), 256);\n"
+    "  float f = saturate((vp.z - fog_s) / (fog_e - fog_s));\n"
+    "  o.col = float4(lerp(v.col.rgb * l / 256, fog_color.rgb, f), 1); return o; }\n"
+    "float4 ps3d(MO v) : SV_Target { return v.col; }\n"
+    /* final pass: the render texture stretched over the window */
+    "struct BO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+    "BO vsblit(uint id : SV_VertexID) { BO o; float2 uv = float2((id << 1) & 2, id & 2); o.uv = uv;\n"
+    "  o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
+    "float4 psblit(BO v) : SV_Target { return float4(atlas.Sample(pt, v.uv).rgb, 1); }\n";
+
+/* ---------------------------------------------------------------- state */
+typedef HRESULT (WINAPI *CreateDeviceFn)(void *, u32, HANDLE, u32, const u32 *, u32, u32, const SwapDesc *,
+                                         void **, void **, u32 *, void **);
+typedef HRESULT (WINAPI *CompileFn)(const void *, usize, const char *, const void *, void *, const char *,
+                                    const char *, u32, u32, void **, void **);
+
+int tough_gpu, tough_gpu_ready;
+const char *tough_gpu_name = "CPU";
+
+static void *dev, *ctx, *swap, *back_rtv;
+static int back_w, back_h, tearing;
+static void *rt_tex, *rt_rtv, *rt_srv, *depth_tex, *depth_dsv, *stage_tex;
+static int rt_w, rt_h;
+static void *vs2d, *ps2d, *vs3d, *ps3d, *vsblit, *psblit, *layout2d, *layout3d;
+static void *cbuf, *quad_vb, *inst_vb;
+static usize quad_cap, inst_cap;
+static void *blend_premul, *depth_on, *depth_off, *raster_2d, *raster_3d, *sampler;
+static void *atlas_tex, *atlas_srv, *screen_tex, *screen_srv;
+static int screen_w, screen_h, atlas_x, atlas_y, atlas_row;
+static int mode;                                     /* 0 none, 2 = 2D state bound, 3 = 3D state bound */
+#define ATLAS 4096
+
+static void *compile(CompileFn fn, const char *entry, const char *target) {
+    void *code = 0, *err = 0;
+    if (fn(shader_src, sizeof shader_src - 1, "tough", 0, 0, entry, target, 1 << 15, 0, &code, &err) < 0) {
+        RELEASE(err);
+        return 0;
+    }
+    RELEASE(err);
+    return code;
+}
+static const void *blob_ptr(void *b) { return M(b, BLOB_Ptr, const void *)(b); }
+static usize blob_size(void *b) { return M(b, BLOB_Size, usize)(b); }
+
+static void *make_buffer(usize bytes, u32 bind, u32 usage, const void *init) {
+    BufDesc d = {(u32)bytes, usage, bind, usage == USAGE_DYNAMIC ? CPU_WRITE : 0, 0, 0};
+    SubData sd = {init, 0, 0};
+    void *b = 0;
+    M(dev, DEV_CreateBuffer, HRESULT, const BufDesc *, const SubData *, void **)(dev, &d, init ? &sd : 0, &b);
+    return b;
+}
+
+static void *make_texture(int w, int h, u32 fmt, u32 bind, u32 usage) {
+    TexDesc d = {(u32)w, (u32)h, 1, 1, fmt, 1, 0, usage, bind, usage == USAGE_STAGING ? CPU_READ : 0, 0};
+    void *t = 0;
+    M(dev, DEV_CreateTexture2D, HRESULT, const TexDesc *, const void *, void **)(dev, &d, 0, &t);
+    return t;
+}
+
+static void *make_srv(void *res) {
+    void *v = 0;
+    M(dev, DEV_CreateSRV, HRESULT, void *, const void *, void **)(dev, res, 0, &v);
+    return v;
+}
+
+static void *make_rtv(void *res) {
+    void *v = 0;
+    M(dev, DEV_CreateRTV, HRESULT, void *, const void *, void **)(dev, res, 0, &v);
+    return v;
+}
+
+int gpu_init(void *window) {
+    HANDLE d3d = LoadLibraryA("d3d11.dll"), comp = LoadLibraryA("d3dcompiler_47.dll");
+    if (!d3d || !comp) return 0;
+    CreateDeviceFn create = (CreateDeviceFn)GetProcAddress(d3d, "D3D11CreateDeviceAndSwapChain");
+    CompileFn compile_fn = (CompileFn)GetProcAddress(comp, "D3DCompile");
+    if (!create || !compile_fn) return 0;
+    SwapDesc sd = {{0, 0, 0, 0, FMT_BGRA8, 0, 0}, 1, 0, 0x20, 2, window, 1, 4 /* FLIP_DISCARD */, 2048 /* TEARING */};
+    u32 level = 0;
+    tearing = 1;
+    if (create(0, 1, 0, 0x20, 0, 0, 7, &sd, &swap, &dev, &level, &ctx) < 0) {
+        sd.flags = 0;                                /* older Windows: no tearing support */
+        tearing = 0;
+        if (create(0, 1, 0, 0x20, 0, 0, 7, &sd, &swap, &dev, &level, &ctx) < 0) return 0;
+    }
+    if (level < 0xa000) return 0;                    /* needs Direct3D 10-class hardware (shader model 4) */
+
+    void *b_vs2d = compile(compile_fn, "vs2d", "vs_4_0"), *b_ps2d = compile(compile_fn, "ps2d", "ps_4_0");
+    void *b_vs3d = compile(compile_fn, "vs3d", "vs_4_0"), *b_ps3d = compile(compile_fn, "ps3d", "ps_4_0");
+    void *b_vsb = compile(compile_fn, "vsblit", "vs_4_0"), *b_psb = compile(compile_fn, "psblit", "ps_4_0");
+    if (!b_vs2d || !b_ps2d || !b_vs3d || !b_ps3d || !b_vsb || !b_psb) return 0;
+#define SHADER(slot, blob, out) M(dev, slot, HRESULT, const void *, usize, void *, void **)(dev, blob_ptr(blob), blob_size(blob), 0, &out)
+    SHADER(DEV_CreateVS, b_vs2d, vs2d);
+    SHADER(DEV_CreatePS, b_ps2d, ps2d);
+    SHADER(DEV_CreateVS, b_vs3d, vs3d);
+    SHADER(DEV_CreatePS, b_ps3d, ps3d);
+    SHADER(DEV_CreateVS, b_vsb, vsblit);
+    SHADER(DEV_CreatePS, b_psb, psblit);
+#undef SHADER
+    InputElem e2[5] = {{"POSITION", 0, FMT_RG32F, 0, 0, 0, 0}, {"TEXCOORD", 0, FMT_RG32F, 0, 8, 0, 0},
+                       {"TEXCOORD", 1, FMT_RGBA32F, 0, 16, 0, 0}, {"COLOR", 0, FMT_RGBA8, 0, 32, 0, 0},
+                       {"MODE", 0, FMT_R32U, 0, 36, 0, 0}};
+    InputElem e3[7] = {{"POSITION", 0, FMT_RGB32F, 0, 0, 0, 0}, {"NORMAL", 0, FMT_RGB32F, 0, 12, 0, 0},
+                       {"COLOR", 0, FMT_RGBA8, 0, 24, 0, 0},
+                       {"INST", 0, FMT_RGBA32F, 1, 0, 1, 1}, {"INST", 1, FMT_RGBA32F, 1, 16, 1, 1},
+                       {"INST", 2, FMT_RGBA32F, 1, 32, 1, 1}, {"INST", 3, FMT_RGBA32F, 1, 48, 1, 1}};
+    M(dev, DEV_CreateInputLayout, HRESULT, const InputElem *, u32, const void *, usize, void **)
+        (dev, e2, 5, blob_ptr(b_vs2d), blob_size(b_vs2d), &layout2d);
+    M(dev, DEV_CreateInputLayout, HRESULT, const InputElem *, u32, const void *, usize, void **)
+        (dev, e3, 7, blob_ptr(b_vs3d), blob_size(b_vs3d), &layout3d);
+    RELEASE(b_vs2d); RELEASE(b_ps2d); RELEASE(b_vs3d); RELEASE(b_ps3d); RELEASE(b_vsb); RELEASE(b_psb);
+    if (!vs2d || !ps2d || !vs3d || !ps3d || !vsblit || !psblit || !layout2d || !layout3d) return 0;
+
+    cbuf = make_buffer(sizeof(GpuParams), BIND_CB, USAGE_DYNAMIC, 0);
+    /* premultiplied alpha everywhere: opaque output has alpha 1, shadows are black with alpha */
+    BlendDesc bd = {0};
+    bd.rt[0] = (TargetBlend){1, 2 /* ONE */, 6 /* INV_SRC_ALPHA */, 1, 2, 6, 1, 0xF};
+    M(dev, DEV_CreateBlend, HRESULT, const BlendDesc *, void **)(dev, &bd, &blend_premul);
+    DepthDesc dd = {1, 1, 5 /* GREATER: reversed depth */, 0, 0xFF, 0xFF, {1, 1, 1, 8}, {1, 1, 1, 8}};
+    M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &dd, &depth_on);
+    dd.depth = 0;
+    dd.write = 0;
+    M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &dd, &depth_off);
+    RasterDesc rd = {3 /* SOLID */, 1 /* NONE */, 0, 0, 0, 0, 1, 0, 0, 0};
+    M(dev, DEV_CreateRaster, HRESULT, const RasterDesc *, void **)(dev, &rd, &raster_2d);
+    rd.cull = 3;                                     /* BACK; our front faces are clockwise on screen */
+    M(dev, DEV_CreateRaster, HRESULT, const RasterDesc *, void **)(dev, &rd, &raster_3d);
+    SamplerDesc smp = {0 /* POINT */, 3, 3, 3, 0, 1, 8, {0, 0, 0, 0}, 0, 3.4e38f};
+    M(dev, DEV_CreateSampler, HRESULT, const SamplerDesc *, void **)(dev, &smp, &sampler);
+    atlas_tex = make_texture(ATLAS, ATLAS, FMT_BGRA8, BIND_SRV, USAGE_DEFAULT);
+    atlas_srv = atlas_tex ? make_srv(atlas_tex) : 0;
+    if (!cbuf || !blend_premul || !depth_on || !depth_off || !raster_2d || !raster_3d || !sampler || !atlas_srv) return 0;
+    tough_gpu_name = "GPU D3D11";
+    return 1;
+}
+
+/* ---------------------------------------------------------------- frame */
+
+static void ensure_target(int w, int h) {
+    if (rt_tex && w == rt_w && h == rt_h) return;
+    RELEASE(rt_srv); RELEASE(rt_rtv); RELEASE(rt_tex); RELEASE(depth_dsv); RELEASE(depth_tex); RELEASE(stage_tex);
+    rt_w = w;
+    rt_h = h;
+    rt_tex = make_texture(w, h, FMT_BGRA8, BIND_RT | BIND_SRV, USAGE_DEFAULT);
+    rt_rtv = make_rtv(rt_tex);
+    rt_srv = make_srv(rt_tex);
+    depth_tex = make_texture(w, h, FMT_D32F, BIND_DS, USAGE_DEFAULT);
+    M(dev, DEV_CreateDSV, HRESULT, void *, const void *, void **)(dev, depth_tex, 0, &depth_dsv);
+}
+
+void gpu_frame(int w, int h, const GpuParams *p) {
+    ensure_target(w, h);
+    Mapped m;
+    if (M(ctx, CTX_Map, HRESULT, void *, u32, u32, u32, Mapped *)(ctx, cbuf, 0, MAP_DISCARD, 0, &m) >= 0) {
+        mem_copy(m.data, p, sizeof *p);
+        M(ctx, CTX_Unmap, void, void *, u32)(ctx, cbuf, 0);
+    }
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rt_rtv, depth_dsv);
+    Viewport vp = {0, 0, (f32)w, (f32)h, 0, 1};
+    M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
+    M(ctx, CTX_VSSetCB, void, u32, u32, void *const *)(ctx, 0, 1, &cbuf);
+    M(ctx, CTX_PSSetCB, void, u32, u32, void *const *)(ctx, 0, 1, &cbuf);
+    M(ctx, CTX_PSSetSamplers, void, u32, u32, void *const *)(ctx, 0, 1, &sampler);
+    f32 blend_factor[4] = {0, 0, 0, 0};
+    M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, blend_premul, blend_factor, 0xFFFFFFFF);
+    M(ctx, CTX_IASetTopology, void, u32)(ctx, 4);   /* triangle list */
+    mode = 0;
+}
+
+static void bind_2d(void) {
+    if (mode == 2) return;
+    mode = 2;
+    M(ctx, CTX_IASetLayout, void, void *)(ctx, layout2d);
+    M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vs2d, 0, 0);
+    M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, ps2d, 0, 0);
+    void *srv[2] = {atlas_srv, screen_srv};
+    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 0, 2, srv);
+    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, depth_off, 0);
+    M(ctx, CTX_RSSetState, void, void *)(ctx, raster_2d);
+}
+
+static void bind_3d(void) {
+    if (mode == 3) return;
+    mode = 3;
+    M(ctx, CTX_IASetLayout, void, void *)(ctx, layout3d);
+    M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vs3d, 0, 0);
+    M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, ps3d, 0, 0);
+    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, depth_on, 0);
+    M(ctx, CTX_RSSetState, void, void *)(ctx, raster_3d);
+}
+
+/* upload into a dynamic buffer that grows as needed */
+static void *upload(void **buf, usize *cap, u32 bind, const void *data, usize bytes) {
+    if (bytes > *cap) {
+        RELEASE(*buf);
+        *cap = bytes * 2;
+        *buf = make_buffer(*cap, bind, USAGE_DYNAMIC, 0);
+    }
+    Mapped m;
+    if (!*buf || M(ctx, CTX_Map, HRESULT, void *, u32, u32, u32, Mapped *)(ctx, *buf, 0, MAP_DISCARD, 0, &m) < 0) return 0;
+    mem_copy(m.data, data, bytes);
+    M(ctx, CTX_Unmap, void, void *, u32)(ctx, *buf, 0);
+    return *buf;
+}
+
+void gpu_quads(const GpuQuadVertex *v, int n) {
+    if (n <= 0 || !upload(&quad_vb, &quad_cap, BIND_VB, v, sizeof *v * (usize)n)) return;
+    bind_2d();
+    u32 stride = sizeof *v, offset = 0;
+    M(ctx, CTX_IASetVB, void, u32, u32, void *const *, const u32 *, const u32 *)(ctx, 0, 1, &quad_vb, &stride, &offset);
+    M(ctx, CTX_Draw, void, u32, u32)(ctx, (u32)n, 0);
+}
+
+void gpu_clear_depth(void) {
+    M(ctx, CTX_ClearDSV, void, void *, u32, f32, u8)(ctx, depth_dsv, 1 /* DEPTH */, 0.0f, 0);
+}
+
+typedef struct { f32 x, y, z, nx, ny, nz; u32 color; } MeshVertex;
+
+static u32 rgba8(u32 c) { return (c >> 16 & 255) | (c & 0xFF00) | (c & 255) << 16 | 0xFF000000u; }
+
+void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n) {
+    if (n <= 0 || m->ntris <= 0) return;
+    if (!m->gpu) {                                   /* first use: one vertex per triangle corner */
+        usize count = (usize)m->ntris * 3;
+        MeshVertex *v = plat_alloc(sizeof *v * count);
+        for (int t = 0; t < m->ntris; t++) {
+            const Tri *tr = &m->tris[t];
+            int idx[3] = {tr->a, tr->b, tr->c};
+            for (int k = 0; k < 3; k++) {
+                const Vertex *s = &m->verts[idx[k]];
+                MeshVertex *d = &v[t * 3 + k];
+                d->x = (f32)s->x / FX; d->y = (f32)s->y / FX; d->z = (f32)s->z / FX;
+                d->nx = (f32)s->nx / FX; d->ny = (f32)s->ny / FX; d->nz = (f32)s->nz / FX;
+                d->color = rgba8(tr->color);
+            }
+        }
+        m->gpu = make_buffer(sizeof *v * count, BIND_VB, USAGE_IMMUTABLE, v);
+        plat_free(v, sizeof *v * count);
+        if (!m->gpu) return;
+    }
+    if (!upload(&inst_vb, &inst_cap, BIND_VB, inst, sizeof *inst * (usize)n)) return;
+    bind_3d();
+    void *vbs[2] = {m->gpu, inst_vb};
+    u32 strides[2] = {sizeof(MeshVertex), sizeof(GpuInstance)}, offsets[2] = {0, 0};
+    M(ctx, CTX_IASetVB, void, u32, u32, void *const *, const u32 *, const u32 *)(ctx, 0, 2, vbs, strides, offsets);
+    M(ctx, CTX_DrawInstanced, void, u32, u32, u32, u32)(ctx, (u32)m->ntris * 3, (u32)n, 0, 0);
+}
+
+void gpu_screen_image(const u32 *pixels, int w, int h) {
+    if (!screen_tex || w != screen_w || h != screen_h) {
+        RELEASE(screen_srv);
+        RELEASE(screen_tex);
+        screen_tex = make_texture(w, h, FMT_BGRA8, BIND_SRV, USAGE_DEFAULT);
+        screen_srv = screen_tex ? make_srv(screen_tex) : 0;
+        screen_w = w;
+        screen_h = h;
+        mode = 0;                                    /* rebind the new view */
+    }
+    if (screen_tex)
+        M(ctx, CTX_UpdateSub, void, void *, u32, const Box *, const void *, u32, u32)(ctx, screen_tex, 0, 0, pixels, (u32)w * 4, 0);
+}
+
+/* images live in one big texture, packed in shelves on first use */
+int gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1) {
+    if (!img->gpu_ok) {
+        if (img->w > ATLAS || img->h > ATLAS) return 0;
+        if (atlas_x + img->w > ATLAS) { atlas_x = 0; atlas_y += atlas_row + 1; atlas_row = 0; }
+        if (atlas_y + img->h > ATLAS) return 0;      /* atlas full */
+        img->gpu_x = atlas_x;
+        img->gpu_y = atlas_y;
+        atlas_x += img->w + 1;
+        if (img->h > atlas_row) atlas_row = img->h;
+        Box b = {(u32)img->gpu_x, (u32)img->gpu_y, 0, (u32)(img->gpu_x + img->w), (u32)(img->gpu_y + img->h), 1};
+        M(ctx, CTX_UpdateSub, void, void *, u32, const Box *, const void *, u32, u32)(ctx, atlas_tex, 0, &b, img->px, (u32)img->w * 4, 0);
+        img->gpu_ok = 1;
+    }
+    *u0 = (f32)img->gpu_x / ATLAS;
+    *v0 = (f32)img->gpu_y / ATLAS;
+    *u1 = (f32)(img->gpu_x + img->w) / ATLAS;
+    *v1 = (f32)(img->gpu_y + img->h) / ATLAS;
+    return 1;
+}
+
+/* ---------------------------------------------------------------- present */
+
+void gpu_present(const u32 *cpu_pixels, int w, int h, int client_w, int client_h) {
+    if (client_w <= 0 || client_h <= 0) return;
+    if (cpu_pixels) {                                /* a CPU-rendered frame: upload it first */
+        ensure_target(w, h);
+        M(ctx, CTX_UpdateSub, void, void *, u32, const Box *, const void *, u32, u32)(ctx, rt_tex, 0, 0, cpu_pixels, (u32)w * 4, 0);
+    }
+    if (!back_rtv || client_w != back_w || client_h != back_h) {
+        RELEASE(back_rtv);
+        M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
+        M(swap, SC_ResizeBuffers, HRESULT, u32, u32, u32, u32, u32)(swap, 0, (u32)client_w, (u32)client_h, 0, tearing ? 2048 : 0);
+        void *buf = 0;
+        M(swap, SC_GetBuffer, HRESULT, u32, const GUID *, void **)(swap, 0, &IID_Texture2D, &buf);
+        if (!buf) return;
+        back_rtv = make_rtv(buf);
+        RELEASE(buf);
+        back_w = client_w;
+        back_h = client_h;
+    }
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &back_rtv, 0);
+    Viewport vp = {0, 0, (f32)client_w, (f32)client_h, 0, 1};
+    M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
+    M(ctx, CTX_IASetLayout, void, void *)(ctx, 0);
+    M(ctx, CTX_IASetTopology, void, u32)(ctx, 4);
+    M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vsblit, 0, 0);
+    M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, psblit, 0, 0);
+    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 0, 1, &rt_srv);
+    M(ctx, CTX_PSSetSamplers, void, u32, u32, void *const *)(ctx, 0, 1, &sampler);
+    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, depth_off, 0);
+    M(ctx, CTX_RSSetState, void, void *)(ctx, raster_2d);
+    f32 blend_factor[4] = {0, 0, 0, 0};
+    M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, 0, blend_factor, 0xFFFFFFFF);
+    M(ctx, CTX_Draw, void, u32, u32)(ctx, 3, 0);
+    void *none = 0;
+    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 0, 1, &none);   /* rt_tex is a target again next frame */
+    M(swap, SC_Present, HRESULT, u32, u32)(swap, 0, tearing ? 0x200 /* ALLOW_TEARING */ : 0);
+    mode = 0;
+}
+
+int gpu_readback(u32 *dst, int w, int h) {
+    if (!rt_tex || w != rt_w || h != rt_h) return 0;
+    if (!stage_tex) stage_tex = make_texture(w, h, FMT_BGRA8, 0, USAGE_STAGING);
+    if (!stage_tex) return 0;
+    M(ctx, CTX_CopyResource, void, void *, void *)(ctx, stage_tex, rt_tex);
+    Mapped m;
+    if (M(ctx, CTX_Map, HRESULT, void *, u32, u32, u32, Mapped *)(ctx, stage_tex, 0, MAP_READ, 0, &m) < 0) return 0;
+    for (int y = 0; y < h; y++) mem_copy(dst + y * w, (u8 *)m.data + (usize)y * m.pitch, (usize)w * 4);
+    M(ctx, CTX_Unmap, void, void *, u32)(ctx, stage_tex, 0);
+    return 1;
+}

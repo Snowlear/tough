@@ -2,14 +2,15 @@
 
 A 2D/3D game engine written from scratch, as close to the machine as practical.
 
-**The rule: nothing ready-made.** No C standard library (libc), no third-party libraries. Memory
-routines, math, the sine table, the font, the thread pool, 2D drawing and the 3D rasterizer are all
-written here. The only code that talks to the operating system is in `engine/platform_*.c`: it opens a
-window, reads input, starts threads and copies finished pixels to the screen.
+**The rule: nothing ready-made.** No C standard library (libc), no third-party libraries, no SDK
+headers. Memory routines, math, the sine table, the font, the thread pool, 2D drawing, the 3D rasterizer
+and the shaders are all written here. The only code that talks to the operating system is in
+`engine/platform_*.c` and `engine/gpu_*.c`.
 
-Today everything is drawn on the CPU, on every core, 8 pixels at a time. A GPU back end is next: it will
-use the operating system's own door to the graphics card (Direct3D, Vulkan, Metal) only to run our own
-shaders, and the CPU renderer stays as the fallback for machines without one.
+**Two renderers, one engine.** When there is a graphics card, the engine draws on it, through the door
+the operating system itself provides (Direct3D 11 on Windows, used only to run our own shaders). Without
+one, every CPU core draws, 8 pixels at a time. Games don't change between the two: both execute the same
+command queue, and **G** switches between them while the game runs.
 
 | `examples/city.c` — 4096 buildings | `examples/sprites.c` — thousands of sprites |
 |---|---|
@@ -19,12 +20,15 @@ shaders, and the CPU renderer stays as the fallback for machines without one.
 
 ## Platforms
 
-| Target | Display | Input | Threads | Status |
-|---|---|---|---|---|
-| Windows x64 / ARM64 | Win32 window + GDI blit from a DIB section | window messages | `CreateThread`, `WaitOnAddress` | ✅ builds, x64 tested |
-| Linux x64 | `/dev/fb0` via raw system calls | `/dev/input/event*` | raw `clone` + `futex` | ✅ builds, not yet tested |
-| Raspberry Pi (Linux ARM64) | `/dev/fb0`, 16 or 32 bit | `/dev/input/event*` | raw `clone` + `futex` | ✅ builds, not yet tested |
-| macOS, Android | — | — | — | planned |
+| Target | Renderer | Display | Input | Threads | Status |
+|---|---|---|---|---|---|
+| Windows x64 / ARM64 | **GPU (Direct3D 11)**, CPU fallback | DXGI flip swap chain, GDI without a GPU | window messages | `CreateThread`, `WaitOnAddress` | ✅ builds, x64 tested |
+| Linux x64 | CPU | `/dev/fb0` via raw system calls | `/dev/input/event*` | raw `clone` + `futex` | ✅ builds, not yet tested |
+| Raspberry Pi (Linux ARM64) | CPU | `/dev/fb0`, 16 or 32 bit | `/dev/input/event*` | raw `clone` + `futex` | ✅ builds, not yet tested |
+| macOS, Android | — | — | — | — | planned |
+
+`d3d11.dll` and `d3dcompiler_47.dll` ship with Windows; they are loaded at run time, and if either is
+missing or the card is older than Direct3D 10 class, the engine quietly uses the CPU renderer.
 
 The Linux build needs no X11 or Wayland. It runs from a plain text console and switches the console to
 graphics mode itself. It needs read access to `/dev/fb0` and `/dev/input` (the `video` and `input`
@@ -59,31 +63,35 @@ Output goes to `build\<target>\`. x86-64 builds target AVX2 CPUs (2013 and later
 | Example | What it shows | Keys |
 |---|---|---|
 | `city.c` | Procedural city of 4096 buildings, free flight, frustum culling, distance fog, near-plane clipping | WASD fly, arrows look, Q/E down/up, Shift fast, P autopilot |
-| `sprites.c` | Fast-scrolling parallax layers and up to 50 000 alpha-blended sprites | up/down sprite count, left/right scroll speed |
+| `sprites.c` | Fast-scrolling parallax layers and up to 50 000 alpha-blended sprites (`--sprites=N`) | up/down sprite count, left/right scroll speed |
 | `bounce3d.c` | Bouncing beach ball: squash, roll, shadow | arrows orbit, Space kick, R reset |
 | `bounce.c` | 2D balls with collisions, pixel-art scaling | click new ball, Space jump, R reset |
 
-Keys every example has: **F** toggles the 60 FPS limit, **+ / -** render resolution, **F11** full screen,
-**Esc** quit. The window can be resized or maximized.
+Keys every example has: **G** GPU / CPU renderer, **F** toggles the 60 FPS limit, **+ / -** render
+resolution, **F11** full screen, **Esc** quit. The window can be resized or maximized.
 
 Command line: `--window=1920x1080` window size, `--scale=N` screen pixels per rendered pixel,
-`--threads=N` number of drawing threads, `--fps=N` frame limit. `--shot` plays 150 simulation steps,
+`--threads=N` number of drawing threads, `--fps=N` frame limit, `--cpu` start on the CPU renderer,
+`--gdi` don't use the GPU at all. `--shot` plays 150 simulation steps,
 saves `tough_shot.bmp` and exits (also works on Linux without a display); `--shot --live` does it in real
 time, so the numbers in the image are real. `python tools\bmp2png.py tough_shot.bmp shot.png` converts it.
 
 ## Performance
 
-Windows x64, 12-thread desktop CPU with AVX2, 1920x1080, unlimited frame rate:
+Windows x64, 1920x1080, unlimited frame rate. CPU: 12-thread desktop processor with AVX2; GPU: the same
+desktop's graphics card.
 
-| Example | 1 core | all cores |
-|---|---|---|
-| `city.c` (~1800 meshes visible, ~6000 triangles) | 53 FPS | **171 FPS** |
-| `sprites.c` (2000 alpha-blended sprites + parallax) | 252 FPS | **439 FPS** |
-| `bounce3d.c` | 285 FPS | **414 FPS** |
+| Example | CPU, 1 core | CPU, all cores | GPU |
+|---|---|---|---|
+| `city.c` (~1800 of 8000 meshes visible) | 53 FPS | 171 FPS | **1790 FPS** |
+| `sprites.c`, 2000 sprites | 252 FPS | 439 FPS | **1860 FPS** |
+| `sprites.c`, 20 000 sprites | — | 192 FPS | **~530 FPS** |
+| `sprites.c`, 50 000 sprites | — | 90 FPS | **~220 FPS** |
+| `bounce3d.c` | 285 FPS | 414 FPS | **2876 FPS** |
 
-At 1920x1080, copying the finished frame to the screen through GDI costs about 1 ms of every frame,
-and memory bandwidth caps how much more cores help at high resolutions. Both are what the GPU back end
-removes.
+With tens of thousands of sprites the GPU is no longer the limit: recording the commands and uploading
+the quads on the CPU is. Frames drawn by the CPU renderer are also shown through the GPU when there is
+one, which is much faster than GDI (the 2D `bounce.c` went from 574 to ~3500 FPS on the CPU renderer).
 
 ## How drawing works
 
@@ -95,6 +103,11 @@ removes.
   one command after another.
 * The triangle rasterizer and the sprite blender work on **8 pixels per step** with the compiler's own
   vector types (SSE/AVX2 on x86-64, NEON on ARM64): no intrinsics headers, no libraries.
+* On the **GPU** the same queue is walked once, in order: 2D commands become quads (solid, gradient,
+  sprite, circle, shadow and lit-ball shaders), consecutive meshes are grouped by mesh into **instanced**
+  draws (the 8000 meshes of `city.c` become about a dozen draw calls), and the frame is drawn into a
+  texture of the render size, then stretched to the window with point sampling. Images are packed into
+  one texture atlas on first use; meshes are uploaded on first use.
 * Game logic runs at a fixed **60 Hz**; each frame is drawn at the real moment between the last two
   steps (`tough_alpha`, `TOUGH_LERP(previous, current)`), so every frame above 60 is a smoother one.
   The frame rate is unlimited by default; `tough_set_fps_limit(60)`, `--fps=60` or **F** cap it.
@@ -142,6 +155,8 @@ engine/gfx.c              command queue, band scheduler, 2D drawing, sprites, 3x
 engine/g3d.c              3D: culling, transforms, clipping, fog, SIMD z-buffer rasterizer, meshes
 engine/platform_win32.c   Windows
 engine/platform_linux.c   Linux / Raspberry Pi: system calls and thread start in x86-64 and ARM64 assembly
+engine/gpu_d3d11.c        GPU back end: Direct3D 11 called through COM tables by hand, our HLSL shaders
+engine/gpu_none.c         stand-in for platforms without a GPU back end yet
 examples/                 city.c, sprites.c, bounce3d.c, bounce.c
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots)
 lang/                     The Tough language: its own compiler (x86-64 machine code + PE writer) and the
@@ -151,7 +166,8 @@ lang/                     The Tough language: its own compiler (x86-64 machine c
 
 ## Roadmap
 
-* GPU back end through the operating system's GPU interface, with our own shaders; CPU renderer as fallback
+* GPU on Linux / Raspberry Pi (the kernel's DRM interface), macOS (Metal) and Android (Vulkan)
+* Faster sprite submission on the GPU (write quads directly instead of through commands)
 * Transform and cull meshes on every core too (today that part runs on the main thread)
 * Try the Linux and Raspberry Pi builds on real hardware
 * macOS (Cocoa through library-free Objective-C calls) and Android (NativeActivity)

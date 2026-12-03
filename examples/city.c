@@ -105,18 +105,18 @@ static void draw(void) {
 
     int ts = (int)max64(gfx_h / 240, 2);
     gfx_text_shadow(14, 12, "TOUGH CITY", ts + 1, 0xFFFFFF);
-    gfx_text_shadow(14, 14 + 6 * (ts + 1), "4096 BUILDINGS  /  FRUSTUM CULLING  /  FOG  /  ALL CORES", ts - 1, 0xDDE6FF);
-    int y = tough_draw_stats(gfx_w - 76 * ts, 12, ts);
-    int x = gfx_text_shadow(gfx_w - 76 * ts, y, "OBJECTS ", ts, 0xF6AE2D);
+    gfx_text_shadow(14, 14 + 6 * (ts + 1), "4096 BUILDINGS  /  FRUSTUM CULLING  /  INSTANCING  /  FOG  /  GPU OR ALL CORES", ts - 1, 0xDDE6FF);
+    int y = tough_draw_stats(gfx_w - 92 * ts, 12, ts);
+    int x = gfx_text_shadow(gfx_w - 92 * ts, y, "OBJECTS ", ts, 0xF6AE2D);
     gfx_text_shadow(x, y, str_int(g3d_objects), ts, 0xFFFFFF);
     y += 7 * ts;
-    x = gfx_text_shadow(gfx_w - 76 * ts, y, "SKIPPED ", ts, 0xF6AE2D);
+    x = gfx_text_shadow(gfx_w - 92 * ts, y, "SKIPPED ", ts, 0xF6AE2D);
     gfx_text_shadow(x, y, str_int(g3d_culled), ts, 0xFFFFFF);
     y += 7 * ts;
-    x = gfx_text_shadow(gfx_w - 76 * ts, y, "TRIS ", ts, 0xF6AE2D);
+    x = gfx_text_shadow(gfx_w - 92 * ts, y, "TRIS ", ts, 0xF6AE2D);
     gfx_text_shadow(x, y, str_int(g3d_tris), ts, 0xFFFFFF);
-    const char *hint = autopilot ? "AUTOPILOT  -  WASD: FLY  ARROWS: LOOK  Q/E: DOWN/UP  SHIFT: FAST"
-                                 : "WASD: FLY  ARROWS: LOOK  Q/E: DOWN/UP  SHIFT: FAST  P: AUTOPILOT";
+    const char *hint = autopilot ? "AUTOPILOT  -  WASD: FLY  ARROWS: LOOK  Q/E: DOWN/UP  SHIFT: FAST  G: GPU/CPU"
+                                 : "WASD: FLY  ARROWS: LOOK  Q/E: DOWN/UP  SHIFT: FAST  P: AUTOPILOT  G: GPU/CPU";
     gfx_text_shadow((gfx_w - gfx_text_width(hint, ts)) / 2, gfx_h - 8 * ts, hint, ts, 0xFFFFFF);
 }
 

@@ -5,6 +5,9 @@
  * BAND_ROWS rows and hands the bands to every core (tough_parallel); each band runs its
  * commands in recorded order, clipped to its rows, so the result is identical to drawing
  * everything one by one, but no two threads ever touch the same pixel.
+ *
+ * With the GPU back end active, gfx_flush() instead walks the same queue once, in order: 2D commands
+ * become quads (gpu_run at the end of this file) and runs of 3D meshes become instanced draws.
  */
 #include "tough.h"
 
@@ -25,6 +28,7 @@ static u32 *bin_start, *bin_items;
 static usize bin_items_cap;
 static int bin_cap;
 static u8 scratch[1 << 16];          /* target for commands that are fully off-screen */
+static void gpu_run(void);
 
 void gfx_init(int w, int h) {
     gfx_w = w;
@@ -76,6 +80,13 @@ static void band_job(void *ctx, int i) {
 
 void gfx_flush(void) {
     if (ncmds == 0) { g3d_frame_reset(); return; }
+    if (tough_gpu) {
+        gpu_run();
+        ncmds = 0;
+        arena_used = 0;
+        g3d_frame_reset();
+        return;
+    }
     int nb = (gfx_h + BAND_ROWS - 1) / BAND_ROWS;
     if (nb + 1 > bin_cap) {
         bin_cap = nb + 1;
@@ -354,6 +365,7 @@ int gfx_text_shadow(int x, int y, const char *s, int scale, u32 color) {
 int gfx_text_width(const char *s, int scale) { return (int)str_len(s) * 4 * scale - scale; }
 
 int gfx_save_bmp(const char *path) {
+    if (tough_gpu) gpu_readback(gfx_fb, gfx_w, gfx_h);
     usize row = (usize)gfx_w * 4, size = 54 + row * gfx_h;
     u8 *b = (u8 *)plat_alloc(size);
     if (!b) return 0;
@@ -363,4 +375,151 @@ int gfx_save_bmp(const char *path) {
     mem_copy(b + 2, hdr, sizeof hdr);
     for (int y = 0; y < gfx_h; y++) mem_copy(b + 54 + (gfx_h - 1 - y) * row, gfx_fb + y * gfx_w, row);
     return plat_write_file(path, b, size);
+}
+
+/* ---------------------------------------------------------------- GPU translation */
+
+static GpuQuadVertex *qv;
+static int nqv, qcap;
+
+static u32 rgba8(u32 c, u32 a) { return (c >> 16 & 255) | (c & 0xFF00) | (c & 255) << 16 | a << 24; }
+
+/* one quad as two triangles; (cx, cy) is the shape centre and (rw, rh) its radii, for the round modes */
+static void quad(f32 x0, f32 y0, f32 x1, f32 y1, u32 top, u32 bottom, f32 u0, f32 v0, f32 u1, f32 v1,
+                 f32 cx, f32 cy, f32 rw, f32 rh, u32 mode) {
+    if (nqv + 6 > qcap) {
+        int ncap = qcap ? qcap * 2 : 8192;
+        GpuQuadVertex *n = plat_alloc(sizeof(GpuQuadVertex) * (usize)ncap);
+        if (qv) {
+            mem_copy(n, qv, sizeof(GpuQuadVertex) * (usize)nqv);
+            plat_free(qv, sizeof(GpuQuadVertex) * (usize)qcap);
+        }
+        qv = n;
+        qcap = ncap;
+    }
+    GpuQuadVertex c[4] = {{x0, y0, u0, v0, x0 - cx, y0 - cy, rw, rh, top, mode},
+                          {x1, y0, u1, v0, x1 - cx, y0 - cy, rw, rh, top, mode},
+                          {x0, y1, u0, v1, x0 - cx, y1 - cy, rw, rh, bottom, mode},
+                          {x1, y1, u1, v1, x1 - cx, y1 - cy, rw, rh, bottom, mode}};
+    GpuQuadVertex *o = qv + nqv;
+    o[0] = c[0]; o[1] = c[1]; o[2] = c[2];
+    o[3] = c[1]; o[4] = c[3]; o[5] = c[2];
+    nqv += 6;
+}
+
+static void solid(f32 x0, f32 y0, f32 x1, f32 y1, u32 color) {
+    u32 c = rgba8(color, 255);
+    quad(x0, y0, x1, y1, c, c, 0, 0, 0, 0, 0, 0, 1, 1, 0);
+}
+
+static void qflush(void) {
+    gpu_quads(qv, nqv);
+    nqv = 0;
+}
+
+static void gpu_text(const TextCmd *c) {
+    int s = c->scale, x = c->x;
+    for (const char *t = c->text; *t; t++, x += 4 * s) {
+        u16 g = glyph(*t);
+        for (int i = 0; i < 15; i++)
+            if (g >> (14 - i) & 1) {
+                f32 px = (f32)(x + i % 3 * s), py = (f32)(c->y + i / 3 * s);
+                solid(px, py, px + s, py + s, c->color);
+            }
+    }
+}
+
+/* draw a run of consecutive mesh commands, grouped by mesh into instanced draws */
+static int gpu_meshes(int first) {
+    static GpuInstance *inst;
+    static int inst_cap;
+    int last = first;
+    while (last < ncmds && cmds[last].exec == g3d_exec_gpu_mesh) last++;
+    int n = last - first;
+    if (n > inst_cap) {
+        if (inst) plat_free(inst, sizeof(GpuInstance) * (usize)inst_cap);
+        inst_cap = n * 2;
+        inst = plat_alloc(sizeof(GpuInstance) * (usize)inst_cap);
+    }
+    enum { GROUPS = 256 };
+    const Mesh *mesh[GROUPS];
+    int count[GROUPS], start[GROUPS];
+    int k = first;
+    while (k < last) {                               /* up to GROUPS different meshes per pass */
+        int groups = 0, end = k;
+        for (; end < last; end++) {
+            const Mesh *m = ((const GpuMeshCmd *)(arena + cmds[end].off))->mesh;
+            int g = 0;
+            while (g < groups && mesh[g] != m) g++;
+            if (g == groups) {
+                if (groups == GROUPS) break;
+                mesh[groups] = m;
+                count[groups++] = 0;
+            }
+            count[g]++;
+        }
+        for (int g = 0, at = 0; g < groups; g++) { start[g] = at; at += count[g]; count[g] = 0; }
+        for (int i = k; i < end; i++) {
+            const GpuMeshCmd *c = (const GpuMeshCmd *)(arena + cmds[i].off);
+            int g = 0;
+            while (mesh[g] != c->mesh) g++;
+            inst[start[g] + count[g]++] = c->inst;
+        }
+        for (int g = 0; g < groups; g++) gpu_mesh_batch((Mesh *)mesh[g], inst + start[g], count[g]);
+        k = end;
+    }
+    return last;
+}
+
+static void gpu_run(void) {
+    GpuParams p;
+    g3d_gpu_params(&p);
+    gpu_frame(gfx_w, gfx_h, &p);
+    const f32 W = (f32)gfx_w, H = (f32)gfx_h;
+    const u32 white = 0xFFFFFFFFu;
+    for (int k = 0; k < ncmds;) {
+        const Cmd *c = &cmds[k];
+        const void *a = arena + c->off;
+        void (*e)(const Band *, const void *) = c->exec;
+        if (e == g3d_exec_gpu_mesh) {
+            qflush();
+            k = gpu_meshes(k);
+            continue;
+        }
+        if (e == exec_clear) solid(0, 0, W, H, ((const ClearCmd *)a)->color);
+        else if (e == exec_copy) {
+            qflush();
+            gpu_screen_image(((const CopyCmd *)a)->src, gfx_w, gfx_h);
+            quad(0, 0, W, H, white, white, 0, 0, 1, 1, 0, 0, 1, 1, 5);
+            qflush();
+        } else if (e == exec_rect) {
+            const RectCmd *r = a;
+            solid((f32)r->x, (f32)r->y, (f32)(r->x + r->w), (f32)(r->y + r->h), r->color);
+        } else if (e == exec_grad) {
+            const GradCmd *g = a;
+            quad(0, (f32)g->y0, W, (f32)g->y1, rgba8(g->top, 255), rgba8(g->bottom, 255), 0, 0, 0, 0, 0, 0, 1, 1, 0);
+        } else if (e == exec_circle || e == exec_ball) {
+            const CircleCmd *o = a;
+            f32 r = (f32)o->r, cx = (f32)o->cx + 0.5f, cy = (f32)o->cy + 0.5f;
+            u32 col = rgba8(o->color, 255);
+            quad(cx - r - 1, cy - r - 1, cx + r + 1, cy + r + 1, col, col, 0, 0, 0, 0, cx, cy, r + 0.5f, r + 0.5f,
+                 e == exec_ball ? 4 : 2);
+        } else if (e == exec_shadow) {
+            const ShadowCmd *o = a;
+            f32 cx = (f32)o->cx + 0.5f, cy = (f32)o->cy + 0.5f, rx = (f32)o->rx + 0.5f, ry = (f32)o->ry + 0.5f;
+            u32 col = rgba8(0, (u32)clamp64(o->alpha * 255 / 256, 0, 255));
+            quad(cx - rx - 1, cy - ry - 1, cx + rx + 1, cy + ry + 1, col, col, 0, 0, 0, 0, cx, cy, rx, ry, 3);
+        } else if (e == exec_sprite) {
+            const SpriteCmd *o = a;
+            f32 u0, v0, u1, v1;
+            Image *img = (Image *)o->img;
+            if (gpu_image(img, &u0, &v0, &u1, &v1))
+                quad((f32)o->x, (f32)o->y, (f32)(o->x + img->w), (f32)(o->y + img->h), white, white, u0, v0, u1, v1,
+                     0, 0, 1, 1, 1);
+        } else if (e == exec_text) gpu_text(a);
+        else if (e == g3d_exec_zclear) { qflush(); gpu_clear_depth(); }
+        /* other commands (custom ones from gfx_cmd_push) only exist on the CPU renderer */
+        k++;
+    }
+    qflush();
 }

@@ -96,9 +96,9 @@ static void draw(void) {
 
     int ts = (int)max64(gfx_h / 240, 2);                 /* text size follows the resolution */
     gfx_text_shadow(14, 12, "TOUGH ENGINE 3D", ts + 1, 0xFFFFFF);
-    gfx_text_shadow(14, 14 + 6 * (ts + 1), "Z-BUFFER  /  GOURAUD  /  SIMD  /  ALL CORES  /  NO LIBC", ts - 1, 0xB9C3F0);
-    tough_draw_stats(gfx_w - 76 * ts, 12, ts);
-    const char *hint = "ARROWS: CAMERA  SPACE: KICK  F: FPS LIMIT  +/-: RESOLUTION  F11: FULL SCREEN";
+    gfx_text_shadow(14, 14 + 6 * (ts + 1), "Z-BUFFER  /  GOURAUD  /  GPU OR SIMD ON ALL CORES  /  NO LIBC", ts - 1, 0xB9C3F0);
+    tough_draw_stats(gfx_w - 92 * ts, 12, ts);
+    const char *hint = "ARROWS: CAMERA  SPACE: KICK  G: GPU/CPU  F: FPS LIMIT  +/-: RESOLUTION  F11: FULL SCREEN";
     gfx_text_shadow((gfx_w - gfx_text_width(hint, ts)) / 2, gfx_h - 8 * ts, hint, ts, 0xD8D0F0);
 }
 
