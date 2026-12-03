@@ -552,7 +552,8 @@ void gpu_shadow_end(void) {
 
 void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n) {
     if (n <= 0 || m->ntris <= 0) return;
-    if (shadow_casc >= 0 && (m->material == MAT_WATER || m->material == MAT_EMISSIVE)) return;   /* water and lamps cast no shadow */
+    u32 mat = m->material & 255;
+    if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, the ground cast none */
     if (!m->gpu) m->gpu = upload_mesh(m);            /* first use */
     GpuMesh *g = m->gpu;
     if (!g->vb || !g->ib) return;

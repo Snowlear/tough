@@ -122,6 +122,8 @@ void g3d_shadows(int on) { shadows_on = on; }
 
 /* a mesh draw's bounding sphere against a cascade's square, seen from the sun */
 int g3d_shadow_wants(const GpuMeshCmd *c, int k) {
+    u32 mat = c->mesh->material;
+    if (mat & MAT_NO_SHADOW || (mat & 255) == MAT_WATER || (mat & 255) == MAT_EMISSIVE) return 0;   /* casts none */
     const GpuInstance *in = &c->inst;
     f32 s = 0;
     for (int j = 0; j < 3; j++) {                                   /* the largest scale: a column's length */
@@ -637,7 +639,7 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
         c->inst.world[0] = (f32)ps->x / FX;
         c->inst.world[1] = (f32)ps->y / FX;
         c->inst.world[2] = (f32)ps->z / FX;
-        c->inst.world[3] = (f32)m->material;
+        c->inst.world[3] = (f32)(m->material & 255);
         g3d_tris += m->ntris;
         return 1;
     }
@@ -645,7 +647,7 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
         vbuf_cap = m->nverts * 2;
         vbuf = plat_alloc(sizeof(VVert) * (usize)vbuf_cap);
     }
-    int lit = m->material != MAT_EMISSIVE;                    /* emissive: its own colour, no light needed */
+    int lit = (m->material & 255) != MAT_EMISSIVE;                    /* emissive: its own colour, no light needed */
     i64 amb = lit ? ambient : 256, diffuse = lit ? (256 - ambient) * sun_k >> 16 : 0;
     int all_in = 1;
     const i64 *M = ps->m, *N = ps->n;

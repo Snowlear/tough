@@ -165,7 +165,7 @@ typedef struct {
     Image *texture;                  /* optional; sides of textured boxes, textured grids */
     i64 radius;                      /* engine: bounding sphere */
     void *gpu;                       /* engine: GPU copy, made on first draw */
-    u32 material;                    /* MAT_PLAIN, or MAT_WATER: waves and reflections on the GPU */
+    u32 material;                    /* MAT_PLAIN, MAT_WATER: waves and reflections on the GPU, ...; | MAT_NO_SHADOW */
 } Mesh;
 /* Water (GPU only; the CPU draws it plain): the mesh's vertices are its surface at rest, in world
  * orientation and scale. Per vertex, u is the wave strength (0 calm .. 1 open sea) and v the depth in
@@ -173,6 +173,7 @@ typedef struct {
 /* emissive: lit lamps, screens - no light or shade; gloss: paint, glass, metal - lit like plain, with the
  * sun's highlight and a little of the sky in it (GPU; the CPU draws it plain) */
 enum { MAT_PLAIN = 0, MAT_WATER = 1, MAT_EMISSIVE = 2, MAT_GLOSS = 3 };
+#define MAT_NO_SHADOW 0x100u                         /* or'ed in: the mesh casts no shadow (ground, flat things) */
 /* Where and how a mesh is drawn: m = model->world matrix (with scale), n = rotation for normals,
  * uvs = per-axis scale for textures, tint multiplies every color (0xFFFFFF = none). */
 typedef struct { i64 x, y, z; i64 m[9], n[9], uvs[3]; u32 tint; } Pose;
