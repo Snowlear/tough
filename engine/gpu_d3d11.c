@@ -285,8 +285,9 @@ static const char shader_src[] =
     "    float nv = saturate(dot(n, Vd)), F = 0.04 + 0.96 * pow(1 - nv, 5), nh = saturate(dot(n, normalize(L + Vd)));\n"
     "    float up = dot(reflect(-Vd, n), float3(V0.y, V1.y, V2.y));\n"
     "    float3 sky = lerp(fog_color.rgb, float3(0.42, 0.6, 0.85), saturate(up)) * (0.2 + 0.8 * sun);\n"
-    "    alpha = 0.34 + 0.6 * F;\n"
-    "    c = c * 0.34 + sky * (0.05 + 0.85 * F) + sunc.rgb * pow(nh, 600) * 4 * sun * sh;\n"
+    "    float dk = saturate((0.28 - dot(v.alb, float3(0.3, 0.59, 0.11))) * 4);\n"   /* a darker tint lets less through: a bus's privacy glass */
+    "    alpha = min(0.34 + 0.55 * dk + 0.6 * F, 0.97);\n"
+    "    c = c * (0.34 + 0.55 * dk) + sky * (0.05 + 0.85 * F) + sunc.rgb * pow(nh, 600) * 4 * sun * sh;\n"
     "  }\n"
     "  return float4(lerp(c, fog_color.rgb * alpha, saturate((v.fog - fog_s) / (fog_e - fog_s))), alpha); }\n"
     /* final pass: the render texture stretched over the window */
