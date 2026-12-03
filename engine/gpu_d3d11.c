@@ -62,6 +62,8 @@ enum { SC_Present = 8, SC_GetBuffer = 9, SC_ResizeBuffers = 13 };
 enum { BLOB_Ptr = 3, BLOB_Size = 4 };
 
 static const GUID IID_Texture2D = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
+static const GUID IID_Factory1 = {0x770aae78, 0xf26f, 0x4dba, {0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}};
+typedef struct { u16 name[128]; u32 vendor, device, subsys, revision; usize video, system, shared; u32 luid[2], flags; } AdapterDesc1;
 
 /* ---------------------------------------------------------------- shaders (ours) */
 static const char shader_src[] =
@@ -378,6 +380,35 @@ static void *make_rtv(void *res) {
     return v;
 }
 
+/* The strongest graphics card: of the adapters DXGI lists (dxgi.dll, part of Windows), the one with the
+ * most memory of its own - on a laptop with two, the discrete one, where the system would give the one
+ * driving the screen. 0 (the system's choice) when there is no list; --defaultgpu asks for that too. */
+static char gpu_name[128];
+static void *pick_adapter(void) {
+    HANDLE dxgi = plat_has_arg("--defaultgpu") ? 0 : LoadLibraryA("dxgi.dll");
+    typedef HRESULT (WINAPI *FactoryFn)(const GUID *, void **);
+    FactoryFn make = dxgi ? (FactoryFn)GetProcAddress(dxgi, "CreateDXGIFactory1") : 0;
+    void *factory = 0, *best = 0;
+    usize most = 0;
+    if (!make || make(&IID_Factory1, &factory) < 0 || !factory) return 0;
+    for (u32 i = 0; i < 16; i++) {
+        void *a = 0;
+        if (M(factory, 12 /* EnumAdapters1 */, HRESULT, u32, void **)(factory, i, &a) < 0 || !a) break;
+        AdapterDesc1 d;
+        mem_set(&d, 0, sizeof d);
+        if (M(a, 10 /* GetDesc1 */, HRESULT, AdapterDesc1 *)(a, &d) >= 0 && !(d.flags & 2 /* SOFTWARE */) && (!best || d.video > most)) {
+            RELEASE(best);
+            best = a;
+            most = d.video;
+            int k = 0;
+            for (; k < 127 && d.name[k]; k++) gpu_name[k] = d.name[k] < 128 ? (char)d.name[k] : '?';
+            gpu_name[k] = 0;
+        } else RELEASE(a);
+    }
+    RELEASE(factory);
+    return best;
+}
+
 int gpu_init(void *window) {
     HANDLE d3d = LoadLibraryA("d3d11.dll"), comp = LoadLibraryA("d3dcompiler_47.dll");
     if (!d3d || !comp) return 0;
@@ -386,12 +417,18 @@ int gpu_init(void *window) {
     if (!create || !compile_fn) return 0;
     SwapDesc sd = {{0, 0, 0, 0, FMT_BGRA8, 0, 0}, 1, 0, 0x20, 2, window, 1, 4 /* FLIP_DISCARD */, 2048 /* TEARING */};
     u32 level = 0;
-    tearing = 1;
-    if (create(0, 1, 0, 0x20, 0, 0, 7, &sd, &swap, &dev, &level, &ctx) < 0) {
-        sd.flags = 0;                                /* older Windows: no tearing support */
-        tearing = 0;
-        if (create(0, 1, 0, 0x20, 0, 0, 7, &sd, &swap, &dev, &level, &ctx) < 0) return 0;
+    void *adapter = pick_adapter();
+    int made = 0;
+    for (int tries = 0; tries < 4 && !made; tries++) {   /* the card picked, then the system's; with tearing, then without */
+        void *a = tries < 2 ? adapter : 0;
+        if (tries < 2 && !adapter) continue;
+        tearing = !(tries & 1);
+        sd.flags = tearing ? 2048 : 0;               /* older Windows: no tearing support */
+        made = create(a, a ? 0 /* UNKNOWN: the adapter's */ : 1 /* HARDWARE */, 0, 0x20, 0, 0, 7, &sd, &swap, &dev, &level, &ctx) >= 0;
+        if (!made && tries == 1) gpu_name[0] = 0;
     }
+    RELEASE(adapter);
+    if (!made) return 0;
     if (level < 0xa000) return 0;                    /* needs Direct3D 10-class hardware (shader model 4) */
     feature_level = level;
 
@@ -469,7 +506,7 @@ int gpu_init(void *window) {
     M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &sdd, &shadow_depth);
     SamplerDesc cs = {0x94 /* COMPARISON_MIN_MAG_LINEAR_MIP_POINT */, 4, 4, 4, 0, 1, 4 /* LESS_EQUAL */, {1, 1, 1, 1}, 0, 3.4e38f};
     M(dev, DEV_CreateSampler, HRESULT, const SamplerDesc *, void **)(dev, &cs, &shadow_cmp);
-    tough_gpu_name = "GPU D3D11";
+    tough_gpu_name = gpu_name[0] ? gpu_name : "GPU D3D11";
     return 1;
 }
 
