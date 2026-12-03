@@ -21,7 +21,7 @@ global bc[192];              // color
 global nballs = 0;
 global bg = 0;               // pre-rendered background
 
-data palette: u32 = [0xE94F37, 0xF6AE2D, 0x2EC4B6, 0x3A86FF, 0x8338EC, 0xFF006E, 0x8AC926];
+data palette: u32 = [0xD7263D, 0xF4E04D, 0x2EC4B6, 0x3A86FF, 0x8338EC, 0xFF006E, 0x8AC926];
 
 fn get(arr, i) { return load64(arr + i * 8); }
 fn put(arr, i, v) { store64(arr + i * 8, v); }
@@ -166,9 +166,9 @@ fn draw() {
     }
     gfx_text_shadow(14, 12, "TOUGH ENGINE", 3, 0xFFFFFF);
     gfx_text_shadow(14, 34, "NATIVE X86-64  /  SOFTWARE RENDERER", 1, 0xB9C3F0);
-    var x = gfx_text_shadow(W - 130, 12, "FPS ", 2, 0xF6AE2D);
+    var x = gfx_text_shadow(W - 130, 12, "FPS ", 2, 0x9FB4CC);
     gfx_text_shadow(x, 12, str_int(tough_fps), 2, 0xFFFFFF);
-    x = gfx_text_shadow(W - 130, 28, "BALLS ", 2, 0xF6AE2D);
+    x = gfx_text_shadow(W - 130, 28, "BALLS ", 2, 0x9FB4CC);
     gfx_text_shadow(x, 28, str_int(nballs), 2, 0xFFFFFF);
     var hint = "CLICK: NEW BALL   SPACE: JUMP   R: RESET   ESC: QUIT";
     gfx_text_shadow((W - gfx_text_width(hint, 2)) / 2, H - 22, hint, 2, 0xD8D0F0);

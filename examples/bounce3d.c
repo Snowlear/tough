@@ -38,7 +38,7 @@ static void init(void) {
     rand_seed(0x33443344);
     g3d_init();
     floor_mesh = mesh_floor(10, FX, 0xE7E2F0, 0x5B4E8C);
-    ball_mesh = mesh_sphere(14, 20, 0xF2F2F2, 0xE94F37);
+    ball_mesh = mesh_sphere(14, 20, 0xF2F2F2, 0x2F6FDB);
     reset();
 }
 

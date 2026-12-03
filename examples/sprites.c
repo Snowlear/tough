@@ -12,7 +12,7 @@ static Sprite sprites[MAX_SPRITES];
 static int count = 2000;
 static Image *orbs[KINDS], *stars, *mountains, *hills;
 static i64 scroll, pscroll, speed = 3 * FP;
-static const u32 colors[KINDS] = {0xE94F37, 0xF6AE2D, 0x2EC4B6, 0x3A86FF, 0x8338EC, 0xFF006E};
+static const u32 colors[KINDS] = {0xD7263D, 0xF4E04D, 0x2EC4B6, 0x3A86FF, 0x8338EC, 0xFF006E};
 
 /* a lit, anti-aliased ball with a soft alpha edge, drawn straight into an image */
 static Image *make_orb(int r, u32 color) {
@@ -113,7 +113,7 @@ static void draw(void) {
     gfx_text_shadow(14, 12, "TOUGH SPRITES", ts + 1, 0xFFFFFF);
     gfx_text_shadow(14, 14 + 6 * (ts + 1), "ALPHA BLENDING  /  PARALLAX  /  GPU OR SIMD ON ALL CORES", ts - 1, 0xDDE6FF);
     int y = tough_draw_stats(gfx_w - 92 * ts, 12, ts);
-    int x = gfx_text_shadow(gfx_w - 92 * ts, y, "SPRITES ", ts, 0xF6AE2D);
+    int x = gfx_text_shadow(gfx_w - 92 * ts, y, "SPRITES ", ts, 0x9FB4CC);
     gfx_text_shadow(x, y, str_int(count), ts, 0xFFFFFF);
     const char *hint = "UP/DOWN: SPRITES  LEFT/RIGHT: SPEED  G: GPU/CPU  F: FPS LIMIT  +/-: RESOLUTION  F11: FULL SCREEN";
     gfx_text_shadow((gfx_w - gfx_text_width(hint, ts)) / 2, gfx_h - 8 * ts, hint, ts, 0xFFFFFF);

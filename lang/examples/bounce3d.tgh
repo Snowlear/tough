@@ -47,7 +47,7 @@ fn init() {
     rand_seed(0x33443344);
     g3d_init();
     floor_mesh = mesh_floor(10, FX, 0xE7E2F0, 0x5B4E8C);
-    ball_mesh = mesh_sphere(14, 20, 0xF2F2F2, 0xE94F37);
+    ball_mesh = mesh_sphere(14, 20, 0xF2F2F2, 0x2F6FDB);
     gfx_vgradient(0, H, 0x10142C, 0x7A8CC8);
     bg = plat_alloc(W * H * 4);
     memcopy(bg, gfx_fb, W * H * 4);
@@ -109,9 +109,9 @@ fn draw() {
 
     gfx_text_shadow(14, 12, "TOUGH ENGINE 3D", 3, 0xFFFFFF);
     gfx_text_shadow(14, 34, "Z-BUFFER  /  GOURAUD  /  16.16 FIXED POINT", 1, 0xB9C3F0);
-    var x = gfx_text_shadow(W - 150, 12, "FPS ", 2, 0xF6AE2D);
+    var x = gfx_text_shadow(W - 150, 12, "FPS ", 2, 0x9FB4CC);
     gfx_text_shadow(x, 12, str_int(tough_fps), 2, 0xFFFFFF);
-    x = gfx_text_shadow(W - 150, 28, "TRIS ", 2, 0xF6AE2D);
+    x = gfx_text_shadow(W - 150, 28, "TRIS ", 2, 0x9FB4CC);
     gfx_text_shadow(x, 28, str_int(g3d_tris), 2, 0xFFFFFF);
     var hint = "ARROWS: CAMERA   SPACE: KICK   R: RESET   ESC: QUIT";
     gfx_text_shadow((W - gfx_text_width(hint, 2)) / 2, H - 22, hint, 2, 0xD8D0F0);

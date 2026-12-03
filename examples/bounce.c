@@ -10,7 +10,7 @@
 typedef struct { i64 x, y, vx, vy, r, px, py; u32 color; } Ball;   /* px, py: previous update */
 static Ball balls[MAXB];
 static int nballs;
-static const u32 palette[7] = {0xE94F37, 0xF6AE2D, 0x2EC4B6, 0x3A86FF, 0x8338EC, 0xFF006E, 0x8AC926};
+static const u32 palette[7] = {0xD7263D, 0xF4E04D, 0x2EC4B6, 0x3A86FF, 0x8338EC, 0xFF006E, 0x8AC926};
 
 static int floor_y(void) { return gfx_h - 42; }
 
@@ -106,7 +106,7 @@ static void draw(void) {
     gfx_text_shadow(14, 12, "TOUGH ENGINE", 3, 0xFFFFFF);
     gfx_text_shadow(14, 34, "FREESTANDING C  /  GPU OR ALL CORES  /  NO LIBC", 1, 0xB9C3F0);
     int y = tough_draw_stats(gfx_w - 184, 12, 2);
-    int x = gfx_text_shadow(gfx_w - 184, y, "BALLS ", 2, 0xF6AE2D);
+    int x = gfx_text_shadow(gfx_w - 184, y, "BALLS ", 2, 0x9FB4CC);
     gfx_text_shadow(x, y, str_int(nballs), 2, 0xFFFFFF);
     const char *hint = "CLICK: NEW BALL  SPACE: JUMP  G: GPU/CPU  F: FPS LIMIT  R: RESET";
     gfx_text_shadow((gfx_w - gfx_text_width(hint, 2)) / 2, gfx_h - 22, hint, 2, 0xD8D0F0);

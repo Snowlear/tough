@@ -58,10 +58,19 @@ winget install zig.zig
 Output goes to `build\<target>\`. x86-64 builds target AVX2 CPUs (2013 and later) by default; add
 `-Cpu baseline` for older ones. ARM64 builds use NEON, which every 64-bit ARM CPU has.
 
+A game kept in its own folder or repository builds with the same script: give it the game's main
+file, an output folder and a name. The engine compiles one C file next to its own, so a bigger game
+includes its other files from there.
+
+```powershell
+..\tough\build.ps1 C:\games\mygame\src\main.c -OutDir C:\games\mygame\build -Name mygame -Run
+```
+
 ## Examples
 
 | Example | What it shows | Keys |
 |---|---|---|
+| `glider.c` | A glider over a 5.8 km city: ~20 000 buildings with generated facade textures, river and bridges, 6000 cars, 16 000 people, farmland, mountains, chase camera, minimap | arrows/WASD fly, Space motor, C camera, P autopilot |
 | `city.c` | Procedural city of 4096 buildings, free flight, frustum culling, distance fog, near-plane clipping | WASD fly, arrows look, Q/E down/up, Shift fast, P autopilot |
 | `sprites.c` | Fast-scrolling parallax layers and up to 50 000 alpha-blended sprites (`--sprites=N`) | up/down sprite count, left/right scroll speed |
 | `bounce3d.c` | Bouncing beach ball: squash, roll, shadow | arrows orbit, Space kick, R reset |
@@ -103,6 +112,11 @@ one, which is much faster than GDI (the 2D `bounce.c` went from 574 to ~3500 FPS
   one command after another.
 * The triangle rasterizer and the sprite blender work on **8 pixels per step** with the compiler's own
   vector types (SSE/AVX2 on x86-64, NEON on ARM64): no intrinsics headers, no libraries.
+* Everything the CPU rasterizer interpolates is **perspective correct**: light and texture coordinates
+  are interpolated divided by depth, and fog is computed from each pixel's own depth. The slopes come
+  from the triangle's edges in view space, not from screen positions, so a kilometre-wide ground
+  triangle that reaches behind the camera draws as cleanly as a small one, and the CPU and GPU images
+  match.
 * On the **GPU** the same queue is walked once, in order: 2D commands become quads (solid, gradient,
   sprite, circle, shadow and lit-ball shaders), consecutive meshes are grouped by mesh into **instanced**
   draws (the 8000 meshes of `city.c` become about a dozen draw calls), and the frame is drawn into a
@@ -141,7 +155,15 @@ int tough_main(void) { return tough_run("My game", 640, 360, init, update, draw)
 
 3D values are 16.16 fixed point (`FX` = 1.0). Angles are 1024 units per full turn (`fsin`, `fcos`);
 the free camera takes fine angles, 1024 × 256 per turn, so slow turns stay smooth. Meshes:
-`mesh_sphere`, `mesh_floor`, `mesh_box`, or build your own with `mesh_vertex` and `mesh_tri`.
+`mesh_sphere`, `mesh_floor`, `mesh_box`, `mesh_grid`, or build your own with `mesh_vertex`,
+`mesh_vertex_uv` and `mesh_tri`, or the blocks `mesh_add_tri`, `mesh_add_quad`, `mesh_add_box`. A mesh
+can carry a texture (`mesh->texture`, any `Image`; mipmapped and anisotropic on the GPU), and
+`g3d_draw_pose` draws it with yaw, pitch, roll, scale and a tint (`pose_set`); `g3d_visible` skips
+whole groups at once. Cameras: orbit (`g3d_camera`), free (`g3d_camera_free`) or `g3d_camera_lookat`.
+
+Input: `key_down`, `key_hit`, `mouse_x`, `mouse_y`, `mouse_down` / `mouse_hit` (left button),
+`mouse_right_down` / `mouse_right_hit` and `mouse_wheel` (notches since the last update). A drag keeps
+reporting outside the window, and every key is let go when the window loses the focus.
 `tough_parallel(fn, ctx, count)` runs your own work on every core. The whole API is in
 [engine/tough.h](engine/tough.h).
 
@@ -157,7 +179,7 @@ engine/platform_win32.c   Windows
 engine/platform_linux.c   Linux / Raspberry Pi: system calls and thread start in x86-64 and ARM64 assembly
 engine/gpu_d3d11.c        GPU back end: Direct3D 11 called through COM tables by hand, our HLSL shaders
 engine/gpu_none.c         stand-in for platforms without a GPU back end yet
-examples/                 city.c, sprites.c, bounce3d.c, bounce.c
+examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots)
 lang/                     The Tough language: its own compiler (x86-64 machine code + PE writer) and the
                           first version of the engine written in it. See lang/build.ps1,
