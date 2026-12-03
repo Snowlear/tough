@@ -218,6 +218,23 @@ void  pose_set(Pose *p, i64 x, i64 y, i64 z, i64 sx, i64 sy, i64 sz, i64 yaw, i6
 i64   fatan2_fine(i64 y, i64 x);                     /* angle of (x, y), fine units */
 f32   tough_sqrtf(f32 x);
 
+/* ---------------------------------------------------------------- physics in the ground plane (phys.c) */
+/* Rigid bodies seen from above: oriented boxes with a mass and a moment of inertia, colliding with
+ * impulses (restitution along the contact normal, friction across it, the turn a hit off the centre
+ * gives). Metres, kilograms, seconds, radians; heading 0 along +z, growing towards +x; mass 0: fixed. */
+typedef struct {
+    f32 x, z, yaw;                   /* where; heading */
+    f32 vx, vz, w;                   /* velocity; turning, radians a second, the sense yaw grows */
+    f32 hl, hw;                      /* half length (along the heading), half width */
+    f32 mass, inertia;               /* kg; kg m^2 */
+} Body2;
+typedef struct { f32 nx, nz, px, pz, depth; } Contact2;   /* normal from a to b, the point, how deep */
+f32   body2_inertia(f32 mass, f32 hl, f32 hw);       /* a solid box's */
+void  body2_point_velocity(const Body2 *b, f32 px, f32 pz, f32 *vx, f32 *vz);
+int   body2_contact(const Body2 *a, const Body2 *b, Contact2 *c);   /* 1 if the boxes overlap */
+/* impulses and a push apart; returns the normal impulse (N s): how hard the hit was */
+f32   body2_collide(Body2 *a, Body2 *b, const Contact2 *c, f32 restitution, f32 friction);
+
 Mesh *mesh_new(int maxv, int maxt);                  /* capacities grow as needed */
 /* Give a mesh back, GPU copy included. Only between frames: in update(), or in draw() before it is
  * drawn again; a mesh drawn this frame stays in use until the frame is shown. */

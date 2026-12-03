@@ -180,6 +180,7 @@ engine/base.c             memset/memcpy, strings, isqrt, random numbers (replace
 engine/core.c             main loop, thread pool, input, window size, frame limiter, stats overlay
 engine/gfx.c              command queue, band scheduler, 2D drawing, sprites, 3x5 font, BMP export
 engine/g3d.c              3D: culling, transforms, clipping, fog, SIMD z-buffer rasterizer, meshes
+engine/phys.c             physics in the ground plane: boxes with mass, their contacts, impulses
 engine/platform_win32.c   Windows
 engine/platform_linux.c   Linux / Raspberry Pi: system calls and thread start in x86-64 and ARM64 assembly
 engine/gpu_d3d11.c        GPU back end: Direct3D 11 called through COM tables by hand, our HLSL shaders
