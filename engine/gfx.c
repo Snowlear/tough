@@ -442,6 +442,12 @@ static void gpu_text(const TextCmd *c) {
 /* draw a run of consecutive mesh commands, grouped by mesh into instanced draws; in a shadow pass
  * only those that reach into the cascade */
 static int shadow_pass = -1;
+/* the water held back from the frame's pass, to be drawn last (gpu_water_begin) */
+#define WATER_GROUPS 16
+#define WATER_INST 128
+static const Mesh *water_mesh[WATER_GROUPS];
+static int water_n[WATER_GROUPS], nwater, water_used;
+static GpuInstance water_inst[WATER_INST];
 static int gpu_meshes(int first) {
     static GpuInstance *inst;
     static int inst_cap;
@@ -479,7 +485,16 @@ static int gpu_meshes(int first) {
             while (mesh[g] != c->mesh) g++;
             inst[start[g] + count[g]++] = c->inst;
         }
-        for (int g = 0; g < groups; g++) gpu_mesh_batch((Mesh *)mesh[g], inst + start[g], count[g]);
+        for (int g = 0; g < groups; g++) {
+            if (shadow_pass < 0 && (mesh[g]->material & 255) == MAT_WATER && nwater < WATER_GROUPS && water_used + count[g] <= WATER_INST) {
+                water_mesh[nwater] = mesh[g];
+                water_n[nwater++] = count[g];
+                mem_copy(water_inst + water_used, inst + start[g], sizeof(GpuInstance) * (usize)count[g]);
+                water_used += count[g];
+                continue;
+            }
+            gpu_mesh_batch((Mesh *)mesh[g], inst + start[g], count[g]);
+        }
         k = end;
     }
     return last;
@@ -499,6 +514,9 @@ static void gpu_run(void) {
         }
     const f32 W = (f32)gfx_w, H = (f32)gfx_h;
     const u32 white = 0xFFFFFFFFu;
+    int last_mesh = -1;
+    for (int k = 0; k < ncmds; k++) if (cmds[k].exec == g3d_exec_gpu_mesh) last_mesh = k;
+    nwater = water_used = 0;
     for (int k = 0; k < ncmds;) {
         const Cmd *c = &cmds[k];
         const void *a = arena + c->off;
@@ -506,6 +524,12 @@ static void gpu_run(void) {
         if (e == g3d_exec_gpu_mesh) {
             qflush();
             k = gpu_meshes(k);
+            if (k > last_mesh && nwater) {                               /* the 3D is done: now the sea */
+                int ok = gpu_water_begin();
+                for (int g = 0, at = 0; g < nwater; at += water_n[g], g++) gpu_mesh_batch((Mesh *)water_mesh[g], water_inst + at, water_n[g]);
+                if (ok) gpu_water_end();
+                nwater = 0;
+            }
             continue;
         }
         if (e == exec_clear) solid(0, 0, W, H, ((const ClearCmd *)a)->color);

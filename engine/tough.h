@@ -188,6 +188,9 @@ void  g3d_light(i64 x, i64 y, i64 z);
 void  g3d_ambient(int a);                            /* 0..256, default 72 */
 void  g3d_shadows(int on);                           /* the sun casts shadows (GPU only; off by default) */
 void  g3d_sun(i64 strength);                         /* FX: how strong the direct light is (FX full, 0 night) */
+/* the sky's colours for what reflects it (water, gloss): the sun's light (white at noon, red low down), the
+ * sky overhead and at the horizon (GPU; by default white and from the fog's colour) */
+void  g3d_sky(u32 sun_color, u32 zenith, u32 horizon);
 void  g3d_fog(u32 color, i64 start, i64 end);        /* distances in FX; beyond `end` nothing is drawn */
 void  g3d_begin(void);                               /* clear the depth buffer */
 void  g3d_camera(i64 tx, i64 ty, i64 tz, i64 yaw, i64 pitch, i64 dist);   /* orbit around a target */
@@ -240,7 +243,9 @@ typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4], world[4];
 /* vi0..2: the camera's rotation, view to world; lightw: towards the sun; sr, su, sf, sc: the two shadow
  * cascades' axes (scaled to -1..1) and centres, relative to the camera */
 typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4], time, sun, shadows, pad;
-                 f32 vi0[4], vi1[4], vi2[4], lightw[4], sr[2][4], su[2][4], sf[2][4], sc[2][4]; } GpuParams;
+                 f32 vi0[4], vi1[4], vi2[4], lightw[4], sr[2][4], su[2][4], sf[2][4], sc[2][4];
+                 f32 sunc[4], skyz[4], skyh[4];          /* the sun's colour; the sky overhead, at the horizon */
+               } GpuParams;
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
 
 int  gpu_init(void *window);
@@ -251,6 +256,8 @@ void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n);
 int  gpu_shadows_ready(void);
 void gpu_shadow_begin(int cascade);                  /* draw meshes into the sun's depth map */
 void gpu_shadow_end(void);
+int  gpu_water_begin(void);                          /* the sea, last: a copy of the frame and its depth to read */
+void gpu_water_end(void);
 void gpu_mesh_free(void *gpu);
 void gpu_texture_free(void *tex);                    /* an Image's GPU copy */                       /* a Mesh's GPU copy */
 void gpu_screen_image(const u32 *pixels, int w, int h);

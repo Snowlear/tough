@@ -66,7 +66,7 @@ static const char shader_src[] =
     "cbuffer P : register(b0) { float2 inv_size; float2 focal; float near_z; float fog_s; float fog_e;\n"
     "                           float ambient; float4 fog_color; float time; float sun; float shadows; float pad_;\n"
     "                           float4 vi0; float4 vi1; float4 vi2; float4 lightw;\n"
-    "                           float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; };\n"
+    "                           float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; float4 sunc; float4 skyz; float4 skyh; };\n"
     "Texture2D atlas : register(t0);\n"
     "Texture2D screen : register(t1);\n"
     "SamplerState pt : register(s0);\n"
@@ -152,38 +152,73 @@ static const char shader_src[] =
     "  o.vpos = vp; o.wn = wn; o.ls0 = to_light(vp, 0); o.ls1 = to_light(vp, 1);\n"
     "  float3 col = v.col.rgb * v.tint.rgb; float dl = max(dot(v.nrm, v.lt.xyz), 0) * (256 - ambient) * sun;\n"
     "  bool unlit = v.wd.w > 0.5 && v.wd.w < 2.5;\n"
-    "  o.base = unlit ? col : col * ambient / 256; o.diffc = unlit ? float3(0, 0, 0) : col * dl / 256;\n"
+    "  o.base = unlit ? col : col * ambient / 256; o.diffc = unlit ? float3(0, 0, 0) : col * dl * sunc.rgb / 256;\n"
     "  o.fog = vp.z;\n"                               /* depth; fog per pixel, right on big triangles too */
     "  float4 s = float4(v.sc.xyz, 1);\n"
     "  o.uv = float2(v.uv.x * s[v.ax & 3], v.uv.y * s[(v.ax >> 2) & 3]);\n"
     "  o.tex = (v.lt.w > 0.5 && (v.ax & 16) == 0) ? 1 : 0;\n"
     "  uint tx = (uint)max(v.lt.w, 1), ty = (uint)max(v.sc.w, 1), t = (v.ax >> 8) & 255;\n"
     "  o.rect = float4((float)(t % tx) / tx, (float)(t / tx % ty) / ty, 1.0 / tx, 1.0 / ty); return o; }\n"
+    "Texture2D scene : register(t4);\n"
+    "Texture2D sdepth : register(t5);\n"
+    /* A ray from the water through the frame drawn so far (view space): it steps out, growing, until it
+       is just behind what the depth buffer holds there, homes in on the crossing, and takes the colour
+       found; fading out towards the screen's edges, where what it would meet is not drawn. */
+    "float4 trace(float3 P, float3 R) { float3 Q = P; float st = max(0.2, P.z * 0.015);\n"
+    "  [loop] for (int i = 0; i < 44; i++) { Q += R * st; st *= 1.11;\n"
+    "    if (Q.z < near_z * 4) break;\n"
+    "    float2 nd = float2(Q.x * focal.x, Q.y * focal.y) / Q.z;\n"
+    "    if (abs(nd.x) > 1 || abs(nd.y) > 1) break;\n"
+    "    float2 uv = float2(nd.x * 0.5 + 0.5, 0.5 - nd.y * 0.5);\n"
+    "    float d = sdepth.SampleLevel(pt, uv, 0).r; if (d <= 0) continue;\n"
+    "    float zs = near_z / d;\n"
+    "    if (Q.z > zs && Q.z < zs + st * 2.5 + 1) {\n"
+    "      float3 A = Q - R * st, B = Q;\n"
+    "      [unroll] for (int j = 0; j < 6; j++) { float3 Mq = (A + B) * 0.5; float2 n2 = float2(Mq.x * focal.x, Mq.y * focal.y) / Mq.z;\n"
+    "        float2 u2 = float2(n2.x * 0.5 + 0.5, 0.5 - n2.y * 0.5); float z2 = near_z / max(sdepth.SampleLevel(pt, u2, 0).r, 1e-9);\n"
+    "        if (Mq.z > z2) B = Mq; else A = Mq; uv = u2; nd = n2; }\n"
+    "      float2 e = saturate((1 - abs(nd)) * 5);\n"
+    "      return float4(scene.SampleLevel(aniso, uv, 0).rgb, e.x * e.y * saturate(1.3 - i / 44.0)); } }\n"
+    "  return float4(0, 0, 0, 0); }\n"
+    "float3 sky_at(float3 r) { return r.y < 0 ? skyh.rgb * 0.8 : lerp(skyh.rgb, skyz.rgb, pow(saturate(r.y), 0.45)); }\n"
+    /* The sea, lit as water is (all in the world's axes): what comes up out of it - the Black Sea's own
+       dark green-blue, and the sand under the shallows dimmed by the water on the way down and back -
+       lit by the sun and the sky; the sky mirrored, as much as Fresnel's law (Schlick, 2 % head on)
+       gives; the sun's glitter from the waves too small to model, a Beckmann spread of slopes after Cox
+       and Munk (wind ~5 m/s), wider far off where the modelled waves are filtered away (as Bruneton,
+       Neyret and Holzschuch do); foam on top. Bright glitter is rolled off instead of clipped. */
     "float3 water(MO v) { float t = time; float2 p = v.wpos.xz, g = float2(0, 0);\n"
     "  [unroll] for (int i = 0; i < 4; i++) { float a = i * 2.39996 + 0.6, k = 6.2831853 / (1.1 + i * 0.63);\n"
-    "    float2 d = float2(cos(a), sin(a)); g += d * cos(k * dot(d, p) - sqrt(9.81 * k) * t + i * 3.1) * k * 0.0045; }\n"
-    "  float near = saturate(1 - v.vpos.z / 450); g *= near;\n"                /* ripples fade: no shimmer far off */
+    "    float2 d = float2(cos(a), sin(a)); g += d * cos(k * dot(d, p) - sqrt(9.81 * k) * t + i * 3.1) * k * 0.0036; }\n"
+    "  float near = saturate(1 - v.vpos.z / 220); g *= near * near;\n"        /* ripples fade: no shimmer far off */
     "  float3 nw = normalize(v.wn + float3(-g.x, 0, -g.y));\n"
-    "  float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
-    "  float3 n = normalize(float3(dot(V0, nw), dot(V1, nw), dot(V2, nw)));\n"
-    "  float3 L = normalize(float3(dot(V0, lightw.xyz), dot(V1, lightw.xyz), dot(V2, lightw.xyz)));\n"
-    "  float3 V = normalize(-v.vpos), R = reflect(-V, n);\n"
-    "  float up = dot(R, float3(V0.y, V1.y, V2.y));\n"               /* the reflection's world height */
-    "  float day = saturate(ambient / 190 + sun * 0.25);\n"           /* at night the sea goes dark */
-    "  float3 sky = lerp(float3(0.60, 0.73, 0.86), float3(0.34, 0.54, 0.80), saturate(up * 1.6)) * day;\n"
-    "  float fres = 0.02 + 0.98 * pow(1 - saturate(dot(n, V)), 5);\n"
-    "  float amb = ambient / 256, diff = amb + max(dot(nw, normalize(lightw.xyz)), 0) * (1 - amb) * sun;\n"
-    "  float3 body = v.base * (0.6 + 0.4 * diff) * (1 + saturate(v.wave.x) * 0.12) * day;\n"
-    "  float rl = saturate(dot(R, L));\n"
-    "  float3 c = lerp(body, sky, saturate(fres) * 0.72);\n"
-    "  c += float3(1.0, 0.96, 0.86) * (pow(rl, 420) * 3.0 + pow(rl, 60) * 0.16) * sun;\n"
-    "  float depth = v.wave.y, nz = vnoise2(p * 0.35 + float2(t * 0.05, 0)) * 0.6 + vnoise2(p * 1.3) * 0.4;\n"
+    "  float3 Vv = normalize(-v.vpos), Vw = normalize(float3(dot(vi0.xyz, Vv), dot(vi1.xyz, Vv), dot(vi2.xyz, Vv)));\n"
+    "  float3 Lw = normalize(lightw.xyz), Rw = reflect(-Vw, nw);\n"
+    "  float day = saturate(ambient / 190 + sun * 0.25), amb = ambient / 256;\n"
+    "  float3 E = sunc.rgb * sun * saturate(Lw.y) * (1 - amb) * 1.4 + lerp(float3(1, 1, 1), skyz.rgb * 1.6, 0.35) * amb;\n"   /* light falling on it */
+    "  float depth = max(v.wave.y, 0);\n"
+    "  float3 T = exp(-float3(0.42, 0.1, 0.12) * depth * 2.2);\n"       /* red goes first; the CDOM takes blue too */
+    "  float3 body = (float3(0.02, 0.066, 0.08) * (1 - T) + float3(0.8, 0.74, 0.58) * T) * E;\n"
+    "  float nv = saturate(dot(nw, Vw)), F = 0.02 + 0.98 * pow(1 - nv, 5);\n"
+    "  float3 nr = normalize(lerp(float3(0, 1, 0), nw, 0.55));\n"                 /* calmer for the mirror */
+    "  float3 Rr = reflect(-Vw, nr), Rv = Rr.x * vi0.xyz + Rr.y * vi1.xyz + Rr.z * vi2.xyz;\n"
+    "  float4 h = Rr.y > -0.05 ? trace(v.vpos, normalize(Rv)) : float4(0, 0, 0, 0);\n"
+    "  float3 refl = lerp(sky_at(Rw) * day, h.rgb, h.a);\n"
+    "  float3 c = body * (1 - F) + refl * F;\n"
+    "  float3 H = normalize(Lw + Vw); float nh = max(dot(nw, H), 1e-3), c2 = nh * nh;\n"
+    "  float m2 = clamp(0.012 + v.vpos.z * 0.00008, 0.012, 0.075);\n"           /* the slopes' variance */
+    "  float D = exp(-(1 - c2) / (c2 * m2)) / (3.14159 * m2 * c2 * c2);\n"
+    "  float Fh = 0.02 + 0.98 * pow(1 - saturate(dot(H, Vw)), 5);\n"
+    "  c += sunc.rgb * sun * step(0, Lw.y) * D * Fh / (4 * max(nv, 0.08)) * 1.6;\n"
+    "  c = c < 0.8 ? c : 0.8 + 0.2 * (1 - exp(-(c - 0.8) * 5));\n"         /* glitter rolls off to white */
+    "  float diff = amb + saturate(dot(nw, Lw)) * (1 - amb) * sun;\n"
+    "  float nz = vnoise2(p * 0.35 + float2(t * 0.05, 0)) * 0.6 + vnoise2(p * 1.3) * 0.4;\n"
     "  float band = frac(depth * 0.9 + t * 0.16 + nz * 0.25);\n"
     "  float lines = saturate(1 - abs(band - 0.88) / 0.07) * saturate(1 - depth / 2.4) * smoothstep(0.3, 0.6, nz);\n"
     "  float swash = saturate(1 - depth / 0.4) * smoothstep(0.25, 0.55, vnoise2(p * 2 + t * 0.3));\n"
     "  float caps = smoothstep(0.8, 1.0, v.wave.x) * smoothstep(0.6, 0.85, vnoise2(p * 0.6 + t * 0.12)) * saturate(depth / 3 - 1) * near * near;\n"
     "  float foam = saturate(lines + swash + caps * 0.8);\n"
-    "  return lerp(c, float3(0.93, 0.95, 0.96) * (0.78 + 0.22 * diff), foam); }\n"
+    "  return lerp(c, float3(0.9, 0.93, 0.95) * (0.3 + 0.7 * diff) * day, foam * 0.9); }\n"
     "float4 ps3d(MO v) : SV_Target { float sh = 1;\n"
     "  if (shadows > 0.5 && (v.mat < 0.5 || v.mat > 2.5))\n"
     "    sh = abs(v.ls0.x) < 0.96 && abs(v.ls0.y) < 0.96 ? shadow_at(v.ls0, 0) : shadow_at(v.ls1, 1);\n"
@@ -208,7 +243,7 @@ static const char shader_src[] =
     "    float up = dot(reflect(-Vd, n), float3(V0.y, V1.y, V2.y));\n"
     "    float3 sky = lerp(fog_color.rgb, float3(0.42, 0.6, 0.85), saturate(up));\n"
     "    c = lerp(c, sky * (0.35 + 0.65 * sun), pow(1 - nv, 4) * 0.35);\n"
-    "    c += float3(1, 0.97, 0.9) * (pow(nh, 90) * 0.9 + pow(nh, 18) * 0.08) * sun * sh;\n"
+    "    c += sunc.rgb * (pow(nh, 90) * 0.9 + pow(nh, 18) * 0.08) * sun * sh;\n"
     "  }\n"
     "  return float4(lerp(c, fog_color.rgb, saturate((v.fog - fog_s) / (fog_e - fog_s))), 1); }\n"
     /* final pass: the render texture stretched over the window */
@@ -229,6 +264,8 @@ const char *tough_gpu_name = "CPU";
 static void *dev, *ctx, *swap, *back_rtv;
 static int back_w, back_h, tearing;
 static void *rt_tex, *rt_rtv, *rt_srv, *depth_tex, *depth_dsv, *stage_tex;
+static void *depth_srv, *depth_ro, *scene_tex, *scene_srv, *depth_nowrite;   /* the sea's look back into the frame */
+static int water_pass;
 static int rt_w, rt_h;
 static void *vs2d, *ps2d, *vs3d, *ps3d, *vsblit, *psblit, *layout2d, *layout3d;
 static void *cbuf, *quad_vb, *inst_vb;
@@ -336,6 +373,9 @@ int gpu_init(void *window) {
     M(dev, DEV_CreateBlend, HRESULT, const BlendDesc *, void **)(dev, &bd, &blend_premul);
     DepthDesc dd = {1, 1, 5 /* GREATER: reversed depth */, 0, 0xFF, 0xFF, {1, 1, 1, 8}, {1, 1, 1, 8}};
     M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &dd, &depth_on);
+    dd.write = 0;
+    M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &dd, &depth_nowrite);
+    dd.write = 1;
     dd.depth = 0;
     dd.write = 0;
     M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &dd, &depth_off);
@@ -374,13 +414,22 @@ int gpu_init(void *window) {
 static void ensure_target(int w, int h) {
     if (rt_tex && w == rt_w && h == rt_h) return;
     RELEASE(rt_srv); RELEASE(rt_rtv); RELEASE(rt_tex); RELEASE(depth_dsv); RELEASE(depth_tex); RELEASE(stage_tex);
+    RELEASE(depth_srv); RELEASE(depth_ro); RELEASE(scene_srv); RELEASE(scene_tex);
     rt_w = w;
     rt_h = h;
     rt_tex = make_texture(w, h, FMT_BGRA8, BIND_RT | BIND_SRV, USAGE_DEFAULT);
     rt_rtv = make_rtv(rt_tex);
     rt_srv = make_srv(rt_tex);
-    depth_tex = make_texture(w, h, FMT_D32F, BIND_DS, USAGE_DEFAULT);
-    M(dev, DEV_CreateDSV, HRESULT, void *, const void *, void **)(dev, depth_tex, 0, &depth_dsv);
+    depth_tex = make_texture(w, h, 39 /* R32_TYPELESS */, BIND_DS | BIND_SRV, USAGE_DEFAULT);   /* depth, readable */
+    if (depth_tex) {
+        u32 dsv[6] = {40 /* D32_FLOAT */, 3 /* TEXTURE2D */, 0, 0, 0, 0}, ro[6] = {40, 3, 1 /* READ_ONLY_DEPTH */, 0, 0, 0};
+        u32 srv[6] = {41 /* R32_FLOAT */, 4 /* TEXTURE2D */, 0, 1, 0, 0};
+        M(dev, DEV_CreateDSV, HRESULT, void *, const void *, void **)(dev, depth_tex, dsv, &depth_dsv);
+        M(dev, DEV_CreateDSV, HRESULT, void *, const void *, void **)(dev, depth_tex, ro, &depth_ro);
+        M(dev, DEV_CreateSRV, HRESULT, void *, const void *, void **)(dev, depth_tex, srv, &depth_srv);
+    }
+    scene_tex = make_texture(w, h, FMT_BGRA8, BIND_SRV, USAGE_DEFAULT);
+    scene_srv = scene_tex ? make_srv(scene_tex) : 0;
 }
 
 void gpu_frame(int w, int h, const GpuParams *p) {
@@ -421,7 +470,7 @@ static void bind_3d(void) {
     M(ctx, CTX_IASetLayout, void, void *)(ctx, layout3d);
     M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vs3d, 0, 0);
     M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, ps3d, 0, 0);
-    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, depth_on, 0);
+    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, water_pass && depth_nowrite ? depth_nowrite : depth_on, 0);
     M(ctx, CTX_RSSetState, void, void *)(ctx, raster_3d);
 }
 
@@ -538,6 +587,28 @@ void gpu_shadow_begin(int c) {
     M(ctx, CTX_RSSetState, void, void *)(ctx, shadow_raster);
     shadow_casc = c;
     mode = 4;
+}
+
+/* The sea is drawn last, over a copy of the frame so far, reading its depth (not writing it): its
+ * reflections are rays marched through that depth. 0 when there is nothing to read. */
+int gpu_water_begin(void) {
+    if (!scene_tex || !scene_srv || !depth_srv || !depth_ro) return 0;
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
+    M(ctx, CTX_CopyResource, void, void *, void *)(ctx, scene_tex, rt_tex);
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rt_rtv, depth_ro);
+    void *srv[2] = {scene_srv, depth_srv};
+    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 4, 2, srv);
+    water_pass = 1;
+    mode = 0;
+    return 1;
+}
+
+void gpu_water_end(void) {
+    void *none[2] = {0, 0};
+    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 4, 2, none);
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rt_rtv, depth_dsv);
+    water_pass = 0;
+    mode = 0;
 }
 
 /* back to the frame, the shadow map now to read */

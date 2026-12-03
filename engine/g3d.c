@@ -116,6 +116,8 @@ void g3d_light(i64 x, i64 y, i64 z) {
 
 void g3d_ambient(int a) { ambient = clamp64(a, 0, 256); }
 void g3d_sun(i64 strength) { sun_k = clamp64(strength, 0, FX); }
+static u32 sky_sun = 0xFFFFFF, sky_zen = 0, sky_hor = 0;
+void g3d_sky(u32 sun_color, u32 zenith, u32 horizon) { sky_sun = sun_color; sky_zen = zenith; sky_hor = horizon; }
 static int shadows_on;
 static f32 sh_r[2][3], sh_u[2][3], sh_w[2][3], sh_half[2];   /* the cascades, in the world */
 void g3d_shadows(int on) { shadows_on = on; }
@@ -175,6 +177,11 @@ void g3d_gpu_params(GpuParams *p) {
     p->fog[1] = (f32)(fog_color >> 8 & 255) / 255;
     p->fog[2] = (f32)(fog_color & 255) / 255;
     p->fog[3] = 1;
+    u32 cs[3] = {sky_sun, sky_zen ? sky_zen : 0x4A78AE, sky_hor ? sky_hor : fog_color};
+    f32 *ds[3] = {p->sunc, p->skyz, p->skyh};
+    for (int k = 0; k < 3; k++) {
+        ds[k][0] = (f32)(cs[k] >> 16 & 255) / 255; ds[k][1] = (f32)(cs[k] >> 8 & 255) / 255; ds[k][2] = (f32)(cs[k] & 255) / 255; ds[k][3] = 1;
+    }
     p->time = ((f32)tough_ticks + (f32)tough_alpha / FX) / 60.0f;       /* seconds, smooth between steps */
     p->sun = (f32)sun_k / FX;
     /* the camera's rotation back to the world: the columns of the view rotation */
