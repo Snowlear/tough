@@ -22,7 +22,8 @@ int tough_pixel_scale = 1;       /* native resolution; -1 = picked so the first 
 static int base_w, base_h, is_fullscreen;
 
 static u8 keys[KEY_COUNT], hits[KEY_COUNT];
-static int m_x, m_y, m_down, m_hit, r_down, r_hit, wheel;
+static int m_x, m_y, m_down, m_hit, r_down, r_hit, wheel, m_dx, m_dy;
+int tough_mouse_look;
 
 /* a --shot run takes no input: what is typed into its window while it runs belongs to someone else */
 void input_key(int key, int down) {
@@ -42,9 +43,10 @@ void input_mouse_right(int down) {
     r_down = down;
 }
 void input_mouse_wheel(int notches) { if (!tough_shot) wheel += notches; }
+void input_mouse_delta(int dx, int dy) { if (!tough_shot) { m_dx += dx; m_dy += dy; } }
 void input_clear_hits(void) {
     mem_set(hits, 0, sizeof hits);
-    m_hit = r_hit = wheel = 0;
+    m_hit = r_hit = wheel = m_dx = m_dy = 0;
 }
 /* keys released while another window had the focus never reach us: let go of everything */
 void input_release_all(void) {
@@ -61,6 +63,8 @@ int mouse_hit(void) { return m_hit; }
 int mouse_right_down(void) { return r_down; }
 int mouse_right_hit(void) { return r_hit; }
 int mouse_wheel(void) { return wheel; }
+int mouse_dx(void) { return m_dx; }
+int mouse_dy(void) { return m_dy; }
 
 void tough_set_fps_limit(int fps) { tough_fps_limit = fps > 0 ? fps : 0; }
 void tough_set_pixel_scale(int scale) { tough_pixel_scale = scale < -1 ? -1 : scale > 16 ? 16 : scale; }

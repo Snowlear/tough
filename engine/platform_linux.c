@@ -218,6 +218,7 @@ int plat_pump(void) {
                 } else if (ev[k].type == 2) {                                   /* EV_REL */
                     if (ev[k].code == 0) mx = (int)clamp64(mx + ev[k].value, 0, fb_w - 1);
                     if (ev[k].code == 1) my = (int)clamp64(my + ev[k].value, 0, fb_h - 1);
+                    if (ev[k].code <= 1) input_mouse_delta(ev[k].code == 0 ? ev[k].value : 0, ev[k].code == 1 ? ev[k].value : 0);
                     if (ev[k].code == 8) input_mouse_wheel(ev[k].value);       /* REL_WHEEL */
                     else input_mouse_move(mx, my);
                 }

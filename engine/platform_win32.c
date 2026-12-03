@@ -66,6 +66,14 @@ IMPORT HANDLE WINAPI MonitorFromWindow(HANDLE, u32);
 typedef struct { u32 size; RECT monitor, work; u32 flags; } MONITORINFO;
 IMPORT i32    WINAPI GetMonitorInfoA(HANDLE, MONITORINFO *);
 IMPORT HANDLE WINAPI SetCapture(HANDLE);
+typedef struct { u16 usagePage, usage; u32 flags; HANDLE target; } RAWINPUTDEVICE;
+typedef struct { i32 x, y; } POINT;
+IMPORT i32    WINAPI RegisterRawInputDevices(const RAWINPUTDEVICE *, u32, u32);
+IMPORT u32    WINAPI GetRawInputData(HANDLE, u32, void *, u32 *, u32);
+IMPORT i32    WINAPI SetCursorPos(i32, i32);
+IMPORT HANDLE WINAPI SetCursor(HANDLE);
+IMPORT i32    WINAPI ClientToScreen(HANDLE, POINT *);
+IMPORT HANDLE WINAPI GetForegroundWindow(void);
 IMPORT i32    WINAPI ReleaseCapture(void);
 IMPORT i32    WINAPI ReadFile(HANDLE, void *, u32, u32 *, void *);
 IMPORT i32    WINAPI GetFileSizeEx(HANDLE, i64 *);
@@ -123,6 +131,24 @@ static i64 WINAPI wndproc(HANDLE w, u32 msg, u64 wp, i64 lp) {
         for (; acc <= -120; acc += 120) input_mouse_wheel(-1);
         return 0;
     }
+    case 0x00FF: {                                                               /* WM_INPUT: the mouse's own motion */
+        u8 buf[64];
+        u32 size = sizeof buf;
+        if (GetRawInputData((HANDLE)lp, 0x10000003, buf, &size, 24) == (u32)-1 || size < 48) break;   /* RID_INPUT */
+        if (*(u32 *)buf != 0) break;                                             /* RIM_TYPEMOUSE */
+        u16 flags = *(u16 *)(buf + 24);
+        i32 lx = *(i32 *)(buf + 36), ly = *(i32 *)(buf + 40);
+        if (flags & 1) {                                                         /* absolute (a remote desktop, a tablet) */
+            static i32 ax, ay, have;
+            int vd = flags & 2, sw = GetSystemMetrics(vd ? 78 : 0), sh = GetSystemMetrics(vd ? 79 : 1);
+            if (have) input_mouse_delta((int)((i64)(lx - ax) * sw / 65536), (int)((i64)(ly - ay) * sh / 65536));
+            ax = lx; ay = ly; have = 1;
+        } else input_mouse_delta(lx, ly);
+        break;
+    }
+    case 0x0020:                                                                 /* WM_SETCURSOR: none while looking */
+        if (tough_mouse_look && (lp & 0xFFFF) == 1) { SetCursor(0); return 1; }
+        break;
     case 0x0008:                                                                 /* WM_KILLFOCUS */
         input_release_all();
         break;
@@ -158,6 +184,8 @@ int plat_init(const char *title, int w, int h) {
     hwnd = CreateWindowExA(0, "ToughWindow", title, style, (i32)0x80000000, (i32)0x80000000,
                            r.right - r.left, r.bottom - r.top, 0, 0, inst, 0);
     if (!hwnd) return 0;
+    RAWINPUTDEVICE mouse = {1, 2, 0, hwnd};                                    /* the mouse's motion, as it moves */
+    RegisterRawInputDevices(&mouse, 1, sizeof mouse);
     hdc = GetDC(hwnd);
     SetStretchBltMode(hdc, 3);         /* COLORONCOLOR: plain pixel scaling, much faster than the default */
     client_w = w * scale;
@@ -230,6 +258,11 @@ int plat_pump(void) {
         if (m.message == 0x0012) quit = 1;                                       /* WM_QUIT */
         TranslateMessage(&m);
         DispatchMessageA(&m);
+    }
+    if (tough_mouse_look && GetForegroundWindow() == hwnd && client_w > 0) {   /* the pointer held in the middle */
+        POINT c = {client_w / 2, client_h / 2};
+        ClientToScreen(hwnd, &c);
+        SetCursorPos(c.x, c.y);
     }
     return !quit;
 }

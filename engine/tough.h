@@ -72,6 +72,9 @@ int  mouse_hit(void);
 int  mouse_right_down(void);
 int  mouse_right_hit(void);
 int  mouse_wheel(void);                              /* wheel notches since the last update step, + = away from you */
+int  mouse_dx(void);                                 /* the mouse's own motion since the last update step, in its */
+int  mouse_dy(void);                                 /* counts, not stopped by the screen's edge: + = right, down */
+extern int tough_mouse_look;                         /* 1: looking round with the mouse - the pointer hidden, held in the window */
 void input_clear_hits(void);
 void input_release_all(void);                        /* the window lost focus: nothing stays held down */
 
@@ -81,6 +84,7 @@ void input_mouse_move(int x, int y);
 void input_mouse_button(int down);
 void input_mouse_right(int down);
 void input_mouse_wheel(int notches);
+void input_mouse_delta(int dx, int dy);
 
 /* ---------------------------------------------------------------- base (base.c) */
 void *mem_set(void *dst, int value, usize n);
