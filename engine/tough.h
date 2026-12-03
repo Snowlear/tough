@@ -62,16 +62,22 @@ void  plat_wake_all(volatile i32 *addr);
 
 int  key_down(int key);
 int  key_hit(int key);                               /* went down since the last update step */
-int  mouse_x(void);                                  /* framebuffer coordinates */
+int  mouse_x(void);                                  /* framebuffer coordinates; may leave the screen while dragging */
 int  mouse_y(void);
-int  mouse_down(void);
+int  mouse_down(void);                               /* left button */
 int  mouse_hit(void);
+int  mouse_right_down(void);
+int  mouse_right_hit(void);
+int  mouse_wheel(void);                              /* wheel notches since the last update step, + = away from you */
 void input_clear_hits(void);
+void input_release_all(void);                        /* the window lost focus: nothing stays held down */
 
 /* used by platform layers to feed input */
 void input_key(int key, int down);
 void input_mouse_move(int x, int y);
 void input_mouse_button(int down);
+void input_mouse_right(int down);
+void input_mouse_wheel(int notches);
 
 /* ---------------------------------------------------------------- base (base.c) */
 void *mem_set(void *dst, int value, usize n);
@@ -101,7 +107,7 @@ void tough_parallel(void (*fn)(void *ctx, int i), void *ctx, int count);
 extern u32 *gfx_fb;
 extern int gfx_w, gfx_h;
 
-typedef struct { int w, h, opaque; u32 *px; int gpu_x, gpu_y, gpu_ok; } Image;   /* 0xAARRGGBB pixels; gpu_*: engine */
+typedef struct { int w, h, opaque; u32 *px; int gpu_x, gpu_y, gpu_ok; void *gpu_tex; } Image;   /* 0xAARRGGBB; gpu_*: engine */
 
 void gfx_init(int w, int h);
 void gfx_flush(void);                                /* draw every queued command now */
@@ -137,9 +143,24 @@ i64 fsin_fine(i64 a);                                /* fine angles: 1024 * 256 
 i64 fcos_fine(i64 a);
 static inline i64 fmul(i64 a, i64 b) { return (a * b) >> 16; }
 
-typedef struct { i64 x, y, z, nx, ny, nz; } Vertex;
+/* Texture coordinates: u, v in FX (1.0 = one texture repeat). uvax says which pose scale multiplies
+ * them (UVA_X/Y/Z, or UVA_ONE for none), so a texture keeps its real size on scaled instances.
+ * UV_FLAT marks a vertex without texture: triangles touching it use their flat color only. */
+enum { UVA_X = 0, UVA_Y = 1, UVA_Z = 2, UVA_ONE = 3, UV_FLAT = 16 };
+#define UVAX(u, v) ((u32)(u) | (u32)(v) << 2)
+typedef struct { i64 x, y, z, nx, ny, nz; i32 u, v; u32 uvax; } Vertex;
 typedef struct { i32 a, b, c; u32 color; } Tri;
-typedef struct { int nverts, ntris; Vertex *verts; Tri *tris; i64 radius; void *gpu; } Mesh;   /* radius, gpu: engine */
+typedef struct {
+    int nverts, ntris, cap_v, cap_t;
+    Vertex *verts;
+    Tri *tris;
+    Image *texture;                  /* optional; sides of textured boxes, textured grids */
+    i64 radius;                      /* engine: bounding sphere */
+    void *gpu;                       /* engine: GPU copy, made on first draw */
+} Mesh;
+/* Where and how a mesh is drawn: m = model->world matrix (with scale), n = rotation for normals,
+ * uvs = per-axis scale for textures, tint multiplies every color (0xFFFFFF = none). */
+typedef struct { i64 x, y, z; i64 m[9], n[9], uvs[3]; u32 tint; } Pose;
 
 extern i64 g3d_focal;
 extern int g3d_tris;                                 /* triangles queued this frame */
@@ -148,16 +169,35 @@ extern i64 g3d_px, g3d_py, g3d_pz, g3d_vz;           /* last g3d_project() resul
 
 void  g3d_init(void);
 void  g3d_light(i64 x, i64 y, i64 z);
+void  g3d_ambient(int a);                            /* 0..256, default 72 */
 void  g3d_fog(u32 color, i64 start, i64 end);        /* distances in FX; beyond `end` nothing is drawn */
 void  g3d_begin(void);                               /* clear the depth buffer */
 void  g3d_camera(i64 tx, i64 ty, i64 tz, i64 yaw, i64 pitch, i64 dist);   /* orbit around a target */
 void  g3d_camera_free(i64 x, i64 y, i64 z, i64 yaw, i64 pitch);          /* stand at a point; fine angles */
+void  g3d_camera_lookat(i64 ex, i64 ey, i64 ez, i64 tx, i64 ty, i64 tz);  /* eye looking at a target */
+i64   g3d_camera_yaw(void);                          /* fine angles */
+i64   g3d_camera_pitch(void);
 int   g3d_project(i64 x, i64 y, i64 z);
 /* returns 0 when the mesh was outside the view and skipped */
 int   g3d_draw(const Mesh *m, i64 px, i64 py, i64 pz, i64 sx, i64 sy, i64 sz, i64 rx, i64 ry);
-Mesh *mesh_new(int maxv, int maxt);
+int   g3d_draw_pose(const Mesh *m, const Pose *p);
+int   g3d_visible(i64 x, i64 y, i64 z, i64 radius);   /* sphere test, for skipping whole groups */
+/* position, model-space scale, yaw / pitch / roll in fine angles (roll > 0 banks right); tint = white */
+void  pose_set(Pose *p, i64 x, i64 y, i64 z, i64 sx, i64 sy, i64 sz, i64 yaw, i64 pitch, i64 roll);
+i64   fatan2_fine(i64 y, i64 x);                     /* angle of (x, y), fine units */
+f32   tough_sqrtf(f32 x);
+
+Mesh *mesh_new(int maxv, int maxt);                  /* capacities grow as needed */
 int   mesh_vertex(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz);
+int   mesh_vertex_uv(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz, i64 u, i64 v, u32 uvax);
 void  mesh_tri(Mesh *m, int a, int b, int c, u32 color);
+/* building blocks; corner points are FX triples, clockwise seen from outside */
+void  mesh_add_tri(Mesh *m, const i64 *a, const i64 *b, const i64 *c, u32 color);
+void  mesh_add_quad(Mesh *m, const i64 *a, const i64 *b, const i64 *c, const i64 *d, u32 color);
+void  mesh_add_box(Mesh *m, i64 x0, i64 y0, i64 z0, i64 x1, i64 y1, i64 z1, u32 side, u32 top);
+void  mesh_add_box_tex(Mesh *m, i64 x0, i64 y0, i64 z0, i64 x1, i64 y1, i64 z1, u32 side, u32 top,
+                       i64 tile_w, i64 tile_h);       /* sides textured, one repeat per tile_w x tile_h */
+Mesh *mesh_grid(int n, i64 size, u32 color, int textured);   /* n x n cells, one texture repeat per cell */
 Mesh *mesh_sphere(int stacks, int slices, u32 c1, u32 c2);
 Mesh *mesh_floor(int n, i64 size, u32 c1, u32 c2);
 Mesh *mesh_box(u32 side, u32 roof);                  /* 1x1x1, standing on y = 0 */
@@ -172,7 +212,7 @@ extern int tough_gpu_ready;                          /* a GPU device exists; it 
 extern const char *tough_gpu_name;
 
 typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVertex;    /* color: RGBA8 */
-typedef struct { f32 r0[4], r1[4], r2[4], light[4]; } GpuInstance;   /* model -> view rows, model-space light */
+typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4]; } GpuInstance;   /* light.w: textured */
 typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4]; } GpuParams;
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
 

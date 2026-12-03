@@ -65,6 +65,8 @@ IMPORT i32    WINAPI GetWindowRect(HANDLE, RECT *);
 IMPORT HANDLE WINAPI MonitorFromWindow(HANDLE, u32);
 typedef struct { u32 size; RECT monitor, work; u32 flags; } MONITORINFO;
 IMPORT i32    WINAPI GetMonitorInfoA(HANDLE, MONITORINFO *);
+IMPORT HANDLE WINAPI SetCapture(HANDLE);
+IMPORT i32    WINAPI ReleaseCapture(void);
 
 static HANDLE hwnd, hdc, memdc, dib;
 static RECT windowed;
@@ -100,13 +102,27 @@ static i64 WINAPI wndproc(HANDLE w, u32 msg, u64 wp, i64 lp) {
         input_key(map_key(wp), 0);
         if (msg == 0x0101) return 0;
         break;
-    case 0x0200: case 0x0201: case 0x0202: {                                     /* mouse */
+    case 0x0200: case 0x0201: case 0x0202: case 0x0204: case 0x0205: {          /* mouse move, left, right */
         i16 x = (i16)(lp & 0xFFFF), y = (i16)((lp >> 16) & 0xFFFF);
         input_mouse_move(client_w > 0 ? x * fb_w / client_w : 0, client_h > 0 ? y * fb_h / client_h : 0);
+        if (msg == 0x0201 || msg == 0x0204) SetCapture(w);                       /* keep getting the drag outside */
         if (msg == 0x0201) input_mouse_button(1);
         if (msg == 0x0202) input_mouse_button(0);
+        if (msg == 0x0204) input_mouse_right(1);
+        if (msg == 0x0205) input_mouse_right(0);
+        if ((msg == 0x0202 || msg == 0x0205) && !(wp & 3)) ReleaseCapture();    /* MK_LBUTTON | MK_RBUTTON */
         return 0;
     }
+    case 0x020A: {                                                               /* WM_MOUSEWHEEL, 120 per notch */
+        static int acc;
+        acc += (i16)((wp >> 16) & 0xFFFF);
+        for (; acc >= 120; acc -= 120) input_mouse_wheel(1);
+        for (; acc <= -120; acc += 120) input_mouse_wheel(-1);
+        return 0;
+    }
+    case 0x0008:                                                                 /* WM_KILLFOCUS */
+        input_release_all();
+        break;
     }
     return DefWindowProcA(w, msg, wp, lp);
 }

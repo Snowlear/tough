@@ -22,7 +22,7 @@ int tough_pixel_scale = 1;       /* native resolution; -1 = picked so the first 
 static int base_w, base_h, is_fullscreen;
 
 static u8 keys[KEY_COUNT], hits[KEY_COUNT];
-static int m_x, m_y, m_down, m_hit;
+static int m_x, m_y, m_down, m_hit, r_down, r_hit, wheel;
 
 void input_key(int key, int down) {
     if (key <= KEY_NONE || key >= KEY_COUNT) return;
@@ -34,9 +34,19 @@ void input_mouse_button(int down) {
     if (down && !m_down) m_hit = 1;
     m_down = down;
 }
+void input_mouse_right(int down) {
+    if (down && !r_down) r_hit = 1;
+    r_down = down;
+}
+void input_mouse_wheel(int notches) { wheel += notches; }
 void input_clear_hits(void) {
     mem_set(hits, 0, sizeof hits);
-    m_hit = 0;
+    m_hit = r_hit = wheel = 0;
+}
+/* keys released while another window had the focus never reach us: let go of everything */
+void input_release_all(void) {
+    mem_set(keys, 0, sizeof keys);
+    m_down = r_down = 0;
 }
 
 int key_down(int key) { return key > 0 && key < KEY_COUNT && keys[key]; }
@@ -45,6 +55,9 @@ int mouse_x(void) { return m_x; }
 int mouse_y(void) { return m_y; }
 int mouse_down(void) { return m_down; }
 int mouse_hit(void) { return m_hit; }
+int mouse_right_down(void) { return r_down; }
+int mouse_right_hit(void) { return r_hit; }
+int mouse_wheel(void) { return wheel; }
 
 void tough_set_fps_limit(int fps) { tough_fps_limit = fps > 0 ? fps : 0; }
 void tough_set_pixel_scale(int scale) { tough_pixel_scale = scale < -1 ? -1 : scale > 16 ? 16 : scale; }
@@ -234,14 +247,14 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
 
 int tough_draw_stats(int x, int y, int scale) {
     int line = 6 * scale + scale;
-    int tx = gfx_text_shadow(x, y, "FPS ", scale, 0xF6AE2D);
+    int tx = gfx_text_shadow(x, y, "FPS ", scale, 0x9FB4CC);
     gfx_text_shadow(tx, y, str_int(tough_fps), scale, 0xFFFFFF);
     y += line;
-    tx = gfx_text_shadow(x, y, "DRAW ", scale, 0xF6AE2D);
+    tx = gfx_text_shadow(x, y, "DRAW ", scale, 0x9FB4CC);
     tx = gfx_text_shadow(tx, y, str_fixed(tough_draw_us, 2, 1000), scale, 0xFFFFFF);
     gfx_text_shadow(tx, y, " MS", scale, 0xB9C3F0);
     y += line;
-    tx = gfx_text_shadow(x, y, "SHOW ", scale, 0xF6AE2D);
+    tx = gfx_text_shadow(x, y, "SHOW ", scale, 0x9FB4CC);
     tx = gfx_text_shadow(tx, y, str_fixed(tough_present_us, 2, 1000), scale, 0xFFFFFF);
     gfx_text_shadow(tx, y, " MS", scale, 0xB9C3F0);
     y += line;
@@ -251,11 +264,14 @@ int tough_draw_stats(int x, int y, int scale) {
     if (tough_gpu) {
         gfx_text_shadow(tx, y, "  GPU", scale, 0x8AC926);
     } else {
-        tx = gfx_text_shadow(tx, y, "  CPU ", scale, 0xF6AE2D);
+        tx = gfx_text_shadow(tx, y, "  CPU ", scale, 0x9FB4CC);
         tx = gfx_text_shadow(tx, y, str_int(tough_threads), scale, 0xFFFFFF);
-        gfx_text_shadow(tx, y, " CORES", scale, 0xF6AE2D);
+        gfx_text_shadow(tx, y, " CORES", scale, 0x9FB4CC);
     }
     y += line;
-    gfx_text_shadow(x, y, tough_fps_limit ? "LIMIT 60" : "UNLIMITED", scale, 0x8AC926);
+    if (tough_fps_limit) {
+        tx = gfx_text_shadow(x, y, "LIMIT ", scale, 0x8AC926);
+        gfx_text_shadow(tx, y, str_int(tough_fps_limit), scale, 0x8AC926);
+    } else gfx_text_shadow(x, y, "UNLIMITED", scale, 0x8AC926);
     return y + line;
 }

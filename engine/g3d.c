@@ -1,9 +1,12 @@
 /*
- * Tough 3D: fixed-point transforms, near-plane clipping, frustum culling, distance fog and a
- * z-buffered triangle rasterizer with Gouraud lighting. All on the CPU: g3d_draw() transforms
- * and sets up triangles on the main thread, then the rasterizer runs inside the 2D command
- * queue, band by band on every core, 8 pixels per step with the compiler's vector types
- * (SSE/AVX2 on x86-64, NEON on ARM64; no intrinsics headers, no libraries).
+ * Tough 3D: fixed-point transforms, near-plane clipping, frustum culling, distance fog, textures and a
+ * z-buffered triangle rasterizer with Gouraud lighting.
+ *
+ * g3d_draw_pose() culls a mesh with its bounding sphere and then either records it for the GPU
+ * (one instance: model->view matrix, light, tint, texture scale) or transforms and sets up its
+ * triangles for the CPU rasterizer, which runs inside the command queue, band by band on every
+ * core: 8 pixels per step with the compiler's vector types for flat triangles, perspective-correct
+ * texture mapping for textured ones. No math library, no intrinsics headers.
  */
 #include "tough.h"
 
@@ -21,7 +24,7 @@ static f32 *zbuf;                    /* 1/depth per pixel: bigger = closer, 0 = 
 static int zbuf_w, zbuf_h;
 static i64 light_x, light_y, light_z, ambient = 72;
 static i64 cam_x, cam_y, cam_z, cam_sy, cam_cy, cam_sp, cam_cp;
-static f32 fog_start = 1e30f, fog_end = 2e30f;
+static f32 fog_start = 1e30f, fog_end = 2e30f, fog_scale;   /* fog_scale = 256 / (end - start) */
 static u32 fog_color;
 
 i64 g3d_focal;
@@ -29,14 +32,19 @@ int g3d_tris;
 int g3d_objects, g3d_culled;
 i64 g3d_vx, g3d_vy, g3d_vz, g3d_px, g3d_py, g3d_pz;
 
-/* one transformed vertex: view space (units), light and fog 0..256 */
-typedef struct { f32 x, y, z, l, f; } VVert;
-/* one screen-space triangle, ready to rasterize */
+/* one transformed vertex: view space (units), light 0..256, texture coordinates */
+typedef struct { f32 x, y, z, l, u, v; } VVert;
+/* One screen-space triangle, ready to rasterize. Everything is interpolated with perspective: the
+ * planes hold value/depth (linear on screen) and each pixel multiplies by its depth; fog comes from
+ * that depth too, so a triangle of any size is lit and fogged the same as on the GPU. */
 typedef struct {
     i32 minx, maxx, miny, maxy, big;
     i32 A[3], B[3];
     i64 C[3];                        /* edge i: A*x + B*y + C >= 0 inside */
-    f32 z, zx, zy, l, lx, ly, f, fx, fy;   /* values at (minx, miny) and their x / y steps */
+    f32 z, zx, zy;                   /* 1/depth at (minx, miny) and its x / y steps */
+    f32 l, lx, ly;                   /* light/depth */
+    f32 uz, uzx, uzy, vz, vzx, vzy;  /* u/depth and v/depth */
+    const Image *tex;
     u32 color;
 } RTri;
 
@@ -69,12 +77,35 @@ i64 fcos(i64 a) { return sintab[(a + 256) & 1023]; }
 
 /* fine angles: 1024 * 256 per turn, interpolated between table entries */
 i64 fsin_fine(i64 a) {
+    if (!sintab[256]) build_sintab();
     i64 i = a >> 8, f = a & 255, s0 = sintab[i & 1023], s1 = sintab[(i + 1) & 1023];
     return s0 + ((s1 - s0) * f >> 8);
 }
 i64 fcos_fine(i64 a) { return fsin_fine(a + (256 << 8)); }
 
+/* angle of (x, y) in fine units, like atan2(y, x): polynomial on one octant, no math library */
+i64 fatan2_fine(i64 y, i64 x) {
+    f32 ax = (f32)(x < 0 ? -x : x), ay = (f32)(y < 0 ? -y : y);
+    if (ax == 0 && ay == 0) return 0;
+    f32 a = ax < ay ? ax / ay : ay / ax, s = a * a;
+    f32 r = ((-0.0464964749f * s + 0.15931422f) * s - 0.327622764f) * s * a + a;   /* atan(a), radians */
+    if (ay > ax) r = 1.57079637f - r;
+    if (x < 0) r = 3.14159274f - r;
+    if (y < 0) r = -r;
+    return (i64)(r * (1024.0f * 256.0f / 6.28318548f));
+}
+
+f32 tough_sqrtf(f32 x) {
+    if (x <= 0) return 0;
+    union { f32 f; u32 i; } u = {x};
+    u.i = 0x1FBD1DF5 + (u.i >> 1);                           /* first guess from the exponent */
+    f32 r = u.f;
+    for (int k = 0; k < 3; k++) r = 0.5f * (r + x / r);     /* Newton */
+    return r;
+}
+
 static inline f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+static inline f32 floorf_(f32 v) { f32 t = (f32)(i32)v; return t > v ? t - 1 : t; }
 
 void g3d_light(i64 x, i64 y, i64 z) {
     i64 len = isqrt(x * x + y * y + z * z);
@@ -83,11 +114,14 @@ void g3d_light(i64 x, i64 y, i64 z) {
     light_z = z * FX / len;
 }
 
+void g3d_ambient(int a) { ambient = clamp64(a, 0, 256); }
+
 void g3d_fog(u32 color, i64 start, i64 end) {
     fog_color = color;
     fog_start = (f32)start / FX;
     fog_end = (f32)end / FX;
     if (fog_end <= fog_start) fog_end = fog_start + 1;
+    fog_scale = 256.0f / (fog_end - fog_start);
 }
 
 void g3d_init(void) {
@@ -124,6 +158,7 @@ void g3d_gpu_params(GpuParams *p) {
 
 void g3d_begin(void) {
     if (zbuf_w != gfx_w || zbuf_h != gfx_h) {                /* first frame or window resized */
+        if (zbuf) plat_free(zbuf, (usize)zbuf_w * zbuf_h * 4);
         zbuf = plat_alloc((usize)gfx_w * gfx_h * 4);
         zbuf_w = gfx_w;
         zbuf_h = gfx_h;
@@ -134,6 +169,8 @@ void g3d_begin(void) {
 }
 
 void g3d_frame_reset(void) { ntris = 0; }
+
+/* ---------------------------------------------------------------- cameras */
 
 /* Orbit camera: looks at (tx, ty, tz) from `dist` away. Negative pitch looks down. */
 void g3d_camera(i64 tx, i64 ty, i64 tz, i64 yaw, i64 pitch, i64 dist) {
@@ -158,6 +195,25 @@ void g3d_camera_free(i64 x, i64 y, i64 z, i64 yaw, i64 pitch) {
     cam_z = z;
 }
 
+/* Camera at the eye, looking at the target. */
+void g3d_camera_lookat(i64 ex, i64 ey, i64 ez, i64 tx, i64 ty, i64 tz) {
+    f32 dx = (f32)(tx - ex), dy = (f32)(ty - ey), dz = (f32)(tz - ez);
+    f32 h = tough_sqrtf(dx * dx + dz * dz), len = tough_sqrtf(dx * dx + dy * dy + dz * dz);
+    if (len <= 0) return;
+    if (h <= 0) h = 1e-6f;
+    cam_sy = (i64)(dx / h * FX);
+    cam_cy = (i64)(dz / h * FX);
+    cam_sp = (i64)(dy / len * FX);
+    cam_cp = (i64)(h / len * FX);
+    cam_x = ex;
+    cam_y = ey;
+    cam_z = ez;
+}
+
+/* camera heading and pitch in fine angle units (for sky panoramas, compasses) */
+i64 g3d_camera_yaw(void) { return fatan2_fine(cam_sy, cam_cy); }
+i64 g3d_camera_pitch(void) { return fatan2_fine(cam_sp, cam_cp); }
+
 static void view(i64 x, i64 y, i64 z) {
     i64 dx = x - cam_x, dy = y - cam_y, dz = z - cam_z;
     i64 z1 = (dx * cam_sy + dz * cam_cy) >> 16;
@@ -175,14 +231,63 @@ int g3d_project(i64 x, i64 y, i64 z) {
     return 1;
 }
 
+/* ---------------------------------------------------------------- poses */
+
+static void mat_mul(i64 *out, const i64 *a, const i64 *b) {   /* 3x3, FX */
+    i64 r[9];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) r[i * 3 + j] = (a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j]) >> 16;
+    mem_copy(out, r, sizeof r);
+}
+
+/* yaw turns +z towards +x, pitch lifts +z towards +y, roll dips +x towards -y (bank right); fine angles */
+void pose_set(Pose *p, i64 x, i64 y, i64 z, i64 sx, i64 sy, i64 sz, i64 yaw, i64 pitch, i64 roll) {
+    i64 cy = fcos_fine(yaw), sny = fsin_fine(yaw), cp = fcos_fine(pitch), snp = fsin_fine(pitch);
+    i64 cr = fcos_fine(roll), snr = fsin_fine(roll);
+    i64 ry[9] = {cy, 0, sny, 0, FX, 0, -sny, 0, cy};
+    i64 rx[9] = {FX, 0, 0, 0, cp, snp, 0, -snp, cp};
+    i64 rz[9] = {cr, snr, 0, -snr, cr, 0, 0, 0, FX};
+    mat_mul(p->n, ry, rx);
+    mat_mul(p->n, p->n, rz);
+    for (int i = 0; i < 3; i++)                              /* m = R * diag(s): scale in model space */
+        for (int j = 0; j < 3; j++) p->m[i * 3 + j] = fmul(p->n[i * 3 + j], j == 0 ? sx : j == 1 ? sy : sz);
+    p->x = x; p->y = y; p->z = z;
+    p->uvs[0] = sx; p->uvs[1] = sy; p->uvs[2] = sz;
+    p->tint = 0xFFFFFF;
+}
+
 /* ---------------------------------------------------------------- triangle setup */
 
-static void setup_tri(const VVert *a, const VVert *b, const VVert *c, u32 color) {
+/* Plane of value/depth over the screen, from view space only. Screen coordinates of clipped corners
+ * can be enormous, and slopes taken from them lose all precision; the edge vectors of the triangle do
+ * not. With n the triangle normal and d = n.V0, 1/depth = n.r / d for the screen ray r = (x', y', 1),
+ * and value/depth = k.r with k = (A0 - g.V0) / d * n + g, g being the value's gradient in the plane. */
+typedef struct { f32 e1[3], e2[3], n[3], v0[3], nn, d; } TriFrame;
+
+static void plane_of(const TriFrame *t, f32 a0, f32 a1, f32 a2, f32 *k) {
+    f32 d1 = a1 - a0, d2 = a2 - a0, g[3];
+    const f32 *e1 = t->e1, *e2 = t->e2, *n = t->n;
+    f32 p[3] = {e2[1] * n[2] - e2[2] * n[1], e2[2] * n[0] - e2[0] * n[2], e2[0] * n[1] - e2[1] * n[0]};   /* e2 x n */
+    f32 q[3] = {n[1] * e1[2] - n[2] * e1[1], n[2] * e1[0] - n[0] * e1[2], n[0] * e1[1] - n[1] * e1[0]};   /* n x e1 */
+    for (int i = 0; i < 3; i++) g[i] = (d1 * p[i] + d2 * q[i]) / t->nn;
+    f32 s = (a0 - (g[0] * t->v0[0] + g[1] * t->v0[1] + g[2] * t->v0[2])) / t->d;
+    for (int i = 0; i < 3; i++) k[i] = s * n[i] + g[i];
+}
+
+/* value/depth at pixel (x0, y0) and its steps per pixel in x and y */
+static void plane_to_screen(const f32 *k, f32 x0, f32 y0, f32 *v, f32 *vx, f32 *vy) {
+    f32 hw = gfx_w * 0.5f, hh = gfx_h * 0.5f, foc = (f32)g3d_focal;
+    *vx = k[0] / foc;
+    *vy = -k[1] / foc;
+    *v = k[0] * (x0 - hw) / foc + k[1] * (hh - y0) / foc + k[2];
+}
+
+static void setup_tri(const VVert *a, const VVert *b, const VVert *c, u32 color, const Image *tex) {
     f32 hw = gfx_w * 0.5f, hh = gfx_h * 0.5f, foc = (f32)g3d_focal;
     f32 fx0 = hw + a->x * foc / a->z, fy0 = hh - a->y * foc / a->z;
     f32 fx1 = hw + b->x * foc / b->z, fy1 = hh - b->y * foc / b->z;
     f32 fx2 = hw + c->x * foc / c->z, fy2 = hh - c->y * foc / c->z;
-    const f32 lim = 1e7f;
+    const f32 lim = 1e9f;                                    /* keeps the 64-bit edge functions exact */
     if (fx0 < -lim || fx0 > lim || fy0 < -lim || fy0 > lim || fx1 < -lim || fx1 > lim || fy1 < -lim ||
         fy1 > lim || fx2 < -lim || fx2 > lim || fy2 < -lim || fy2 > lim) return;
     i64 x0 = (i64)(fx0 + 0.5f), y0 = (i64)(fy0 + 0.5f), x1 = (i64)(fx1 + 0.5f), y1 = (i64)(fy1 + 0.5f);
@@ -207,24 +312,32 @@ static void setup_tri(const VVert *a, const VVert *b, const VVert *c, u32 color)
     t->A[0] = (i32)(y1 - y2); t->B[0] = (i32)(x2 - x1); t->C[0] = x1 * y2 - x2 * y1;
     t->A[1] = (i32)(y2 - y0); t->B[1] = (i32)(x0 - x2); t->C[1] = x2 * y0 - x0 * y2;
     t->A[2] = (i32)(y0 - y1); t->B[2] = (i32)(x1 - x0); t->C[2] = x0 * y1 - x1 * y0;
-    f32 inv = 1.0f / (f32)area, dx1 = (f32)(x1 - x0), dy1 = (f32)(y1 - y0), dx2 = (f32)(x2 - x0), dy2 = (f32)(y2 - y0);
-    f32 ox = (f32)(minx - x0), oy = (f32)(miny - y0);
-#define PLANE(v0, v1, v2, out, outx, outy) do {                       \
-        f32 d1 = (v1) - (v0), d2 = (v2) - (v0);                       \
-        outx = (d1 * dy2 - d2 * dy1) * inv;                           \
-        outy = (dx1 * d2 - dx2 * d1) * inv;                           \
-        out = (v0) + outx * ox + outy * oy;                           \
-    } while (0)
-    PLANE(1.0f / a->z, 1.0f / b->z, 1.0f / c->z, t->z, t->zx, t->zy);
-    PLANE(a->l, b->l, c->l, t->l, t->lx, t->ly);
-    PLANE(a->f, b->f, c->f, t->f, t->fx, t->fy);
-#undef PLANE
+    TriFrame fr = {{b->x - a->x, b->y - a->y, b->z - a->z}, {c->x - a->x, c->y - a->y, c->z - a->z}, {0, 0, 0},
+                   {a->x, a->y, a->z}, 0, 0};
+    fr.n[0] = fr.e1[1] * fr.e2[2] - fr.e1[2] * fr.e2[1];
+    fr.n[1] = fr.e1[2] * fr.e2[0] - fr.e1[0] * fr.e2[2];
+    fr.n[2] = fr.e1[0] * fr.e2[1] - fr.e1[1] * fr.e2[0];
+    fr.nn = fr.n[0] * fr.n[0] + fr.n[1] * fr.n[1] + fr.n[2] * fr.n[2];
+    fr.d = fr.n[0] * a->x + fr.n[1] * a->y + fr.n[2] * a->z;
+    if (fr.nn <= 0 || fr.d == 0) { ntris--; return; }       /* seen exactly edge-on */
+    f32 k[3], sx = (f32)minx, sy = (f32)miny;
+    for (int i = 0; i < 3; i++) k[i] = fr.n[i] / fr.d;      /* 1/depth */
+    plane_to_screen(k, sx, sy, &t->z, &t->zx, &t->zy);
+    plane_of(&fr, a->l, b->l, c->l, k);
+    plane_to_screen(k, sx, sy, &t->l, &t->lx, &t->ly);
+    t->tex = tex;
+    if (tex) {
+        plane_of(&fr, a->u, b->u, c->u, k);
+        plane_to_screen(k, sx, sy, &t->uz, &t->uzx, &t->uzy);
+        plane_of(&fr, a->v, b->v, c->v, k);
+        plane_to_screen(k, sx, sy, &t->vz, &t->vzx, &t->vzy);
+    }
     t->color = color;
     g3d_tris++;
 }
 
 /* clip a triangle against the near plane (z = NEAR_Z) and set up the 1 or 2 results */
-static void clip_tri(const VVert *v0, const VVert *v1, const VVert *v2, u32 color) {
+static void clip_tri(const VVert *v0, const VVert *v1, const VVert *v2, u32 color, const Image *tex) {
     const VVert *in[3] = {v0, v1, v2};
     VVert out[4];
     int n = 0;
@@ -235,12 +348,12 @@ static void clip_tri(const VVert *v0, const VVert *v1, const VVert *v2, u32 colo
         if (pin != qin) {
             f32 t = (NEAR_Z - p->z) / (q->z - p->z);
             VVert m = {p->x + (q->x - p->x) * t, p->y + (q->y - p->y) * t, NEAR_Z,
-                       p->l + (q->l - p->l) * t, p->f + (q->f - p->f) * t};
+                       p->l + (q->l - p->l) * t, p->u + (q->u - p->u) * t, p->v + (q->v - p->v) * t};
             out[n++] = m;
         }
     }
-    if (n >= 3) setup_tri(&out[0], &out[1], &out[2], color);
-    if (n == 4) setup_tri(&out[0], &out[2], &out[3], color);
+    if (n >= 3) setup_tri(&out[0], &out[1], &out[2], color, tex);
+    if (n == 4) setup_tri(&out[0], &out[2], &out[3], color, tex);
 }
 
 /* ---------------------------------------------------------------- rasterizer */
@@ -255,23 +368,69 @@ static inline u32 shade(u32 color, i32 k, i32 f) {
     return rb | g;
 }
 
+static inline u32 modulate(u32 a, u32 b) {                  /* per channel a * b / 255 */
+    u32 r = ((a >> 16 & 255) * (b >> 16 & 255) + 255) >> 8;
+    u32 g = ((a >> 8 & 255) * (b >> 8 & 255) + 255) >> 8;
+    u32 bl = ((a & 255) * (b & 255) + 255) >> 8;
+    return r << 16 | g << 8 | bl;
+}
+
+static inline u32 texel(const Image *t, f32 u, f32 v) {      /* nearest, repeating */
+    i32 x = (i32)((u - floorf_(u)) * (f32)t->w), y = (i32)((v - floorf_(v)) * (f32)t->h);
+    if (x >= t->w) x = t->w - 1;
+    if (y >= t->h) y = t->h - 1;
+    return t->px[y * t->w + x];
+}
+
+/* light and fog of one pixel from the interpolated light/depth and the pixel's depth */
+static inline i32 light_at(f32 lz, f32 depth) { return (i32)clampf(lz * depth, 0, 256); }
+static inline i32 fog_at(f32 depth) { return (i32)clampf((depth - fog_start) * fog_scale, 0, 256); }
+
+/* textured triangles: one pixel at a time, u and v divided by depth per pixel (perspective correct) */
+static void raster_tex(const Band *b, const RTri *t, int ys, int ye) {
+    for (int y = ys; y <= ye; y++) {
+        i64 w0 = (i64)t->A[0] * t->minx + (i64)t->B[0] * y + t->C[0];
+        i64 w1 = (i64)t->A[1] * t->minx + (i64)t->B[1] * y + t->C[1];
+        i64 w2 = (i64)t->A[2] * t->minx + (i64)t->B[2] * y + t->C[2];
+        f32 dy = (f32)(y - t->miny);
+        f32 z = t->z + t->zy * dy, l = t->l + t->ly * dy;
+        f32 uz = t->uz + t->uzy * dy, vz = t->vz + t->vzy * dy;
+        u32 *p = b->fb + y * b->w + t->minx;
+        f32 *zp = zbuf + y * b->w + t->minx;
+        int seen = 0;
+        for (int x = t->minx; x <= t->maxx; x++, p++, zp++, w0 += t->A[0], w1 += t->A[1], w2 += t->A[2],
+                 z += t->zx, l += t->lx, uz += t->uzx, vz += t->vzx) {
+            if ((w0 | w1 | w2) >= 0) {
+                seen = 1;
+                if (z > *zp) {
+                    *zp = z;
+                    f32 iz = 1.0f / z;
+                    u32 c = modulate(texel(t->tex, uz * iz, vz * iz), t->color);
+                    *p = shade(c, light_at(l, iz), fog_at(iz));
+                }
+            } else if (seen) break;
+        }
+    }
+}
+
 /* 64-bit scalar path for huge triangles (vertices far outside the screen) */
 static void raster_big(const Band *b, const RTri *t, int ys, int ye) {
     for (int y = ys; y <= ye; y++) {
         i64 w0 = (i64)t->A[0] * t->minx + (i64)t->B[0] * y + t->C[0];
         i64 w1 = (i64)t->A[1] * t->minx + (i64)t->B[1] * y + t->C[1];
         i64 w2 = (i64)t->A[2] * t->minx + (i64)t->B[2] * y + t->C[2];
-        f32 dy = (f32)(y - t->miny), z = t->z + t->zy * dy, l = t->l + t->ly * dy, f = t->f + t->fy * dy;
+        f32 dy = (f32)(y - t->miny), z = t->z + t->zy * dy, l = t->l + t->ly * dy;
         u32 *p = b->fb + y * b->w + t->minx;
         f32 *zp = zbuf + y * b->w + t->minx;
         int seen = 0;
         for (int x = t->minx; x <= t->maxx; x++, p++, zp++, w0 += t->A[0], w1 += t->A[1], w2 += t->A[2],
-                 z += t->zx, l += t->lx, f += t->fx) {
+                 z += t->zx, l += t->lx) {
             if ((w0 | w1 | w2) >= 0) {
                 seen = 1;
                 if (z > *zp) {
                     *zp = z;
-                    *p = shade(t->color, (i32)clampf(l, 0, 256), (i32)clampf(f, 0, 256));
+                    f32 iz = 1.0f / z;
+                    *p = shade(t->color, light_at(l, iz), fog_at(iz));
                 }
             } else if (seen) break;
         }
@@ -281,14 +440,16 @@ static void raster_big(const Band *b, const RTri *t, int ys, int ye) {
 static void raster(const Band *b, const RTri *t) {
     int ys = t->miny > b->y0 ? t->miny : b->y0, ye = t->maxy < b->y1 - 1 ? t->maxy : b->y1 - 1;
     if (ys > ye) return;
+    if (t->tex) { raster_tex(b, t, ys, ye); return; }
     if (t->big) { raster_big(b, t, ys, ye); return; }
     const v8i lane = {0, 1, 2, 3, 4, 5, 6, 7};
     const v8f lanef = {0, 1, 2, 3, 4, 5, 6, 7};
     const i32 a0 = t->A[0], a1 = t->A[1], a2 = t->A[2];
     const v8i s0 = a0 * 8, s1 = a1 * 8, s2 = a2 * 8;
-    const v8f szx = t->zx * 8, slx = t->lx * 8, sfx = t->fx * 8;
+    const v8f szx = t->zx * 8, slx = t->lx * 8;
     const v8u crb = t->color & 0xFF00FF, cg = t->color & 0xFF00;
     const v8u frb = fog_color & 0xFF00FF, fg = fog_color & 0xFF00;
+    const v8f fs = fog_start, fsc = fog_scale;
     const int minx = t->minx, maxx = t->maxx, w = b->w;
     for (int y = ys; y <= ye; y++) {
         i32 r0 = (i32)((i64)a0 * minx + (i64)t->B[0] * y + t->C[0]);
@@ -298,11 +459,10 @@ static void raster(const Band *b, const RTri *t) {
         v8i W0 = r0 + lane * a0, W1 = r1 + lane * a1, W2 = r2 + lane * a2;
         v8f Z = (t->z + t->zy * dy) + lanef * t->zx;
         v8f L = (t->l + t->ly * dy) + lanef * t->lx;
-        v8f F = (t->f + t->fy * dy) + lanef * t->fx;
         u32 *p = b->fb + y * w + minx;
         f32 *zp = zbuf + y * w + minx;
         int x = minx, seen = 0, done = 0;
-        for (; x + 7 <= maxx; x += 8, p += 8, zp += 8, W0 += s0, W1 += s1, W2 += s2, Z += szx, L += slx, F += sfx) {
+        for (; x + 7 <= maxx; x += 8, p += 8, zp += 8, W0 += s0, W1 += s1, W2 += s2, Z += szx, L += slx) {
             v8i in = (W0 | W1 | W2) >= 0;
             if (!__builtin_reduce_or(in)) {
                 if (seen) { done = 1; break; }              /* left the span on this row */
@@ -313,8 +473,9 @@ static void raster(const Band *b, const RTri *t) {
             v8i m = in & (Z > zb);
             if (!__builtin_reduce_or(m)) continue;
             *(v8f_un *)zp = (v8f)((m & (v8i)Z) | (~m & (v8i)zb));
-            v8u k = __builtin_convertvector(__builtin_elementwise_max(__builtin_elementwise_min(L, (v8f)256.0f), (v8f)0.0f), v8u);
-            v8u fo = __builtin_convertvector(__builtin_elementwise_max(__builtin_elementwise_min(F, (v8f)256.0f), (v8f)0.0f), v8u);
+            v8f D = 1.0f / Z;                                /* depth of the 8 pixels */
+            v8u k = __builtin_convertvector(__builtin_elementwise_max(__builtin_elementwise_min(L * D, (v8f)256.0f), (v8f)0.0f), v8u);
+            v8u fo = __builtin_convertvector(__builtin_elementwise_max(__builtin_elementwise_min((D - fs) * fsc, (v8f)256.0f), (v8f)0.0f), v8u);
             v8u rb = (crb * k) >> 8 & 0xFF00FF, g = (cg * k) >> 8 & 0xFF00, inv = 256 - fo;
             rb = (rb * inv + frb * fo) >> 8 & 0xFF00FF;
             g = (g * inv + fg * fo) >> 8 & 0xFF00;
@@ -323,12 +484,13 @@ static void raster(const Band *b, const RTri *t) {
         }
         if (done || x > maxx) continue;
         i32 w0 = W0[0], w1 = W1[0], w2 = W2[0];              /* the last few pixels one by one */
-        f32 z = Z[0], l = L[0], f = F[0];
-        for (; x <= maxx; x++, p++, zp++, w0 += a0, w1 += a1, w2 += a2, z += t->zx, l += t->lx, f += t->fx) {
+        f32 z = Z[0], l = L[0];
+        for (; x <= maxx; x++, p++, zp++, w0 += a0, w1 += a1, w2 += a2, z += t->zx, l += t->lx) {
             if ((w0 | w1 | w2) < 0) continue;
             if (z > *zp) {
                 *zp = z;
-                *p = shade(t->color, (i32)clampf(l, 0, 256), (i32)clampf(f, 0, 256));
+                f32 iz = 1.0f / z;
+                *p = shade(t->color, light_at(l, iz), fog_at(iz));
             }
         }
     }
@@ -354,15 +516,27 @@ static void mesh_bounds(Mesh *m) {
     m->radius = (isqrt(r2) << 4) + 16;
 }
 
-/* Draw a mesh: rotate (around X by rx, then around Y by ry), scale per axis, move to (px, py, pz).
- * Returns 0 when the whole mesh is outside the view and was skipped. */
-int g3d_draw(const Mesh *cm, i64 px, i64 py, i64 pz, i64 sx, i64 sy, i64 sz, i64 rx, i64 ry) {
+static inline i64 uv_scale(const Pose *p, u32 axis) { return axis < 3 ? p->uvs[axis] : FX; }
+
+/* is a sphere (centre, radius in FX) at least partly inside the view and closer than the fog's end? */
+int g3d_visible(i64 x, i64 y, i64 z, i64 radius) {
+    view(x, y, z);
+    f32 r = (f32)radius / FX, cx = (f32)g3d_vx / FX, cy = (f32)g3d_vy / FX, cz = (f32)g3d_vz / FX;
+    f32 tx = gfx_w * 0.5f / (f32)g3d_focal, ty = gfx_h * 0.5f / (f32)g3d_focal;
+    f32 kx = 1.0f + tx * 0.5f + tx * tx * 0.25f, ky = 1.0f + ty * 0.5f + ty * ty * 0.25f;   /* >= sqrt(1+t^2) */
+    return !(cz + r < NEAR_Z || cz - r > fog_end || cx - r * kx > cz * tx || -cx - r * kx > cz * tx ||
+             cy - r * ky > cz * ty || -cy - r * ky > cz * ty);
+}
+
+/* Draw a mesh in a pose. Returns 0 when the whole mesh is outside the view and was skipped. */
+int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
     Mesh *m = (Mesh *)cm;
+    if (m->nverts == 0) return 0;
     if (!m->radius) mesh_bounds(m);
     /* frustum culling with the bounding sphere */
-    f32 smax = (f32)max64(max64(abs64(sx), abs64(sy)), abs64(sz)) / FX;
+    f32 smax = (f32)max64(max64(abs64(ps->uvs[0]), abs64(ps->uvs[1])), abs64(ps->uvs[2])) / FX;
     f32 r = (f32)m->radius / FX * smax;
-    view(px, py, pz);
+    view(ps->x, ps->y, ps->z);
     f32 cx = (f32)g3d_vx / FX, cy = (f32)g3d_vy / FX, cz = (f32)g3d_vz / FX;
     f32 tx = gfx_w * 0.5f / (f32)g3d_focal, ty = gfx_h * 0.5f / (f32)g3d_focal;
     f32 kx = 1.0f + tx * 0.5f + tx * tx * 0.25f, ky = 1.0f + ty * 0.5f + ty * ty * 0.25f;   /* >= sqrt(1+t^2) */
@@ -373,27 +547,31 @@ int g3d_draw(const Mesh *cm, i64 px, i64 py, i64 pz, i64 sx, i64 sy, i64 sz, i64
     }
     g3d_objects++;
     if (tough_gpu) {
-        /* model -> view on the GPU: rows of V * S * Ry * Rx, translation V * (position - camera) */
-        f32 cx_ = (f32)fcos(rx) / FX, sx_ = (f32)fsin(rx) / FX, cy_ = (f32)fcos(ry) / FX, sy_ = (f32)fsin(ry) / FX;
-        f32 R[3][3] = {{cy_, sy_ * sx_, sy_ * cx_}, {0, cx_, -sx_}, {-sy_, cy_ * sx_, cy_ * cx_}};
-        f32 S[3] = {(f32)sx / FX, (f32)sy / FX, (f32)sz / FX};
+        /* model -> view on the GPU: rows of V * M, translation V * (position - camera) */
         f32 vcy = (f32)cam_cy / FX, vsy = (f32)cam_sy / FX, vcp = (f32)cam_cp / FX, vsp = (f32)cam_sp / FX;
         f32 V[3][3] = {{vcy, 0, -vsy}, {-vsp * vsy, vcp, -vsp * vcy}, {vcp * vsy, vsp, vcp * vcy}};
-        f32 dx = (f32)(px - cam_x) / FX, dy = (f32)(py - cam_y) / FX, dz = (f32)(pz - cam_z) / FX;
+        f32 dx = (f32)(ps->x - cam_x) / FX, dy = (f32)(ps->y - cam_y) / FX, dz = (f32)(ps->z - cam_z) / FX;
         GpuMeshCmd *c = gfx_cmd_push(g3d_exec_gpu_mesh, 0, gfx_h - 1, sizeof *c);
         c->mesh = m;
         f32 *rows[3] = {c->inst.r0, c->inst.r1, c->inst.r2};
         for (int i = 0; i < 3; i++) {
             for (int j = 0; j < 3; j++) {
                 f32 v = 0;
-                for (int k = 0; k < 3; k++) v += V[i][k] * S[k] * R[k][j];
-                rows[i][j] = v;
+                for (int k = 0; k < 3; k++) v += V[i][k] * (f32)ps->m[k * 3 + j];
+                rows[i][j] = v / FX;
             }
             rows[i][3] = V[i][0] * dx + V[i][1] * dy + V[i][2] * dz;
         }
         f32 L[3] = {(f32)light_x / FX, (f32)light_y / FX, (f32)light_z / FX};
-        for (int j = 0; j < 3; j++) c->inst.light[j] = R[0][j] * L[0] + R[1][j] * L[1] + R[2][j] * L[2];
-        c->inst.light[3] = 0;
+        for (int j = 0; j < 3; j++)                          /* light in model space: N^T * L */
+            c->inst.light[j] = ((f32)ps->n[j] * L[0] + (f32)ps->n[3 + j] * L[1] + (f32)ps->n[6 + j] * L[2]) / FX;
+        c->inst.light[3] = m->texture ? 1.0f : 0.0f;
+        c->inst.tint[0] = (f32)(ps->tint >> 16 & 255) / 255;
+        c->inst.tint[1] = (f32)(ps->tint >> 8 & 255) / 255;
+        c->inst.tint[2] = (f32)(ps->tint & 255) / 255;
+        c->inst.tint[3] = 1;
+        for (int i = 0; i < 3; i++) c->inst.scale[i] = (f32)ps->uvs[i] / FX;
+        c->inst.scale[3] = 1;
         g3d_tris += m->ntris;
         return 1;
     }
@@ -401,31 +579,37 @@ int g3d_draw(const Mesh *cm, i64 px, i64 py, i64 pz, i64 sx, i64 sy, i64 sz, i64
         vbuf_cap = m->nverts * 2;
         vbuf = plat_alloc(sizeof(VVert) * (usize)vbuf_cap);
     }
-    i64 cxr = fcos(rx), snx = fsin(rx), cyr = fcos(ry), sny = fsin(ry), diffuse = 256 - ambient;
-    f32 fog_scale = 256.0f / (fog_end - fog_start);
+    i64 diffuse = 256 - ambient;
     int all_in = 1;
+    const i64 *M = ps->m, *N = ps->n;
     for (int k = 0; k < m->nverts; k++) {
         const Vertex *v = &m->verts[k];
-        i64 y1 = (v->y * cxr - v->z * snx) >> 16, z1 = (v->y * snx + v->z * cxr) >> 16;
-        i64 x2 = (v->x * cyr + z1 * sny) >> 16, z2 = (z1 * cyr - v->x * sny) >> 16;
-        i64 ny = (v->ny * cxr - v->nz * snx) >> 16, nz1 = (v->ny * snx + v->nz * cxr) >> 16;
-        i64 nx = (v->nx * cyr + nz1 * sny) >> 16, nz = (nz1 * cyr - v->nx * sny) >> 16;
+        i64 wx = (M[0] * v->x + M[1] * v->y + M[2] * v->z) >> 16;
+        i64 wy = (M[3] * v->x + M[4] * v->y + M[5] * v->z) >> 16;
+        i64 wz = (M[6] * v->x + M[7] * v->y + M[8] * v->z) >> 16;
+        i64 nx = (N[0] * v->nx + N[1] * v->ny + N[2] * v->nz) >> 16;
+        i64 ny = (N[3] * v->nx + N[4] * v->ny + N[5] * v->nz) >> 16;
+        i64 nz = (N[6] * v->nx + N[7] * v->ny + N[8] * v->nz) >> 16;
         i64 d = (nx * light_x + ny * light_y + nz * light_z) >> 16;
-        view(px + fmul(x2, sx), py + fmul(y1, sy), pz + fmul(z2, sz));
+        view(ps->x + wx, ps->y + wy, ps->z + wz);
         VVert *o = &vbuf[k];
         o->x = (f32)g3d_vx / FX;
         o->y = (f32)g3d_vy / FX;
         o->z = (f32)g3d_vz / FX;
         o->l = (f32)(ambient + (max64(d, 0) * diffuse >> 16));
-        o->f = clampf((o->z - fog_start) * fog_scale, 0, 256);
+        o->u = (f32)fmul(v->u, uv_scale(ps, v->uvax & 3)) / FX;
+        o->v = (f32)fmul(v->v, uv_scale(ps, v->uvax >> 2 & 3)) / FX;
         if (o->z < NEAR_Z) all_in = 0;
     }
     int first = ntris;
     for (int t = 0; t < m->ntris; t++) {
         const Tri *tr = &m->tris[t];
         const VVert *a = &vbuf[tr->a], *b = &vbuf[tr->b], *c = &vbuf[tr->c];
-        if (all_in || (a->z >= NEAR_Z && b->z >= NEAR_Z && c->z >= NEAR_Z)) setup_tri(a, b, c, tr->color);
-        else if (a->z >= NEAR_Z || b->z >= NEAR_Z || c->z >= NEAR_Z) clip_tri(a, b, c, tr->color);
+        const Image *tex = m->texture && !((m->verts[tr->a].uvax | m->verts[tr->b].uvax | m->verts[tr->c].uvax) & UV_FLAT)
+                               ? m->texture : 0;
+        u32 color = ps->tint == 0xFFFFFF ? tr->color : modulate(tr->color, ps->tint);
+        if (all_in || (a->z >= NEAR_Z && b->z >= NEAR_Z && c->z >= NEAR_Z)) setup_tri(a, b, c, color, tex);
+        else if (a->z >= NEAR_Z || b->z >= NEAR_Z || c->z >= NEAR_Z) clip_tri(a, b, c, color, tex);
     }
     if (ntris == first) return 1;
     i32 ymin = tris[first].miny, ymax = tris[first].maxy;
@@ -440,27 +624,152 @@ int g3d_draw(const Mesh *cm, i64 px, i64 py, i64 pz, i64 sx, i64 sy, i64 sz, i64
     return 1;
 }
 
+/* The original call: rotate around X by rx then around Y by ry (coarse angles), then scale along the
+ * world axes, then move. Kept as is so squash-and-stretch on a spinning ball still works. */
+int g3d_draw(const Mesh *m, i64 px, i64 py, i64 pz, i64 sx, i64 sy, i64 sz, i64 rx, i64 ry) {
+    Pose p;
+    i64 cx = fcos(rx), snx = fsin(rx), cy = fcos(ry), sny = fsin(ry);
+    i64 ryx[9] = {cy, fmul(sny, snx), fmul(sny, cx), 0, cx, -snx, -sny, fmul(cy, snx), fmul(cy, cx)};
+    mem_copy(p.n, ryx, sizeof ryx);
+    for (int i = 0; i < 3; i++)                              /* m = diag(s) * R: scale in world space */
+        for (int j = 0; j < 3; j++) p.m[i * 3 + j] = fmul(ryx[i * 3 + j], i == 0 ? sx : i == 1 ? sy : sz);
+    p.x = px; p.y = py; p.z = pz;
+    p.uvs[0] = sx; p.uvs[1] = sy; p.uvs[2] = sz;
+    p.tint = 0xFFFFFF;
+    return g3d_draw_pose(m, &p);
+}
+
 /* ---------------------------------------------------------------- meshes */
 
 Mesh *mesh_new(int maxv, int maxt) {
     Mesh *m = plat_alloc(sizeof *m);
-    m->verts = plat_alloc(sizeof(Vertex) * (usize)maxv);
-    m->tris = plat_alloc(sizeof(Tri) * (usize)maxt);
+    m->cap_v = maxv > 0 ? maxv : 16;
+    m->cap_t = maxt > 0 ? maxt : 16;
+    m->verts = plat_alloc(sizeof(Vertex) * (usize)m->cap_v);
+    m->tris = plat_alloc(sizeof(Tri) * (usize)m->cap_t);
     return m;
 }
 
-int mesh_vertex(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz) {
-    Vertex *v = &m->verts[m->nverts];
-    v->x = x; v->y = y; v->z = z;
-    v->nx = nx; v->ny = ny; v->nz = nz;
+int mesh_vertex_uv(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz, i64 u, i64 v, u32 uvax) {
+    if (m->nverts == m->cap_v) {                             /* meshes grow as needed */
+        Vertex *n = plat_alloc(sizeof(Vertex) * (usize)m->cap_v * 2);
+        mem_copy(n, m->verts, sizeof(Vertex) * (usize)m->nverts);
+        plat_free(m->verts, sizeof(Vertex) * (usize)m->cap_v);
+        m->verts = n;
+        m->cap_v *= 2;
+    }
+    Vertex *vx = &m->verts[m->nverts];
+    vx->x = x; vx->y = y; vx->z = z;
+    vx->nx = nx; vx->ny = ny; vx->nz = nz;
+    vx->u = (i32)u; vx->v = (i32)v;
+    vx->uvax = uvax;
     m->radius = 0;
     return m->nverts++;
 }
 
+int mesh_vertex(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz) {
+    return mesh_vertex_uv(m, x, y, z, nx, ny, nz, 0, 0, UVAX(UVA_ONE, UVA_ONE) | UV_FLAT);
+}
+
 void mesh_tri(Mesh *m, int a, int b, int c, u32 color) {
+    if (m->ntris == m->cap_t) {
+        Tri *n = plat_alloc(sizeof(Tri) * (usize)m->cap_t * 2);
+        mem_copy(n, m->tris, sizeof(Tri) * (usize)m->ntris);
+        plat_free(m->tris, sizeof(Tri) * (usize)m->cap_t);
+        m->tris = n;
+        m->cap_t *= 2;
+    }
     Tri *t = &m->tris[m->ntris++];
     t->a = a; t->b = b; t->c = c;
     t->color = color;
+}
+
+/* Flat-shaded triangle and quad from corner points (FX, 3 per corner). Corner order: clockwise
+ * seen from the front (from outside the object), the same order mesh_add_box uses. */
+static void face_normal(const i64 *a, const i64 *b, const i64 *c, i64 *n) {
+    f32 ux = (f32)(b[0] - a[0]), uy = (f32)(b[1] - a[1]), uz = (f32)(b[2] - a[2]);
+    f32 vx = (f32)(c[0] - a[0]), vy = (f32)(c[1] - a[1]), vz = (f32)(c[2] - a[2]);
+    f32 nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    f32 len = tough_sqrtf(nx * nx + ny * ny + nz * nz);
+    if (len <= 0) len = 1;
+    n[0] = (i64)(nx / len * FX); n[1] = (i64)(ny / len * FX); n[2] = (i64)(nz / len * FX);
+}
+
+void mesh_add_tri(Mesh *m, const i64 *a, const i64 *b, const i64 *c, u32 color) {
+    i64 n[3];
+    face_normal(a, b, c, n);
+    int i0 = mesh_vertex(m, a[0], a[1], a[2], n[0], n[1], n[2]);
+    int i1 = mesh_vertex(m, b[0], b[1], b[2], n[0], n[1], n[2]);
+    int i2 = mesh_vertex(m, c[0], c[1], c[2], n[0], n[1], n[2]);
+    mesh_tri(m, i0, i1, i2, color);
+}
+
+void mesh_add_quad(Mesh *m, const i64 *a, const i64 *b, const i64 *c, const i64 *d, u32 color) {
+    i64 n[3];
+    face_normal(a, b, c, n);
+    int i0 = mesh_vertex(m, a[0], a[1], a[2], n[0], n[1], n[2]);
+    int i1 = mesh_vertex(m, b[0], b[1], b[2], n[0], n[1], n[2]);
+    int i2 = mesh_vertex(m, c[0], c[1], c[2], n[0], n[1], n[2]);
+    int i3 = mesh_vertex(m, d[0], d[1], d[2], n[0], n[1], n[2]);
+    mesh_tri(m, i0, i1, i2, color);
+    mesh_tri(m, i0, i2, i3, color);
+}
+
+/* Axis-aligned box from (x0, y0, z0) to (x1, y1, z1). With tile_w > 0 the four sides are textured with
+ * the mesh texture, one repeat every tile_w x tile_h units, scaled with the pose so the texture keeps
+ * its size on bigger instances; top and bottom stay flat colored. */
+void mesh_add_box_tex(Mesh *m, i64 x0, i64 y0, i64 z0, i64 x1, i64 y1, i64 z1, u32 side, u32 top, i64 tile_w, i64 tile_h) {
+    static const i8 faces[6][4][3] = {
+        {{0, 0, 0}, {0, 1, 0}, {1, 1, 0}, {1, 0, 0}},          /* -z */
+        {{1, 0, 1}, {1, 1, 1}, {0, 1, 1}, {0, 0, 1}},          /* +z */
+        {{0, 0, 1}, {0, 1, 1}, {0, 1, 0}, {0, 0, 0}},          /* -x */
+        {{1, 0, 0}, {1, 1, 0}, {1, 1, 1}, {1, 0, 1}},          /* +x */
+        {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}},          /* top */
+        {{0, 0, 1}, {0, 0, 0}, {1, 0, 0}, {1, 0, 1}},          /* bottom */
+    };
+    static const i8 normals[6][3] = {{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
+    const i64 lo[3] = {x0, y0, z0}, hi[3] = {x1, y1, z1};
+    for (int f = 0; f < 6; f++) {
+        int base = m->nverts;
+        for (int k = 0; k < 4; k++) {
+            i64 p[3];
+            for (int a = 0; a < 3; a++) p[a] = faces[f][k][a] ? hi[a] : lo[a];
+            i64 u = 0, v = 0;
+            u32 ax = UVAX(UVA_ONE, UVA_ONE) | UV_FLAT;
+            if (tile_w > 0 && f < 4) {                       /* sides: u along the wall, v down the wall */
+                int ua = f < 2 ? 0 : 2;                      /* -z/+z walls run along x, -x/+x along z */
+                i64 sgn = (f == 1 || f == 2) ? -1 : 1;
+                u = sgn * p[ua] * FX / tile_w;
+                v = -p[1] * FX / tile_h;
+                ax = UVAX(ua, UVA_Y);
+            }
+            mesh_vertex_uv(m, p[0], p[1], p[2], normals[f][0] * FX, normals[f][1] * FX, normals[f][2] * FX, u, v, ax);
+        }
+        u32 c = f == 4 ? top : side;
+        mesh_tri(m, base, base + 1, base + 2, c);
+        mesh_tri(m, base, base + 2, base + 3, c);
+    }
+}
+
+void mesh_add_box(Mesh *m, i64 x0, i64 y0, i64 z0, i64 x1, i64 y1, i64 z1, u32 side, u32 top) {
+    mesh_add_box_tex(m, x0, y0, z0, x1, y1, z1, side, top, 0, 0);
+}
+
+/* Flat grid on y = 0 of n x n cells of `size`, centered; textured: one texture repeat per cell. */
+Mesh *mesh_grid(int n, i64 size, u32 color, int textured) {
+    Mesh *m = mesh_new((n + 1) * (n + 1), n * n * 2);
+    i64 half = n * size / 2;
+    for (int i = 0; i <= n; i++)
+        for (int j = 0; j <= n; j++)
+            mesh_vertex_uv(m, j * size - half, 0, i * size - half, 0, FX, 0, (i64)j * FX, (i64)i * FX,
+                           UVAX(UVA_ONE, UVA_ONE) | (textured ? 0 : UV_FLAT));
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++) {
+            int a = i * (n + 1) + j, b = a + n + 1;
+            mesh_tri(m, a, b, a + 1, color);
+            mesh_tri(m, a + 1, b, b + 1, color);
+        }
+    return m;
 }
 
 Mesh *mesh_sphere(int stacks, int slices, u32 c1, u32 c2) {
@@ -500,24 +809,7 @@ Mesh *mesh_floor(int n, i64 size, u32 c1, u32 c2) {
 
 /* Box from (-0.5, 0, -0.5) to (0.5, 1, 0.5): sits on the ground, flat-shaded sides, own roof color. */
 Mesh *mesh_box(u32 side, u32 roof) {
-    static const i8 faces[6][4][3] = {
-        {{-1, 0, -1}, {-1, 2, -1}, {1, 2, -1}, {1, 0, -1}},   /* -z */
-        {{1, 0, 1}, {1, 2, 1}, {-1, 2, 1}, {-1, 0, 1}},       /* +z */
-        {{-1, 0, 1}, {-1, 2, 1}, {-1, 2, -1}, {-1, 0, -1}},   /* -x */
-        {{1, 0, -1}, {1, 2, -1}, {1, 2, 1}, {1, 0, 1}},       /* +x */
-        {{-1, 2, -1}, {-1, 2, 1}, {1, 2, 1}, {1, 2, -1}},     /* top */
-        {{-1, 0, 1}, {-1, 0, -1}, {1, 0, -1}, {1, 0, 1}},     /* bottom */
-    };
-    static const i8 normals[6][3] = {{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
     Mesh *m = mesh_new(24, 12);
-    for (int f = 0; f < 6; f++) {
-        int base = m->nverts;
-        for (int k = 0; k < 4; k++)
-            mesh_vertex(m, faces[f][k][0] * FX / 2, faces[f][k][1] * FX / 2, faces[f][k][2] * FX / 2,
-                        normals[f][0] * FX, normals[f][1] * FX, normals[f][2] * FX);
-        u32 c = f == 4 ? roof : side;
-        mesh_tri(m, base, base + 1, base + 2, c);
-        mesh_tri(m, base, base + 2, base + 3, c);
-    }
+    mesh_add_box(m, -FX / 2, 0, -FX / 2, FX / 2, FX, FX / 2, side, roof);
     return m;
 }

@@ -180,11 +180,13 @@ int plat_pump(void) {
             for (int k = 0; k < (int)(n / (i64)sizeof ev[0]); k++) {
                 if (ev[k].type == 1) {                                          /* EV_KEY */
                     if (ev[k].code == 0x110) input_mouse_button(ev[k].value != 0);   /* BTN_LEFT */
+                    else if (ev[k].code == 0x111) input_mouse_right(ev[k].value != 0);   /* BTN_RIGHT */
                     else if (ev[k].value != 2) input_key(map_key(ev[k].code), ev[k].value != 0);
                 } else if (ev[k].type == 2) {                                   /* EV_REL */
                     if (ev[k].code == 0) mx = (int)clamp64(mx + ev[k].value, 0, fb_w - 1);
                     if (ev[k].code == 1) my = (int)clamp64(my + ev[k].value, 0, fb_h - 1);
-                    input_mouse_move(mx, my);
+                    if (ev[k].code == 8) input_mouse_wheel(ev[k].value);       /* REL_WHEEL */
+                    else input_mouse_move(mx, my);
                 }
             }
         }
