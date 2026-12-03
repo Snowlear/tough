@@ -262,6 +262,13 @@ Image *image_new(int w, int h) {
     return img;
 }
 
+void image_free(Image *img) {
+    if (!img) return;
+    gpu_texture_free(img->gpu_tex);
+    plat_free(img->px, (usize)img->w * img->h * 4);
+    plat_free(img, sizeof *img);
+}
+
 void image_capture(Image *img, int x, int y) {
     for (int j = 0; j < img->h; j++)
         for (int i = 0; i < img->w; i++) {
@@ -432,7 +439,9 @@ static void gpu_text(const TextCmd *c) {
     }
 }
 
-/* draw a run of consecutive mesh commands, grouped by mesh into instanced draws */
+/* draw a run of consecutive mesh commands, grouped by mesh into instanced draws; in a shadow pass
+ * only those that reach into the cascade */
+static int shadow_pass = -1;
 static int gpu_meshes(int first) {
     static GpuInstance *inst;
     static int inst_cap;
@@ -451,6 +460,7 @@ static int gpu_meshes(int first) {
     while (k < last) {                               /* up to GROUPS different meshes per pass */
         int groups = 0, end = k;
         for (; end < last; end++) {
+            if (shadow_pass >= 0 && !g3d_shadow_wants((const GpuMeshCmd *)(arena + cmds[end].off), shadow_pass)) continue;
             const Mesh *m = ((const GpuMeshCmd *)(arena + cmds[end].off))->mesh;
             int g = 0;
             while (g < groups && mesh[g] != m) g++;
@@ -464,6 +474,7 @@ static int gpu_meshes(int first) {
         for (int g = 0, at = 0; g < groups; g++) { start[g] = at; at += count[g]; count[g] = 0; }
         for (int i = k; i < end; i++) {
             const GpuMeshCmd *c = (const GpuMeshCmd *)(arena + cmds[i].off);
+            if (shadow_pass >= 0 && !g3d_shadow_wants(c, shadow_pass)) continue;
             int g = 0;
             while (mesh[g] != c->mesh) g++;
             inst[start[g] + count[g]++] = c->inst;
@@ -478,6 +489,14 @@ static void gpu_run(void) {
     GpuParams p;
     g3d_gpu_params(&p);
     gpu_frame(gfx_w, gfx_h, &p);
+    if (p.shadows > 0.5f && gpu_shadows_ready())                         /* the sun's view first, both cascades */
+        for (int c = 0; c < 2; c++) {
+            gpu_shadow_begin(c);
+            shadow_pass = c;
+            for (int k = 0; k < ncmds;) k = cmds[k].exec == g3d_exec_gpu_mesh ? gpu_meshes(k) : k + 1;
+            shadow_pass = -1;
+            gpu_shadow_end();
+        }
     const f32 W = (f32)gfx_w, H = (f32)gfx_h;
     const u32 white = 0xFFFFFFFFu;
     for (int k = 0; k < ncmds;) {

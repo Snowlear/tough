@@ -64,7 +64,9 @@ static const GUID IID_Texture2D = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48
 /* ---------------------------------------------------------------- shaders (ours) */
 static const char shader_src[] =
     "cbuffer P : register(b0) { float2 inv_size; float2 focal; float near_z; float fog_s; float fog_e;\n"
-    "                           float ambient; float4 fog_color; float time; float sun; float2 pad_; };\n"
+    "                           float ambient; float4 fog_color; float time; float sun; float shadows; float pad_;\n"
+    "                           float4 vi0; float4 vi1; float4 vi2; float4 lightw;\n"
+    "                           float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; };\n"
     "Texture2D atlas : register(t0);\n"
     "Texture2D screen : register(t1);\n"
     "SamplerState pt : register(s0);\n"
@@ -107,8 +109,20 @@ static const char shader_src[] =
     "struct MO { float4 pos : SV_Position; float3 base : COLOR; float fog : FOG; float2 uv : TEXCOORD0;\n"
     "            nointerpolation float tex : TEX; nointerpolation float4 rect : RECT;\n"
     "            float3 vpos : VPOS; float3 wpos : WPOS; float3 wn : WNRM; float2 wave : WAVE;\n"
-    "            nointerpolation float mat : MAT; nointerpolation float3 vx : VX; nointerpolation float3 vy : VY;\n"
-    "            nointerpolation float3 vz : VZ; nointerpolation float3 lw : LW; };\n"
+    "            nointerpolation float mat : MAT; float3 diffc : DIFF; float3 ls0 : LS0; float3 ls1 : LS1; };\n"
+    /* Shadows: the sun's view in two cascades (near and sharp, far and coarse) side by side in one depth
+       map; a point's place in it comes from its view-space position, turned back to the world (relative to
+       the camera) with the camera's rotation. */
+    "Texture2D shadowmap : register(t3);\n"
+    "SamplerComparisonState cmp : register(s2);\n"
+    "float3 to_light(float3 vp, int c) { float3 w = float3(dot(vi0.xyz, vp), dot(vi1.xyz, vp), dot(vi2.xyz, vp)) - sc[c].xyz;\n"
+    "  return float3(dot(sr[c].xyz, w), dot(su[c].xyz, w), dot(sf[c].xyz, w)); }\n"
+    "float shadow_at(float3 l, float c) { float2 uv = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5); float d = l.z * 0.5 + 0.5;\n"
+    "  if (uv.x < 0 || uv.x > 1 || uv.y < 0 || uv.y > 1 || d > 1) return 1;\n"
+    "  float2 t = float2((uv.x + c) * 0.5, uv.y), k = float2(1.0 / 4096, 1.0 / 2048); float s = 0;\n"
+    "  [unroll] for (int i = -1; i <= 1; i++) [unroll] for (int j = -1; j <= 1; j++)\n"
+    "    s += shadowmap.SampleCmpLevelZero(cmp, t + float2(i, j) * k, d - 0.0005);\n"
+    "  return s / 9; }\n"
     /* Water: six trains of waves heading for the shore (deep water: speed from the wavelength), summed
        in the vertex shader; ripples, reflection of the sky (Fresnel), the sun's glitter, whitecaps and
        the surf in the shallows per pixel. */
@@ -123,6 +137,10 @@ static const char shader_src[] =
     "float hash2(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }\n"
     "float vnoise2(float2 p) { float2 i = floor(p), f = frac(p); f = f * f * (3 - 2 * f);\n"
     "  return lerp(lerp(hash2(i), hash2(i + float2(1, 0)), f.x), lerp(hash2(i + float2(0, 1)), hash2(i + 1), f.x), f.y); }\n"
+    "float4 shadow_pos(MV v, int c) { float4 p = float4(v.pos, 1); float3 vp = float3(dot(v.r0, p), dot(v.r1, p), dot(v.r2, p));\n"
+    "  float3 l = to_light(vp, c); return float4(l.x, l.y, l.z * 0.5 + 0.5, 1); }\n"
+    "float4 vsshadow0(MV v) : SV_Position { return shadow_pos(v, 0); }\n"
+    "float4 vsshadow1(MV v) : SV_Position { return shadow_pos(v, 1); }\n"
     "MO vs3d(MV v) { MO o; float3 pos = v.pos, wn = float3(0, 1, 0);\n"
     "  o.wpos = v.pos + v.wd.xyz; o.wave = float2(0, 0); o.mat = v.wd.w;\n"
     "  if (v.wd.w > 0.5) { float3 w = waves(o.wpos.xz, time) * v.uv.x;\n"
@@ -130,9 +148,9 @@ static const char shader_src[] =
     "  float4 p = float4(pos, 1);\n"
     "  float3 vp = float3(dot(v.r0, p), dot(v.r1, p), dot(v.r2, p));\n"
     "  o.pos = float4(vp.x * focal.x, vp.y * focal.y, near_z, vp.z);\n"
-    "  o.vpos = vp; o.wn = wn; o.vx = v.r0.xyz; o.vy = v.r1.xyz; o.vz = v.r2.xyz; o.lw = v.lt.xyz;\n"
-    "  float l = min(ambient + max(dot(v.nrm, v.lt.xyz), 0) * (256 - ambient) * sun, 256);\n"
-    "  o.base = v.wd.w > 0.5 ? v.col.rgb * v.tint.rgb : v.col.rgb * v.tint.rgb * l / 256;\n"
+    "  o.vpos = vp; o.wn = wn; o.ls0 = to_light(vp, 0); o.ls1 = to_light(vp, 1);\n"
+    "  float3 col = v.col.rgb * v.tint.rgb; float dl = max(dot(v.nrm, v.lt.xyz), 0) * (256 - ambient) * sun;\n"
+    "  o.base = v.wd.w > 0.5 ? col : col * ambient / 256; o.diffc = v.wd.w > 0.5 ? float3(0, 0, 0) : col * dl / 256;\n"
     "  o.fog = vp.z;\n"                               /* depth; fog per pixel, right on big triangles too */
     "  float4 s = float4(v.sc.xyz, 1);\n"
     "  o.uv = float2(v.uv.x * s[v.ax & 3], v.uv.y * s[(v.ax >> 2) & 3]);\n"
@@ -144,13 +162,14 @@ static const char shader_src[] =
     "    float2 d = float2(cos(a), sin(a)); g += d * cos(k * dot(d, p) - sqrt(9.81 * k) * t + i * 3.1) * k * 0.0045; }\n"
     "  float near = saturate(1 - v.vpos.z / 450); g *= near;\n"                /* ripples fade: no shimmer far off */
     "  float3 nw = normalize(v.wn + float3(-g.x, 0, -g.y));\n"
-    "  float3 n = normalize(float3(dot(v.vx, nw), dot(v.vy, nw), dot(v.vz, nw)));\n"
-    "  float3 L = normalize(float3(dot(v.vx, v.lw), dot(v.vy, v.lw), dot(v.vz, v.lw)));\n"
+    "  float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
+    "  float3 n = normalize(float3(dot(V0, nw), dot(V1, nw), dot(V2, nw)));\n"
+    "  float3 L = normalize(float3(dot(V0, lightw.xyz), dot(V1, lightw.xyz), dot(V2, lightw.xyz)));\n"
     "  float3 V = normalize(-v.vpos), R = reflect(-V, n);\n"
-    "  float up = dot(R, float3(v.vx.y, v.vy.y, v.vz.y));\n"               /* the reflection's world height */
+    "  float up = dot(R, float3(V0.y, V1.y, V2.y));\n"               /* the reflection's world height */
     "  float3 sky = lerp(float3(0.60, 0.73, 0.86), float3(0.34, 0.54, 0.80), saturate(up * 1.6));\n"
     "  float fres = 0.02 + 0.98 * pow(1 - saturate(dot(n, V)), 5);\n"
-    "  float amb = ambient / 256, diff = amb + max(dot(nw, normalize(v.lw)), 0) * (1 - amb) * sun;\n"
+    "  float amb = ambient / 256, diff = amb + max(dot(nw, normalize(lightw.xyz)), 0) * (1 - amb) * sun;\n"
     "  float3 body = v.base * (0.6 + 0.4 * diff) * (1 + saturate(v.wave.x) * 0.12);\n"
     "  float rl = saturate(dot(R, L));\n"
     "  float3 c = lerp(body, sky, saturate(fres) * 0.72);\n"
@@ -162,7 +181,10 @@ static const char shader_src[] =
     "  float caps = smoothstep(0.8, 1.0, v.wave.x) * smoothstep(0.6, 0.85, vnoise2(p * 0.6 + t * 0.12)) * saturate(depth / 3 - 1) * near * near;\n"
     "  float foam = saturate(lines + swash + caps * 0.8);\n"
     "  return lerp(c, float3(0.93, 0.95, 0.96) * (0.78 + 0.22 * diff), foam); }\n"
-    "float4 ps3d(MO v) : SV_Target { float3 c = v.base;\n"
+    "float4 ps3d(MO v) : SV_Target { float sh = 1;\n"
+    "  if (shadows > 0.5 && v.mat < 0.5)\n"
+    "    sh = abs(v.ls0.x) < 0.96 && abs(v.ls0.y) < 0.96 ? shadow_at(v.ls0, 0) : shadow_at(v.ls1, 1);\n"
+    "  float3 c = v.base + v.diffc * sh;\n"
     "  float2 gx = ddx(v.uv), gy = ddy(v.uv);\n"
     "  if (v.mat > 0.5 && v.mat < 1.5) c = water(v);\n"
     "  else if (v.mat > 1.5) c = v.base;\n"
@@ -200,6 +222,9 @@ static void *cbuf, *quad_vb, *inst_vb;
 static usize quad_cap, inst_cap;
 static void *blend_premul, *depth_on, *depth_off, *raster_2d, *raster_3d, *sampler, *sampler_aniso;
 static void *atlas_tex, *atlas_srv, *screen_tex, *screen_srv;
+static void *shadow_tex, *shadow_dsv, *shadow_srv, *shadow_vs[2], *shadow_raster, *shadow_depth, *shadow_cmp;
+static int shadow_casc = -1;                         /* the cascade being drawn, -1 for the frame itself */
+#define SHADOW_SIZE 2048
 static int screen_w, screen_h, atlas_x, atlas_y, atlas_row;
 static int mode;                                     /* 0 none, 2 = 2D state bound, 3 = 3D state bound */
 #define ATLAS 4096
@@ -262,6 +287,7 @@ int gpu_init(void *window) {
     void *b_vs2d = compile(compile_fn, "vs2d", "vs_4_0"), *b_ps2d = compile(compile_fn, "ps2d", "ps_4_0");
     void *b_vs3d = compile(compile_fn, "vs3d", "vs_4_0"), *b_ps3d = compile(compile_fn, "ps3d", "ps_4_0");
     void *b_vsb = compile(compile_fn, "vsblit", "vs_4_0"), *b_psb = compile(compile_fn, "psblit", "ps_4_0");
+    void *b_vss[2] = {compile(compile_fn, "vsshadow0", "vs_4_0"), compile(compile_fn, "vsshadow1", "vs_4_0")};
     if (!b_vs2d || !b_ps2d || !b_vs3d || !b_ps3d || !b_vsb || !b_psb) return 0;
 #define SHADER(slot, blob, out) M(dev, slot, HRESULT, const void *, usize, void *, void **)(dev, blob_ptr(blob), blob_size(blob), 0, &out)
     SHADER(DEV_CreateVS, b_vs2d, vs2d);
@@ -270,6 +296,8 @@ int gpu_init(void *window) {
     SHADER(DEV_CreatePS, b_ps3d, ps3d);
     SHADER(DEV_CreateVS, b_vsb, vsblit);
     SHADER(DEV_CreatePS, b_psb, psblit);
+    for (int c = 0; c < 2; c++)
+        if (b_vss[c]) { SHADER(DEV_CreateVS, b_vss[c], shadow_vs[c]); RELEASE(b_vss[c]); }
 #undef SHADER
     InputElem e2[5] = {{"POSITION", 0, FMT_RG32F, 0, 0, 0, 0}, {"TEXCOORD", 0, FMT_RG32F, 0, 8, 0, 0},
                        {"TEXCOORD", 1, FMT_RGBA32F, 0, 16, 0, 0}, {"COLOR", 0, FMT_RGBA8, 0, 32, 0, 0},
@@ -310,6 +338,20 @@ int gpu_init(void *window) {
     atlas_srv = atlas_tex ? make_srv(atlas_tex) : 0;
     if (!cbuf || !blend_premul || !depth_on || !depth_off || !raster_2d || !raster_3d || !sampler || !sampler_aniso ||
         !atlas_srv) return 0;
+    /* the shadow map: two cascades side by side, depth only, read back with a comparing sampler */
+    TexDesc sd_ = {SHADOW_SIZE * 2, SHADOW_SIZE, 1, 1, 39 /* R32_TYPELESS */, 1, 0, USAGE_DEFAULT, BIND_DS | BIND_SRV, 0, 0};
+    M(dev, DEV_CreateTexture2D, HRESULT, const TexDesc *, const void *, void **)(dev, &sd_, 0, &shadow_tex);
+    if (shadow_tex) {
+        u32 dsv[6] = {40 /* D32_FLOAT */, 3 /* TEXTURE2D */, 0, 0, 0, 0}, srv[6] = {41 /* R32_FLOAT */, 4 /* TEXTURE2D */, 0, 1, 0, 0};
+        M(dev, DEV_CreateDSV, HRESULT, void *, const void *, void **)(dev, shadow_tex, dsv, &shadow_dsv);
+        M(dev, DEV_CreateSRV, HRESULT, void *, const void *, void **)(dev, shadow_tex, srv, &shadow_srv);
+    }
+    RasterDesc rs = {3, 1 /* NONE */, 0, 0, 0, 2.5f, 0 /* no depth clip */, 0, 0, 0};
+    M(dev, DEV_CreateRaster, HRESULT, const RasterDesc *, void **)(dev, &rs, &shadow_raster);
+    DepthDesc sdd = {1, 1, 2 /* LESS */, 0, 0xFF, 0xFF, {1, 1, 1, 8}, {1, 1, 1, 8}};
+    M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &sdd, &shadow_depth);
+    SamplerDesc cs = {0x94 /* COMPARISON_MIN_MAG_LINEAR_MIP_POINT */, 4, 4, 4, 0, 1, 4 /* LESS_EQUAL */, {1, 1, 1, 1}, 0, 3.4e38f};
+    M(dev, DEV_CreateSampler, HRESULT, const SamplerDesc *, void **)(dev, &cs, &shadow_cmp);
     tough_gpu_name = "GPU D3D11";
     return 1;
 }
@@ -340,8 +382,8 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
     M(ctx, CTX_VSSetCB, void, u32, u32, void *const *)(ctx, 0, 1, &cbuf);
     M(ctx, CTX_PSSetCB, void, u32, u32, void *const *)(ctx, 0, 1, &cbuf);
-    void *samplers[2] = {sampler, sampler_aniso};
-    M(ctx, CTX_PSSetSamplers, void, u32, u32, void *const *)(ctx, 0, 2, samplers);
+    void *samplers[3] = {sampler, sampler_aniso, shadow_cmp};
+    M(ctx, CTX_PSSetSamplers, void, u32, u32, void *const *)(ctx, 0, 3, samplers);
     f32 blend_factor[4] = {0, 0, 0, 0};
     M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, blend_premul, blend_factor, 0xFFFFFFFF);
     M(ctx, CTX_IASetTopology, void, u32)(ctx, 4);   /* triangle list */
@@ -456,6 +498,8 @@ static GpuMesh *upload_mesh(const Mesh *m) {
     return g;
 }
 
+void gpu_texture_free(void *tex) { RELEASE(tex); }
+
 void gpu_mesh_free(void *gpu) {
     GpuMesh *g = gpu;
     if (!g) return;
@@ -464,13 +508,43 @@ void gpu_mesh_free(void *gpu) {
     plat_free(g, sizeof *g);
 }
 
+int gpu_shadows_ready(void) { return shadow_dsv && shadow_srv && shadow_vs[0] && shadow_vs[1] && shadow_raster && shadow_depth && shadow_cmp; }
+
+/* the sun's view: depth only into one half of the shadow map */
+void gpu_shadow_begin(int c) {
+    void *none = 0;
+    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 3, 1, &none);  /* not read while it is drawn */
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, shadow_dsv);
+    if (c == 0) M(ctx, CTX_ClearDSV, void, void *, u32, f32, u8)(ctx, shadow_dsv, 1, 1.0f, 0);
+    Viewport vp = {(f32)(c * SHADOW_SIZE), 0, SHADOW_SIZE, SHADOW_SIZE, 0, 1};
+    M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
+    M(ctx, CTX_IASetLayout, void, void *)(ctx, layout3d);
+    M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, shadow_vs[c], 0, 0);
+    M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, 0, 0, 0);
+    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, shadow_depth, 0);
+    M(ctx, CTX_RSSetState, void, void *)(ctx, shadow_raster);
+    shadow_casc = c;
+    mode = 4;
+}
+
+/* back to the frame, the shadow map now to read */
+void gpu_shadow_end(void) {
+    shadow_casc = -1;
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rt_rtv, depth_dsv);
+    Viewport vp = {0, 0, (f32)rt_w, (f32)rt_h, 0, 1};
+    M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
+    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 3, 1, &shadow_srv);
+    mode = 0;
+}
+
 void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n) {
     if (n <= 0 || m->ntris <= 0) return;
+    if (shadow_casc >= 0 && m->material != MAT_PLAIN) return;                 /* water and lamps cast no shadow */
     if (!m->gpu) m->gpu = upload_mesh(m);            /* first use */
     GpuMesh *g = m->gpu;
     if (!g->vb || !g->ib) return;
     if (!upload(&inst_vb, &inst_cap, BIND_VB, inst, sizeof *inst * (usize)n)) return;
-    bind_3d();
+    if (shadow_casc < 0) bind_3d();
     void *tex = m->texture ? mesh_texture(m->texture) : 0;
     M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 2, 1, &tex);
     void *vbs[2] = {g->vb, inst_vb};

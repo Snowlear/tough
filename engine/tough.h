@@ -134,6 +134,8 @@ int  gfx_text_width(const char *s, int scale);
 int  gfx_save_bmp(const char *path);
 
 Image *image_new(int w, int h);
+/* Give an image back, its GPU copy included; like mesh_free, only between frames. Not for sprites. */
+void   image_free(Image *img);
 void   image_capture(Image *img, int x, int y);     /* copy a screen area (after gfx_flush) */
 
 /* engine internals shared with g3d.c */
@@ -181,6 +183,7 @@ extern i64 g3d_px, g3d_py, g3d_pz, g3d_vz;           /* last g3d_project() resul
 void  g3d_init(void);
 void  g3d_light(i64 x, i64 y, i64 z);
 void  g3d_ambient(int a);                            /* 0..256, default 72 */
+void  g3d_shadows(int on);                           /* the sun casts shadows (GPU only; off by default) */
 void  g3d_sun(i64 strength);                         /* FX: how strong the direct light is (FX full, 0 night) */
 void  g3d_fog(u32 color, i64 start, i64 end);        /* distances in FX; beyond `end` nothing is drawn */
 void  g3d_begin(void);                               /* clear the depth buffer */
@@ -231,7 +234,10 @@ typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVerte
 /* light.w: 0 untextured, else the texture's tiles_x; scale.w: its tiles_y */
 /* world.xyz: the pose's position (metres), world.w: the mesh's material */
 typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4], world[4]; } GpuInstance;
-typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4], time, sun, pad[2]; } GpuParams;
+/* vi0..2: the camera's rotation, view to world; lightw: towards the sun; sr, su, sf, sc: the two shadow
+ * cascades' axes (scaled to -1..1) and centres, relative to the camera */
+typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4], time, sun, shadows, pad;
+                 f32 vi0[4], vi1[4], vi2[4], lightw[4], sr[2][4], su[2][4], sf[2][4], sc[2][4]; } GpuParams;
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
 
 int  gpu_init(void *window);
@@ -239,7 +245,11 @@ void gpu_frame(int w, int h, const GpuParams *p);
 void gpu_quads(const GpuQuadVertex *v, int n);
 void gpu_clear_depth(void);
 void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n);
-void gpu_mesh_free(void *gpu);                       /* a Mesh's GPU copy */
+int  gpu_shadows_ready(void);
+void gpu_shadow_begin(int cascade);                  /* draw meshes into the sun's depth map */
+void gpu_shadow_end(void);
+void gpu_mesh_free(void *gpu);
+void gpu_texture_free(void *tex);                    /* an Image's GPU copy */                       /* a Mesh's GPU copy */
 void gpu_screen_image(const u32 *pixels, int w, int h);
 int  gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1);
 void gpu_present(const u32 *cpu_pixels, int w, int h, int client_w, int client_h);   /* cpu_pixels 0: GPU frame */
@@ -248,6 +258,7 @@ int  gpu_readback(u32 *dst, int w, int h);
 void g3d_exec_zclear(const Band *b, const void *p);  /* command markers the GPU translator recognizes */
 void g3d_exec_gpu_mesh(const Band *b, const void *p);
 void g3d_gpu_params(GpuParams *p);
+int  g3d_shadow_wants(const GpuMeshCmd *c, int cascade);   /* does it reach into that cascade? */
 
 /* ---------------------------------------------------------------- core (core.c) */
 extern int tough_fps;

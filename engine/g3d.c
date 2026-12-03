@@ -116,6 +116,24 @@ void g3d_light(i64 x, i64 y, i64 z) {
 
 void g3d_ambient(int a) { ambient = clamp64(a, 0, 256); }
 void g3d_sun(i64 strength) { sun_k = clamp64(strength, 0, FX); }
+static int shadows_on;
+static f32 sh_r[2][3], sh_u[2][3], sh_w[2][3], sh_half[2];   /* the cascades, in the world */
+void g3d_shadows(int on) { shadows_on = on; }
+
+/* a mesh draw's bounding sphere against a cascade's square, seen from the sun */
+int g3d_shadow_wants(const GpuMeshCmd *c, int k) {
+    const GpuInstance *in = &c->inst;
+    f32 s = 0;
+    for (int j = 0; j < 3; j++) {                                   /* the largest scale: a column's length */
+        f32 l = in->r0[j] * in->r0[j] + in->r1[j] * in->r1[j] + in->r2[j] * in->r2[j];
+        if (l > s) s = l;
+    }
+    f32 rad = (f32)c->mesh->radius / FX * tough_sqrtf(s);
+    if (c->mesh->radius <= 0) return 1;
+    f32 d[3] = {in->world[0] - sh_w[k][0], in->world[1] - sh_w[k][1], in->world[2] - sh_w[k][2]};
+    f32 a = d[0] * sh_r[k][0] + d[1] * sh_r[k][1] + d[2] * sh_r[k][2], b = d[0] * sh_u[k][0] + d[1] * sh_u[k][1] + d[2] * sh_u[k][2];
+    return a < sh_half[k] + rad && a > -sh_half[k] - rad && b < sh_half[k] + rad && b > -sh_half[k] - rad;
+}
 
 void g3d_fog(u32 color, i64 start, i64 end) {
     fog_color = color;
@@ -157,6 +175,41 @@ void g3d_gpu_params(GpuParams *p) {
     p->fog[3] = 1;
     p->time = ((f32)tough_ticks + (f32)tough_alpha / FX) / 60.0f;       /* seconds, smooth between steps */
     p->sun = (f32)sun_k / FX;
+    /* the camera's rotation back to the world: the columns of the view rotation */
+    f32 vcy = (f32)cam_cy / FX, vsy = (f32)cam_sy / FX, vcp = (f32)cam_cp / FX, vsp = (f32)cam_sp / FX;
+    f32 c0[3] = {vcy, -vsp * vsy, vcp * vsy}, c1[3] = {0, vcp, vsp}, c2[3] = {-vsy, -vsp * vcy, vcp * vcy};
+    for (int i = 0; i < 3; i++) { p->vi0[i] = c0[i]; p->vi1[i] = c1[i]; p->vi2[i] = c2[i]; }
+    f32 L[3] = {(f32)light_x / FX, (f32)light_y / FX, (f32)light_z / FX};
+    for (int i = 0; i < 3; i++) p->lightw[i] = L[i];
+    p->shadows = shadows_on && L[1] > 0.02f && sun_k > FX / 4 ? 1.0f : 0.0f;
+    /* two cascades: near the camera and sharp, wider and coarser; each centred a little ahead of the
+     * camera and snapped to its texels, so the shadows stay still while the camera moves */
+    f32 fw[3] = {c0[2], 0, c2[2]}, fl = tough_sqrtf(fw[0] * fw[0] + fw[2] * fw[2]);
+    if (fl > 1e-3f) { fw[0] /= fl; fw[2] /= fl; }
+    f32 f[3] = {-L[0], -L[1], -L[2]}, r[3] = {f[2], 0, -f[0]}, rl = tough_sqrtf(r[0] * r[0] + r[2] * r[2]);
+    if (rl < 1e-3f) { r[0] = 1; r[2] = 0; rl = 1; }
+    r[0] /= rl; r[2] /= rl;
+    f32 u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]};
+    f32 cam[3] = {(f32)cam_x / FX, (f32)cam_y / FX, (f32)cam_z / FX};
+    f32 alt = cam[1] > 0 ? cam[1] : 0;
+    f32 half[2] = {60, 420 + alt * 1.2f}, range[2] = {700, 2500};
+    if (half[1] > 2000) half[1] = 2000;
+    for (int c = 0; c < 2; c++) {
+        f32 ctr[3] = {cam[0] + fw[0] * half[c] * 0.7f, cam[1], cam[2] + fw[2] * half[c] * 0.7f};
+        f32 texel = 2 * half[c] / 2048;
+        f32 pr = ctr[0] * r[0] + ctr[1] * r[1] + ctr[2] * r[2], pu = ctr[0] * u[0] + ctr[1] * u[1] + ctr[2] * u[2];
+        f32 dr = (f32)(i64)(pr / texel) * texel - pr, du = (f32)(i64)(pu / texel) * texel - pu;
+        for (int i = 0; i < 3; i++) {
+            p->sr[c][i] = r[i] / half[c];
+            p->su[c][i] = u[i] / half[c];
+            p->sf[c][i] = f[i] / range[c];
+            p->sc[c][i] = ctr[i] + r[i] * dr + u[i] * du - cam[i];
+            sh_r[c][i] = r[i];
+            sh_u[c][i] = u[i];
+            sh_w[c][i] = p->sc[c][i] + cam[i];
+        }
+        sh_half[c] = half[c];
+    }
 }
 
 void g3d_begin(void) {
