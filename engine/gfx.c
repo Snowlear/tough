@@ -448,6 +448,12 @@ static int shadow_pass = -1;
 static const Mesh *water_mesh[WATER_GROUPS];
 static int water_n[WATER_GROUPS], nwater, water_used;
 static GpuInstance water_inst[WATER_INST];
+/* ... and the glass, drawn after the sea: see-through, blended */
+#define GLASS_GROUPS 64
+#define GLASS_INST 2048
+static const Mesh *glass_mesh[GLASS_GROUPS];
+static int glass_n[GLASS_GROUPS], nglass, glass_used;
+static GpuInstance glass_inst[GLASS_INST];
 static int gpu_meshes(int first) {
     static GpuInstance *inst;
     static int inst_cap;
@@ -493,6 +499,13 @@ static int gpu_meshes(int first) {
                 water_used += count[g];
                 continue;
             }
+            if (shadow_pass < 0 && (mesh[g]->material & 255) == MAT_GLASS && nglass < GLASS_GROUPS && glass_used + count[g] <= GLASS_INST) {
+                glass_mesh[nglass] = mesh[g];
+                glass_n[nglass++] = count[g];
+                mem_copy(glass_inst + glass_used, inst + start[g], sizeof(GpuInstance) * (usize)count[g]);
+                glass_used += count[g];
+                continue;
+            }
             gpu_mesh_batch((Mesh *)mesh[g], inst + start[g], count[g]);
         }
         k = end;
@@ -520,6 +533,7 @@ static void gpu_run(void) {
     int last_mesh = -1;
     for (int k = 0; k < ncmds; k++) if (cmds[k].exec == g3d_exec_gpu_mesh) last_mesh = k;
     nwater = water_used = 0;
+    nglass = glass_used = 0;
     for (int k = 0; k < ncmds;) {
         const Cmd *c = &cmds[k];
         const void *a = arena + c->off;
@@ -532,6 +546,12 @@ static void gpu_run(void) {
                 for (int g = 0, at = 0; g < nwater; at += water_n[g], g++) gpu_mesh_batch((Mesh *)water_mesh[g], water_inst + at, water_n[g]);
                 if (ok) gpu_water_end();
                 nwater = 0;
+            }
+            if (k > last_mesh && nglass) {                               /* ... and last the glass */
+                gpu_glass_begin();
+                for (int g = 0, at = 0; g < nglass; at += glass_n[g], g++) gpu_mesh_batch((Mesh *)glass_mesh[g], glass_inst + at, glass_n[g]);
+                gpu_glass_end();
+                nglass = 0;
             }
             continue;
         }

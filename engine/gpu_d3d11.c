@@ -252,7 +252,7 @@ static const char shader_src[] =
     "    }\n"
     "    c *= meshtex.SampleGrad(aniso, uv, gx, gy).rgb;\n"
     "  }\n"
-    "  if (v.mat > 2.5) {\n"                         /* gloss: the sun's highlight, the sky at a glance */
+    "  if (v.mat > 2.5 && v.mat < 3.5) {\n"           /* gloss: the sun's highlight, the sky at a glance */
     "    float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
     "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos);\n"
     "    float3 L = normalize(float3(dot(V0, lightw.xyz), dot(V1, lightw.xyz), dot(V2, lightw.xyz)));\n"
@@ -262,7 +262,20 @@ static const char shader_src[] =
     "    c = lerp(c, sky * (0.35 + 0.65 * sun), pow(1 - nv, 4) * 0.35);\n"
     "    c += sunc.rgb * (pow(nh, 90) * 0.9 + pow(nh, 18) * 0.08) * sun * sh;\n"
     "  }\n"
-    "  return float4(lerp(c, fog_color.rgb, saturate((v.fog - fog_s) / (fog_e - fog_s))), 1); }\n"
+    /* glass: what is behind shows through its tint; the sky mirrored as Fresnel's law gives (Schlick,
+       4 % head on), the sun's sharp glint; the colour out is premultiplied, as the blend is */
+    "  float alpha = 1;\n"
+    "  if (v.mat > 3.5) {\n"
+    "    float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
+    "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos); if (dot(n, Vd) < 0) n = -n;\n"
+    "    float3 L = normalize(float3(dot(V0, lightw.xyz), dot(V1, lightw.xyz), dot(V2, lightw.xyz)));\n"
+    "    float nv = saturate(dot(n, Vd)), F = 0.04 + 0.96 * pow(1 - nv, 5), nh = saturate(dot(n, normalize(L + Vd)));\n"
+    "    float up = dot(reflect(-Vd, n), float3(V0.y, V1.y, V2.y));\n"
+    "    float3 sky = lerp(fog_color.rgb, float3(0.42, 0.6, 0.85), saturate(up)) * (0.2 + 0.8 * sun);\n"
+    "    alpha = 0.34 + 0.6 * F;\n"
+    "    c = c * 0.34 + sky * (0.05 + 0.85 * F) + sunc.rgb * pow(nh, 600) * 4 * sun * sh;\n"
+    "  }\n"
+    "  return float4(lerp(c, fog_color.rgb * alpha, saturate((v.fog - fog_s) / (fog_e - fog_s))), alpha); }\n"
     /* final pass: the render texture stretched over the window */
     "struct BO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
     "BO vsblit(uint id : SV_VertexID) { BO o; float2 uv = float2((id << 1) & 2, id & 2); o.uv = uv;\n"
@@ -285,7 +298,7 @@ static void *dev, *ctx, *swap, *back_rtv;
 static int back_w, back_h, tearing;
 static void *rt_tex, *rt_rtv, *rt_srv, *depth_tex, *depth_dsv, *stage_tex;
 static void *depth_srv, *depth_ro, *scene_tex, *scene_srv, *depth_nowrite;   /* the sea's look back into the frame */
-static int water_pass;
+static int water_pass, glass_pass;
 /* Multisampling: the frame is drawn into a 4x target (edges smooth, thin lines whole), resolved into
  * rt_tex for the sea's look back, for the window and for a readback. cur_*: the targets drawn into now. */
 int tough_msaa = 4;
@@ -542,7 +555,7 @@ static void bind_3d(void) {
     M(ctx, CTX_IASetLayout, void, void *)(ctx, layout3d);
     M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vs3d, 0, 0);
     M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, ps3d, 0, 0);
-    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, water_pass && depth_nowrite ? depth_nowrite : depth_on, 0);
+    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, (water_pass || glass_pass) && depth_nowrite ? depth_nowrite : depth_on, 0);
     M(ctx, CTX_RSSetState, void, void *)(ctx, raster_3d);
 }
 
@@ -699,6 +712,10 @@ void gpu_water_end(void) {
     mode = 0;
 }
 
+/* glass, after all else: blended over what is behind it, the depth tested but not written */
+void gpu_glass_begin(void) { glass_pass = 1; mode = 0; }
+void gpu_glass_end(void) { glass_pass = 0; mode = 0; }
+
 /* back to the frame, the shadow map now to read */
 void gpu_shadow_end(void) {
     shadow_casc = -1;
@@ -712,7 +729,7 @@ void gpu_shadow_end(void) {
 void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n) {
     if (n <= 0 || m->ntris <= 0) return;
     u32 mat = m->material & 255;
-    if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, the ground cast none */
+    if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || mat == MAT_GLASS || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, glass, the ground cast none */
     if (!m->gpu) m->gpu = upload_mesh(m);            /* first use */
     GpuMesh *g = m->gpu;
     if (!g->vb || !g->ib) return;

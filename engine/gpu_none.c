@@ -17,6 +17,8 @@ void gpu_shadow_begin(int cascade) { (void)cascade; }
 void gpu_shadow_end(void) {}
 int gpu_water_begin(void) { return 0; }
 void gpu_water_end(void) {}
+void gpu_glass_begin(void) {}
+void gpu_glass_end(void) {}
 void gpu_screen_image(const u32 *pixels, int w, int h) { (void)pixels; (void)w; (void)h; }
 int  gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1) { (void)img; (void)u0; (void)v0; (void)u1; (void)v1; return 0; }
 void gpu_present(const u32 *cpu_pixels, int w, int h, int cw, int ch) { (void)cpu_pixels; (void)w; (void)h; (void)cw; (void)ch; }

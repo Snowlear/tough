@@ -176,7 +176,7 @@ typedef struct {
  * metres (surf breaks in the shallows); the colour is the water's own. */
 /* emissive: lit lamps, screens - no light or shade; gloss: paint, glass, metal - lit like plain, with the
  * sun's highlight and a little of the sky in it (GPU; the CPU draws it plain) */
-enum { MAT_PLAIN = 0, MAT_WATER = 1, MAT_EMISSIVE = 2, MAT_GLOSS = 3 };
+enum { MAT_PLAIN = 0, MAT_WATER = 1, MAT_EMISSIVE = 2, MAT_GLOSS = 3, MAT_GLASS = 4 };   /* glass: see-through, drawn last */
 #define MAT_NO_SHADOW 0x100u                         /* or'ed in: the mesh casts no shadow (ground, flat things) */
 /* Where and how a mesh is drawn: m = model->world matrix (with scale), n = rotation for normals,
  * uvs = per-axis scale for textures, tint multiplies every color (0xFFFFFF = none). */
@@ -289,6 +289,8 @@ void gpu_shadow_begin(int cascade);                  /* draw meshes into the sun
 void gpu_shadow_end(void);
 int  gpu_water_begin(void);                          /* the sea, last: a copy of the frame and its depth to read */
 void gpu_water_end(void);
+void gpu_glass_begin(void);                          /* see-through glass, after everything else: blended, no depth written */
+void gpu_glass_end(void);
 void gpu_mesh_free(void *gpu);
 void gpu_texture_free(void *tex);                    /* an Image's GPU copy */                       /* a Mesh's GPU copy */
 void gpu_screen_image(const u32 *pixels, int w, int h);

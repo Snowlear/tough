@@ -125,7 +125,7 @@ void g3d_shadows(int on) { shadows_on = on; }
 /* a mesh draw's bounding sphere against a cascade's square, seen from the sun */
 int g3d_shadow_wants(const GpuMeshCmd *c, int k) {
     u32 mat = c->mesh->material;
-    if (mat & MAT_NO_SHADOW || (mat & 255) == MAT_WATER || (mat & 255) == MAT_EMISSIVE) return 0;   /* casts none */
+    if (mat & MAT_NO_SHADOW || (mat & 255) == MAT_WATER || (mat & 255) == MAT_EMISSIVE || (mat & 255) == MAT_GLASS) return 0;   /* casts none: the sun comes through glass */
     const GpuInstance *in = &c->inst;
     f32 s = 0;
     for (int j = 0; j < 3; j++) {                                   /* the largest scale: a column's length */
