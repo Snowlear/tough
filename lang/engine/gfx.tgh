@@ -1,0 +1,149 @@
+// Tough software renderer: 32-bit 0xRRGGBB framebuffer, everything drawn by the CPU.
+
+global gfx_fb = 0;
+global gfx_w = 0;
+global gfx_h = 0;
+
+fn gfx_init(w, h) {
+    gfx_w = w;
+    gfx_h = h;
+    gfx_fb = plat_alloc(w * h * 4);
+}
+
+fn rgb(r, g, b) { return (clamp(r, 0, 255) << 16) | (clamp(g, 0, 255) << 8) | clamp(b, 0, 255); }
+
+fn gfx_lerp_color(a, b, t, tmax) {
+    var r = ((a >> 16) & 255) + (((b >> 16) & 255) - ((a >> 16) & 255)) * t / tmax;
+    var g = ((a >> 8) & 255) + (((b >> 8) & 255) - ((a >> 8) & 255)) * t / tmax;
+    var bl = (a & 255) + ((b & 255) - (a & 255)) * t / tmax;
+    return rgb(r, g, bl);
+}
+
+fn gfx_clear(color) { memfill32(gfx_fb, color, gfx_w * gfx_h); }
+
+fn gfx_pixel(x, y, color) {
+    if x >= 0 && y >= 0 && x < gfx_w && y < gfx_h { store32(gfx_fb + (y * gfx_w + x) * 4, color); }
+}
+
+fn gfx_hline(x0, x1, y, color) {
+    if y < 0 || y >= gfx_h { return 0; }
+    if x0 < 0 { x0 = 0; }
+    if x1 >= gfx_w { x1 = gfx_w - 1; }
+    if x0 > x1 { return 0; }
+    memfill32(gfx_fb + (y * gfx_w + x0) * 4, color, x1 - x0 + 1);
+}
+
+fn gfx_rect(x, y, w, h, color) {
+    var yy = y;
+    while yy < y + h {
+        gfx_hline(x, x + w - 1, yy, color);
+        yy += 1;
+    }
+}
+
+fn gfx_vgradient(y0, y1, top, bottom) {
+    var y = y0;
+    while y < y1 {
+        gfx_hline(0, gfx_w - 1, y, gfx_lerp_color(top, bottom, y - y0, y1 - y0));
+        y += 1;
+    }
+}
+
+fn gfx_circle(cx, cy, r, color) {
+    var dy = -r;
+    while dy <= r {
+        var hw = isqrt(r * r - dy * dy);
+        gfx_hline(cx - hw, cx + hw, cy + dy, color);
+        dy += 1;
+    }
+}
+
+// Darken an ellipse: shadows. alpha 0..256.
+fn gfx_shadow(cx, cy, rx, ry, alpha) {
+    if rx <= 0 || ry <= 0 { return 0; }
+    var keep = 256 - alpha;
+    var dy = -ry;
+    while dy <= ry {
+        var y = cy + dy;
+        if y >= 0 && y < gfx_h {
+            var hw = rx * isqrt(ry * ry - dy * dy) / ry;
+            var x0 = max(cx - hw, 0);
+            var x1 = min(cx + hw, gfx_w - 1);
+            var p = gfx_fb + (y * gfx_w + x0) * 4;
+            var end = p + (x1 - x0 + 1) * 4;
+            while p < end {
+                var c = load32(p);
+                store32(p, (((c & 0xFF00FF) * keep >> 8) & 0xFF00FF) | (((c & 0xFF00) * keep >> 8) & 0xFF00));
+                p += 4;
+            }
+        }
+        dy += 1;
+    }
+}
+
+// A lit sphere: diffuse falloff from a light spot up-left, rim darkening, specular highlight.
+fn gfx_ball(cx, cy, r, color) {
+    if r <= 0 { return 0; }
+    var cr = (color >> 16) & 255;
+    var cg = (color >> 8) & 255;
+    var cb = color & 255;
+    var r2 = r * r;
+    var lx = cx - r * 2 / 5;
+    var ly = cy - r * 2 / 5;
+    var ll = r2 * 3;
+    var spec = r2 / 14 + 1;
+    var y = max(cy - r, 0);
+    var y1 = min(cy + r, gfx_h - 1);
+    while y <= y1 {
+        var dy = y - cy;
+        var hw = isqrt(r2 - dy * dy);
+        var x = max(cx - hw, 0);
+        var x1 = min(cx + hw, gfx_w - 1);
+        var p = gfx_fb + (y * gfx_w + x) * 4;
+        var ey = y - ly;
+        while x <= x1 {
+            var ex = x - lx;
+            var dx = x - cx;
+            var d = ex * ex + ey * ey;
+            var k = 270 - d * 230 / ll;
+            k = k * (1024 - (dx * dx + dy * dy) * 380 / r2) >> 10;
+            if k < 28 { k = 28; }
+            var rr = cr * k >> 8;
+            var gg = cg * k >> 8;
+            var bb = cb * k >> 8;
+            if d < spec {
+                var s = (spec - d) * 230 / spec;
+                rr += s; gg += s; bb += s;
+            }
+            store32(p, rgb(rr, gg, bb));
+            p += 4;
+            x += 1;
+        }
+        y += 1;
+    }
+}
+
+global gfx_bmp = 0;
+
+// Save the framebuffer as a 32-bit BMP file.
+fn gfx_save_bmp(path) {
+    var row = gfx_w * 4;
+    var size = 54 + row * gfx_h;
+    if gfx_bmp == 0 { gfx_bmp = plat_alloc(size); }
+    var b = gfx_bmp;
+    store16(b, 0x4D42);
+    store32(b + 2, size);
+    store32(b + 10, 54);
+    store32(b + 14, 40);
+    store32(b + 18, gfx_w);
+    store32(b + 22, gfx_h);                 // positive height = bottom-up rows
+    store16(b + 26, 1);
+    store16(b + 28, 32);
+    store32(b + 34, row * gfx_h);
+    var y = 0;
+    while y < gfx_h {
+        memcopy(b + 54 + (gfx_h - 1 - y) * row, gfx_fb + y * row, row);
+        y += 1;
+    }
+    return plat_write_file(path, b, size);
+}

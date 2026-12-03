@@ -1,0 +1,13 @@
+// expect: 28
+fn many(a, b, c, d, e, f, g) { return a*1 + b*2 + c*3 + d*4 + e*5 + f*6 + g*7 - 112; }
+fn add(a, b) { return a + b; }
+fn apply(f, x, y) { return call_ptr(f, x, y); }
+fn main() {
+    // 1..7 weighted: 1+4+9+16+25+36+49 = 140 ; 140-112 = 28
+    var r = many(1, 2, 3, 4, 5, 6, 7);
+    if apply(add, 20, 22) != 42 { return 1; }
+    if apply(&add, 1, 1) != 2 { return 2; }
+    // nested calls in arguments keep the stack aligned
+    if add(add(1, 2), many(1, 2, 3, add(2, 2), 5, 6, 7)) != 31 { return 3; }
+    return r;
+}

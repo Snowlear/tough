@@ -1,0 +1,39 @@
+// Tough standard helpers: strings and numbers.
+
+global std_numbuf[32];
+
+fn str_len(s) {
+    var n = 0;
+    while load8(s + n) != 0 { n += 1; }
+    return n;
+}
+
+// Index of needle in hay, or -1.
+fn str_find(hay, needle) {
+    var i = 0;
+    while load8(hay + i) != 0 {
+        var j = 0;
+        while load8(needle + j) != 0 && load8(hay + i + j) == load8(needle + j) { j += 1; }
+        if load8(needle + j) == 0 { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+// Decimal text of v in a static buffer (valid until the next call).
+fn str_int(v) {
+    var p = std_numbuf + 31;
+    store8(p, 0);
+    var neg = v < 0;
+    if neg { v = -v; }
+    while 1 {
+        p -= 1;
+        store8(p, '0' + v % 10);
+        v /= 10;
+        if v == 0 { break; }
+    }
+    if neg { p -= 1; store8(p, '-'); }
+    return p;
+}
+
+fn has_arg(flag) { return str_find(plat_cmdline(), flag) >= 0; }

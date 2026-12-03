@@ -1,0 +1,34 @@
+// Tough integer math. Positions and velocities use fixed point (FP units per pixel).
+
+const FP = 256;
+
+fn abs(a) { if a < 0 { return -a; } return a; }
+fn min(a, b) { if a < b { return a; } return b; }
+fn max(a, b) { if a > b { return a; } return b; }
+fn clamp(v, lo, hi) { if v < lo { return lo; } if v > hi { return hi; } return v; }
+
+fn isqrt(n) {
+    if n <= 0 { return 0; }
+    var x = n;
+    var y = (x + 1) >> 1;
+    while y < x {
+        x = y;
+        y = (x + n / x) >> 1;
+    }
+    return x;
+}
+
+global rng_state = 0x2545F4914F6CDD1D;
+
+fn rand_seed(s) { if s == 0 { s = 1; } rng_state = s; }
+
+fn rand() {                                   // xorshift64, non-negative result
+    var x = rng_state;
+    x ^= x << 13;
+    x ^= x >>> 7;
+    x ^= x << 17;
+    rng_state = x;
+    return x >>> 1;
+}
+
+fn rand_range(lo, hi) { return lo + rand() % (hi - lo + 1); }   // inclusive

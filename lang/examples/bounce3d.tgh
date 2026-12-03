@@ -1,0 +1,122 @@
+// Tough example: a 3D bouncing beach ball on a checkered floor.
+//   arrows - orbit the camera     space - kick the ball
+//   R      - reset                Esc   - quit
+
+use "tough.tgh";
+
+const W = 640;
+const H = 360;
+const RADIUS = 65536;        // 1.0 unit
+const ROOM = 5 * FX;         // half width of the floor
+const GRAVITY = 380;         // FX units per step^2  (~22 units/s^2)
+
+global floor_mesh = 0;
+global ball_mesh = 0;
+global bg = 0;
+global px = 0;               // ball position / velocity (FX)
+global py = 0;
+global pz = 0;
+global vx = 0;
+global vy = 0;
+global vz = 0;
+global spin_x = 0;           // ball rotation (angle units, FX-scaled for precision)
+global spin_y = 0;
+global squash = 0;           // FX, 0 = round
+global rest = 0;             // steps spent lying still
+global yaw = 140;
+global pitch = -80;
+global manual = 0;           // steps since the player touched the camera
+
+fn reset() {
+    px = -2 * FX;
+    py = 4 * FX;
+    pz = -FX;
+    vx = 2600;
+    vy = 0;
+    vz = 1700;
+    squash = 0;
+}
+
+fn kick() {
+    vy = rand_range(9000, 12500);
+    vx = rand_range(-3200, 3200);
+    vz = rand_range(-3200, 3200);
+}
+
+fn init() {
+    rand_seed(0x33443344);
+    g3d_init();
+    floor_mesh = mesh_floor(10, FX, 0xE7E2F0, 0x5B4E8C);
+    ball_mesh = mesh_sphere(14, 20, 0xF2F2F2, 0xE94F37);
+    gfx_vgradient(0, H, 0x10142C, 0x7A8CC8);
+    bg = plat_alloc(W * H * 4);
+    memcopy(bg, gfx_fb, W * H * 4);
+    reset();
+}
+
+fn update() {
+    if plat_key_hit(KEY_R) { reset(); }
+    if plat_key_hit(KEY_SPACE) { kick(); }
+    manual += 1;
+    if plat_key_down(KEY_LEFT) { yaw -= 6; manual = 0; }
+    if plat_key_down(KEY_RIGHT) { yaw += 6; manual = 0; }
+    if plat_key_down(KEY_UP) { pitch = max(pitch - 3, -230); manual = 0; }
+    if plat_key_down(KEY_DOWN) { pitch = min(pitch + 3, -20); manual = 0; }
+    if manual > 120 { yaw += 1; }               // slow automatic orbit
+
+    vy -= GRAVITY;
+    px += vx;
+    py += vy;
+    pz += vz;
+    if py < RADIUS {                            // floor
+        py = RADIUS;
+        if vy < -1500 { squash = min(-vy * 3, FX * 2 / 5); }
+        vy = -vy * 80 / 100;
+        if vy < 2 * GRAVITY { vy = 0; }
+        vx = vx * 96 / 100;
+        vz = vz * 96 / 100;
+    }
+    if px < RADIUS - ROOM { px = RADIUS - ROOM; vx = -vx; }
+    if px > ROOM - RADIUS { px = ROOM - RADIUS; vx = -vx; }
+    if pz < RADIUS - ROOM { pz = RADIUS - ROOM; vz = -vz; }
+    if pz > ROOM - RADIUS { pz = ROOM - RADIUS; vz = -vz; }
+    squash = squash * 82 / 100;
+    // roll: angle = distance / radius (1024 units per turn)
+    spin_x += vz * 163 / (RADIUS >> 8);
+    spin_y -= vx * 163 / (RADIUS >> 8);
+    if vy == 0 && py == RADIUS { rest += 1; } else { rest = 0; }
+    if rest > 50 { kick(); }                    // keep the demo bouncing on its own
+}
+
+fn draw() {
+    memcopy(gfx_fb, bg, W * H * 4);
+    g3d_begin();
+    g3d_camera(0, FX / 2, 0, yaw, pitch, 11 * FX);
+    g3d_draw(floor_mesh, 0, 0, 0, FX, FX, FX, 0, 0);
+
+    // soft shadow straight below the ball, smaller and lighter the higher it flies
+    var h = py - RADIUS;
+    if g3d_project(px, 0, pz) {
+        var rw = max(RADIUS - h / 7, RADIUS / 3);
+        var rpx = rw * g3d_focal / g3d_vz;
+        var rpy = rpx * abs(fsin(pitch)) / FX + 1;
+        gfx_shadow(g3d_px, g3d_py, rpx, rpy, max(150 - h / 700, 40));
+    }
+
+    var stretch = RADIUS + fmul(RADIUS, squash / 2);
+    var flat = RADIUS - fmul(RADIUS, squash);
+    g3d_draw(ball_mesh, px, py - fmul(RADIUS, squash), pz, stretch, flat, stretch, spin_x >> 8, spin_y >> 8);
+
+    gfx_text_shadow(14, 12, "TOUGH ENGINE 3D", 3, 0xFFFFFF);
+    gfx_text_shadow(14, 34, "Z-BUFFER  /  GOURAUD  /  16.16 FIXED POINT", 1, 0xB9C3F0);
+    var x = gfx_text_shadow(W - 150, 12, "FPS ", 2, 0xF6AE2D);
+    gfx_text_shadow(x, 12, str_int(tough_fps), 2, 0xFFFFFF);
+    x = gfx_text_shadow(W - 150, 28, "TRIS ", 2, 0xF6AE2D);
+    gfx_text_shadow(x, 28, str_int(g3d_tris), 2, 0xFFFFFF);
+    var hint = "ARROWS: CAMERA   SPACE: KICK   R: RESET   ESC: QUIT";
+    gfx_text_shadow((W - gfx_text_width(hint, 2)) / 2, H - 22, hint, 2, 0xD8D0F0);
+}
+
+fn main() {
+    return tough_run("Tough - 3D Bouncing Ball", W, H, init, update, draw);
+}

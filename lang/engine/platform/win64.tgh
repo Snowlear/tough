@@ -1,0 +1,152 @@
+// Tough platform layer: Windows x64 (Win32 + GDI).
+// Every platform file exposes the same plat_* API; the engine never talks to the OS directly.
+
+extern "kernel32.dll" fn GetModuleHandleA(name);
+extern "kernel32.dll" fn Sleep(ms: u32);
+extern "kernel32.dll" fn QueryPerformanceCounter(out) -> i32;
+extern "kernel32.dll" fn QueryPerformanceFrequency(out) -> i32;
+extern "kernel32.dll" fn GetCommandLineA();
+extern "kernel32.dll" fn CreateFileA(name, access, share, sec, disp, flags, tmpl);
+extern "kernel32.dll" fn WriteFile(h, buf, n, written, ov) -> i32;
+extern "kernel32.dll" fn CloseHandle(h) -> i32;
+extern "kernel32.dll" fn VirtualAlloc(addr, size, kind, prot);
+extern "user32.dll" fn SetProcessDPIAware() -> i32;
+extern "user32.dll" fn GetSystemMetrics(index) -> i32;
+extern "user32.dll" fn RegisterClassExA(wc) -> u16;
+extern "user32.dll" fn CreateWindowExA(ex, cls, title, style, x, y, w, h, parent, menu, inst, param);
+extern "user32.dll" fn DefWindowProcA(hwnd, msg, wp, lp);
+extern "user32.dll" fn PeekMessageA(msg, hwnd, lo, hi, remove) -> i32;
+extern "user32.dll" fn TranslateMessage(msg) -> i32;
+extern "user32.dll" fn DispatchMessageA(msg);
+extern "user32.dll" fn PostQuitMessage(code);
+extern "user32.dll" fn LoadCursorA(inst, name);
+extern "user32.dll" fn AdjustWindowRect(rect, style, menu) -> i32;
+extern "user32.dll" fn GetDC(hwnd);
+extern "user32.dll" fn GetClientRect(hwnd, rect) -> i32;
+extern "gdi32.dll" fn StretchDIBits(hdc, xd, yd, wd, hd, xs, ys, ws, hs, bits, bmi, usage, rop) -> i32;
+extern "winmm.dll" fn timeBeginPeriod(ms: u32) -> u32;
+
+global plat_wc[80];          // WNDCLASSEXA
+global plat_msg[48];         // MSG
+global plat_rect[16];        // RECT
+global plat_bmi[48];         // BITMAPINFO
+global plat_keys[256];       // key is held
+global plat_hits[256];       // key went down since the last update step
+global plat_hwnd = 0;
+global plat_hdc = 0;
+global plat_quit = 0;
+global plat_w = 0;           // framebuffer size
+global plat_h = 0;
+global plat_cw = 1;          // client area size
+global plat_ch = 1;
+global plat_mx = 0;          // mouse, client pixels
+global plat_my = 0;
+global plat_mdown = 0;
+global plat_mhit = 0;
+global plat_freq = 1;
+global plat_tmp = 0;
+
+fn plat_wndproc(hwnd, msg: u32, wp, lp) {
+    if msg == 0x0002 {                                   // WM_DESTROY
+        PostQuitMessage(0);
+        return 0;
+    }
+    if msg == 0x0100 || msg == 0x0104 {                  // WM_KEYDOWN / WM_SYSKEYDOWN
+        if (lp >> 30) & 1 == 0 { store8(plat_hits + (wp & 255), 1); }
+        store8(plat_keys + (wp & 255), 1);
+        if msg == 0x0100 { return 0; }
+    }
+    if msg == 0x0101 || msg == 0x0105 {                  // WM_KEYUP / WM_SYSKEYUP
+        store8(plat_keys + (wp & 255), 0);
+        if msg == 0x0101 { return 0; }
+    }
+    if msg >= 0x0200 && msg <= 0x0202 {                  // mouse move / left down / left up
+        plat_mx = loadi16(&lp);
+        plat_my = loadi16(&lp + 2);
+        if msg == 0x0201 { plat_mdown = 1; plat_mhit = 1; }
+        if msg == 0x0202 { plat_mdown = 0; }
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+// Open a window showing a w*h framebuffer, scaled up by an integer factor to fit the screen.
+fn plat_init(title, w, h) {
+    SetProcessDPIAware();
+    timeBeginPeriod(1);
+    QueryPerformanceFrequency(&plat_freq);
+    var scale = (GetSystemMetrics(1) * 3 / 4) / h;       // SM_CYSCREEN
+    if scale < 1 { scale = 1; }
+    var inst = GetModuleHandleA(0);
+    store32(plat_wc + 0, 80);
+    store32(plat_wc + 4, 0x23);                          // CS_OWNDC | CS_HREDRAW | CS_VREDRAW
+    store64(plat_wc + 8, plat_wndproc);
+    store64(plat_wc + 24, inst);
+    store64(plat_wc + 40, LoadCursorA(0, 32512));        // IDC_ARROW
+    store64(plat_wc + 64, "ToughWindow");
+    if RegisterClassExA(plat_wc) == 0 { return 0; }
+    var style = 0x10CA0000;                              // visible, caption, sysmenu, minimize box
+    store32(plat_rect + 0, 0);
+    store32(plat_rect + 4, 0);
+    store32(plat_rect + 8, w * scale);
+    store32(plat_rect + 12, h * scale);
+    AdjustWindowRect(plat_rect, style, 0);
+    var ww = loadi32(plat_rect + 8) - loadi32(plat_rect + 0);
+    var wh = loadi32(plat_rect + 12) - loadi32(plat_rect + 4);
+    plat_hwnd = CreateWindowExA(0, "ToughWindow", title, style, 0x80000000, 0x80000000, ww, wh, 0, 0, inst, 0);
+    if plat_hwnd == 0 { return 0; }
+    plat_hdc = GetDC(plat_hwnd);
+    store32(plat_bmi + 0, 40);                           // BITMAPINFOHEADER
+    store32(plat_bmi + 4, w);
+    store32(plat_bmi + 8, -h);                           // negative height = top-down rows
+    store16(plat_bmi + 12, 1);
+    store16(plat_bmi + 14, 32);
+    plat_w = w;
+    plat_h = h;
+    plat_cw = w * scale;
+    plat_ch = h * scale;
+    return 1;
+}
+
+// Process window messages. Returns 0 once the window was closed.
+fn plat_pump() {
+    while PeekMessageA(plat_msg, 0, 0, 0, 1) != 0 {
+        if load32(plat_msg + 8) == 0x0012 { plat_quit = 1; }   // WM_QUIT
+        TranslateMessage(plat_msg);
+        DispatchMessageA(plat_msg);
+    }
+    return plat_quit == 0;
+}
+
+fn plat_present(pixels) {
+    GetClientRect(plat_hwnd, plat_rect);
+    plat_cw = loadi32(plat_rect + 8);
+    plat_ch = loadi32(plat_rect + 12);
+    StretchDIBits(plat_hdc, 0, 0, plat_cw, plat_ch, 0, 0, plat_w, plat_h, pixels, plat_bmi, 0, 0x00CC0020);
+}
+
+fn plat_now_us() {
+    QueryPerformanceCounter(&plat_tmp);
+    return plat_tmp / plat_freq * 1000000 + plat_tmp % plat_freq * 1000000 / plat_freq;
+}
+
+fn plat_sleep(ms) { Sleep(ms); }
+fn plat_alloc(size) { return VirtualAlloc(0, size, 0x3000, 4); }   // zeroed, page aligned
+
+fn plat_key_down(key) { return load8(plat_keys + (key & 255)); }
+fn plat_key_hit(key) { return load8(plat_hits + (key & 255)); }
+fn plat_mouse_down() { return plat_mdown; }
+fn plat_mouse_hit() { return plat_mhit; }
+fn plat_mouse_x() { if plat_cw <= 0 { return 0; } return plat_mx * plat_w / plat_cw; }
+fn plat_mouse_y() { if plat_ch <= 0 { return 0; } return plat_my * plat_h / plat_ch; }
+fn plat_clear_hits() { memfill8(plat_hits, 0, 256); plat_mhit = 0; }
+
+fn plat_write_file(path, ptr, size) {
+    var h = CreateFileA(path, 0x40000000, 0, 0, 2, 0x80, 0);   // GENERIC_WRITE, CREATE_ALWAYS
+    if h == -1 { return 0; }
+    var ok = WriteFile(h, ptr, size, &plat_tmp, 0);
+    CloseHandle(h);
+    return ok != 0;
+}
+
+fn plat_cmdline() { return GetCommandLineA(); }

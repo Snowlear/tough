@@ -1,0 +1,26 @@
+// expect: 99
+global buf[64];
+global counter = 7;
+data table: u16 = [10, 20, 0xFFFF];
+data bytes: u8 = [1, 2, 3, 250];
+fn main() {
+    store8(buf, 300);           // truncated to 44
+    if load8(buf) != 44 { return 1; }
+    store32(buf + 4, -2);
+    if load32(buf + 4) != 0xFFFFFFFE { return 2; }
+    if loadi32(buf + 4) != -2 { return 3; }
+    store64(buf + 8, 0x1122334455667788);
+    if load16(buf + 8) != 0x7788 { return 4; }
+    if load64(buf + 8) != 0x1122334455667788 { return 5; }
+    if load16(table + 4) != 65535 || loadi16(table + 4) != -1 { return 6; }
+    if load8(bytes + 3) != 250 || loadi8(bytes + 3) != -6 { return 7; }
+    memfill32(buf, 0x01020304, 4);
+    if load32(buf + 12) != 0x01020304 { return 8; }
+    memcopy(buf + 32, buf, 16);
+    if load64(buf + 40) != load64(buf + 8) { return 9; }
+    memfill8(buf, 0, 64);
+    if load64(buf + 40) != 0 { return 10; }
+    var p = &counter;
+    store64(p, load64(p) + 92);
+    return counter;
+}

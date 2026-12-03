@@ -1,0 +1,7 @@
+// expect: 11
+extern "kernel32.dll" fn lstrlenA(s) -> i32;
+extern "kernel32.dll" fn GetCurrentProcessId() -> u32;
+fn main() {
+    if GetCurrentProcessId() == 0 { return 1; }
+    return lstrlenA("hello") + lstrlenA("tough!");
+}

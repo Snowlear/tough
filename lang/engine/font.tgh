@@ -1,0 +1,54 @@
+// Tough built-in 3x5 pixel font. Each glyph: 5 rows of 3 bits, top row first.
+
+data font_glyphs: u16 = [
+    0b010_101_111_101_101, 0b110_101_110_101_110, 0b011_100_100_100_011, 0b110_101_101_101_110, // A B C D
+    0b111_100_110_100_111, 0b111_100_110_100_100, 0b011_100_101_101_011, 0b101_101_111_101_101, // E F G H
+    0b111_010_010_010_111, 0b001_001_001_101_010, 0b101_101_110_101_101, 0b100_100_100_100_111, // I J K L
+    0b101_111_101_101_101, 0b101_111_111_111_101, 0b010_101_101_101_010, 0b110_101_110_100_100, // M N O P
+    0b010_101_101_110_011, 0b110_101_110_101_101, 0b011_100_010_001_110, 0b111_010_010_010_010, // Q R S T
+    0b101_101_101_101_111, 0b101_101_101_101_010, 0b101_101_111_111_101, 0b101_101_010_101_101, // U V W X
+    0b101_101_010_010_010, 0b111_001_010_100_111,                                               // Y Z
+    0b111_101_101_101_111, 0b010_110_010_010_111, 0b110_001_010_100_111, 0b110_001_010_001_110, // 0 1 2 3
+    0b101_101_111_001_001, 0b111_100_110_001_110, 0b011_100_111_101_111, 0b111_001_010_010_010, // 4 5 6 7
+    0b111_101_111_101_111, 0b111_101_111_001_110,                                               // 8 9
+    0b000_010_000_010_000, 0b000_000_000_000_010, 0b000_000_111_000_000, 0b010_010_010_000_010, // : . - !
+    0b001_001_010_100_100, 0b000_010_111_010_000                                                // / +
+];
+
+fn font_glyph(c) {
+    if c >= 'a' && c <= 'z' { c -= 32; }
+    if c >= 'A' && c <= 'Z' { return load16(font_glyphs + (c - 'A') * 2); }
+    if c >= '0' && c <= '9' { return load16(font_glyphs + (c - '0' + 26) * 2); }
+    var i = str_find(":.-!/+", &c);
+    if c != 0 && i >= 0 { return load16(font_glyphs + (36 + i) * 2); }
+    return 0;
+}
+
+fn gfx_char(x, y, c, scale, color) {
+    var g = font_glyph(c);
+    var bit = 14;
+    while bit >= 0 {
+        if (g >> bit) & 1 {
+            var i = 14 - bit;
+            gfx_rect(x + (i % 3) * scale, y + (i / 3) * scale, scale, scale, color);
+        }
+        bit -= 1;
+    }
+}
+
+// Draw a zero-terminated string; returns the x after the last glyph.
+fn gfx_text(x, y, s, scale, color) {
+    while load8(s) != 0 {
+        gfx_char(x, y, load8(s), scale, color);
+        x += 4 * scale;
+        s += 1;
+    }
+    return x;
+}
+
+fn gfx_text_shadow(x, y, s, scale, color) {
+    gfx_text(x + scale, y + scale, s, scale, 0x101018);
+    return gfx_text(x, y, s, scale, color);
+}
+
+fn gfx_text_width(s, scale) { return str_len(s) * 4 * scale - scale; }
