@@ -252,6 +252,19 @@ static const char shader_src[] =
     "    }\n"
     "    c *= meshtex.SampleGrad(aniso, uv, gx, gy).rgb;\n"
     "  }\n"
+    "  if (v.mat > 4.5) {\n"                         /* metallic and pearl paint: flakes under a clear coat */
+    "    float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
+    "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos);\n"
+    "    float3 L = normalize(float3(dot(V0, lightw.xyz), dot(V1, lightw.xyz), dot(V2, lightw.xyz)));\n"
+    "    float3 H = normalize(L + Vd); float nh = saturate(dot(n, H)), nv = saturate(dot(n, Vd));\n"
+    "    float up = dot(reflect(-Vd, n), float3(V0.y, V1.y, V2.y));\n"
+    "    float3 sky = lerp(fog_color.rgb, float3(0.42, 0.6, 0.85), saturate(up)) * (0.3 + 0.7 * sun);\n"
+    "    float F = 0.05 + 0.95 * pow(1 - nv, 5);\n"
+    "    c = c * (0.72 + 0.4 * nv) + v.alb * sky * 0.3 * (0.4 + 0.6 * nv);\n"      /* the flakes: the sky in the paint's own colour, brightest head on */
+    "    c = lerp(c, sky, F * 0.55);\n"                                            /* the clear coat mirrors at a glance */
+    "    c += sunc.rgb * (pow(nh, 260) * 1.8 + pow(nh, 22) * 0.35 * v.alb + pow(nh, 6) * 0.06) * sun * sh;\n"
+    "    if (v.mat > 5.5) c += pow(1 - nv, 2.2) * float3(0.05, 0.03, 0.085) * (0.35 + 0.65 * sun);\n"   /* pearl: violet at the edges */
+    "  }\n"
     "  if (v.mat > 2.5 && v.mat < 3.5) {\n"           /* gloss: the sun's highlight, the sky at a glance */
     "    float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
     "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos);\n"
@@ -265,7 +278,7 @@ static const char shader_src[] =
     /* glass: what is behind shows through its tint; the sky mirrored as Fresnel's law gives (Schlick,
        4 % head on), the sun's sharp glint; the colour out is premultiplied, as the blend is */
     "  float alpha = 1;\n"
-    "  if (v.mat > 3.5) {\n"
+    "  if (v.mat > 3.5 && v.mat < 4.5) {\n"
     "    float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
     "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos); if (dot(n, Vd) < 0) n = -n;\n"
     "    float3 L = normalize(float3(dot(V0, lightw.xyz), dot(V1, lightw.xyz), dot(V2, lightw.xyz)));\n"

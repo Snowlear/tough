@@ -398,6 +398,7 @@ void pose_set(Pose *p, i64 x, i64 y, i64 z, i64 sx, i64 sy, i64 sz, i64 yaw, i64
     p->x = x; p->y = y; p->z = z;
     p->uvs[0] = sx; p->uvs[1] = sy; p->uvs[2] = sz;
     p->tint = 0xFFFFFF;
+    p->matp = 0;
 }
 
 /* ---------------------------------------------------------------- triangle setup */
@@ -725,7 +726,7 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
         c->inst.world[0] = (f32)ps->x / FX;
         c->inst.world[1] = (f32)ps->y / FX;
         c->inst.world[2] = (f32)ps->z / FX;
-        c->inst.world[3] = (f32)(m->material & 255);
+        c->inst.world[3] = (f32)((ps->matp ? ps->matp - 1 : m->material) & 255);   /* the draw's own paint, or the mesh's */
         g3d_tris += m->ntris;
         return 1;
     }

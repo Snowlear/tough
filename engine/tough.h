@@ -176,11 +176,12 @@ typedef struct {
  * metres (surf breaks in the shallows); the colour is the water's own. */
 /* emissive: lit lamps, screens - no light or shade; gloss: paint, glass, metal - lit like plain, with the
  * sun's highlight and a little of the sky in it (GPU; the CPU draws it plain) */
-enum { MAT_PLAIN = 0, MAT_WATER = 1, MAT_EMISSIVE = 2, MAT_GLOSS = 3, MAT_GLASS = 4 };   /* glass: see-through, drawn last */
+enum { MAT_PLAIN = 0, MAT_WATER = 1, MAT_EMISSIVE = 2, MAT_GLOSS = 3, MAT_GLASS = 4,   /* glass: see-through, drawn last */
+       MAT_METAL = 5, MAT_PEARL = 6 };                     /* paint: metallic flakes under a clear coat; pearl, its colour turning at a glance */
 #define MAT_NO_SHADOW 0x100u                         /* or'ed in: the mesh casts no shadow (ground, flat things) */
 /* Where and how a mesh is drawn: m = model->world matrix (with scale), n = rotation for normals,
  * uvs = per-axis scale for textures, tint multiplies every color (0xFFFFFF = none). */
-typedef struct { i64 x, y, z; i64 m[9], n[9], uvs[3]; u32 tint; } Pose;
+typedef struct { i64 x, y, z; i64 m[9], n[9], uvs[3]; u32 tint, matp; } Pose;   /* matp: 0 the mesh's material, else this draw's + 1 (a car's paint) */
 
 extern i64 g3d_focal;
 extern int g3d_tris;                                 /* triangles queued this frame */
