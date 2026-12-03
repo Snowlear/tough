@@ -159,7 +159,7 @@ static const char shader_src[] =
     "  float band = frac(depth * 0.9 + t * 0.16 + nz * 0.25);\n"
     "  float lines = saturate(1 - abs(band - 0.88) / 0.07) * saturate(1 - depth / 2.4) * smoothstep(0.3, 0.6, nz);\n"
     "  float swash = saturate(1 - depth / 0.4) * smoothstep(0.25, 0.55, vnoise2(p * 2 + t * 0.3));\n"
-    "  float caps = smoothstep(0.8, 1.0, v.wave.x) * smoothstep(0.6, 0.85, vnoise2(p * 0.6 + t * 0.12)) * saturate(depth / 3 - 1) * near;\n"
+    "  float caps = smoothstep(0.8, 1.0, v.wave.x) * smoothstep(0.6, 0.85, vnoise2(p * 0.6 + t * 0.12)) * saturate(depth / 3 - 1) * near * near;\n"
     "  float foam = saturate(lines + swash + caps * 0.8);\n"
     "  return lerp(c, float3(0.93, 0.95, 0.96) * (0.78 + 0.22 * diff), foam); }\n"
     "float4 ps3d(MO v) : SV_Target { float3 c = v.base;\n"
