@@ -9,6 +9,7 @@ void gpu_frame(int w, int h, const GpuParams *p) { (void)w; (void)h; (void)p; }
 void gpu_quads(const GpuQuadVertex *v, int n) { (void)v; (void)n; }
 void gpu_clear_depth(void) {}
 void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n) { (void)m; (void)inst; (void)n; }
+void gpu_mesh_free(void *gpu) { (void)gpu; }
 void gpu_screen_image(const u32 *pixels, int w, int h) { (void)pixels; (void)w; (void)h; }
 int  gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1) { (void)img; (void)u0; (void)v0; (void)u1; (void)v1; return 0; }
 void gpu_present(const u32 *cpu_pixels, int w, int h, int cw, int ch) { (void)cpu_pixels; (void)w; (void)h; (void)cw; (void)ch; }

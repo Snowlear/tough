@@ -43,7 +43,7 @@ typedef struct { u32 filter, u, v, w; f32 lod_bias; u32 aniso, cmp; f32 border[4
 typedef struct { u32 left, top, front, right, bottom, back; } Box;
 
 enum { FMT_RGBA32F = 2, FMT_RGB32F = 6, FMT_RG32F = 16, FMT_RGBA8 = 28, FMT_D32F = 40, FMT_R32U = 42, FMT_BGRA8 = 87 };
-enum { BIND_VB = 1, BIND_CB = 4, BIND_SRV = 8, BIND_RT = 0x20, BIND_DS = 0x40 };
+enum { BIND_VB = 1, BIND_IB = 2, BIND_CB = 4, BIND_SRV = 8, BIND_RT = 0x20, BIND_DS = 0x40 };
 enum { USAGE_DEFAULT = 0, USAGE_IMMUTABLE = 1, USAGE_DYNAMIC = 2, USAGE_STAGING = 3 };
 enum { CPU_WRITE = 0x10000, CPU_READ = 0x20000, MAP_READ = 1, MAP_DISCARD = 4 };
 
@@ -53,7 +53,7 @@ enum { DEV_CreateBuffer = 3, DEV_CreateTexture2D = 5, DEV_CreateSRV = 7, DEV_Cre
        DEV_CreateDepth = 21, DEV_CreateRaster = 22, DEV_CreateSampler = 23 };
 enum { CTX_VSSetCB = 7, CTX_PSSetSRV = 8, CTX_PSSetShader = 9, CTX_PSSetSamplers = 10, CTX_VSSetShader = 11,
        CTX_Draw = 13, CTX_Map = 14, CTX_Unmap = 15, CTX_PSSetCB = 16, CTX_IASetLayout = 17, CTX_IASetVB = 18,
-       CTX_DrawInstanced = 21, CTX_IASetTopology = 24, CTX_OMSetRT = 33, CTX_OMSetBlend = 35, CTX_OMSetDepth = 36,
+       CTX_IASetIB = 19, CTX_DrawIndexedInstanced = 20, CTX_DrawInstanced = 21, CTX_IASetTopology = 24, CTX_OMSetRT = 33, CTX_OMSetBlend = 35, CTX_OMSetDepth = 36,
        CTX_RSSetState = 43, CTX_RSSetViewports = 44, CTX_CopyResource = 47, CTX_UpdateSub = 48,
        CTX_ClearRTV = 50, CTX_ClearDSV = 53, CTX_GenerateMips = 54 };
 enum { SC_Present = 8, SC_GetBuffer = 9, SC_ResizeBuffers = 13 };
@@ -94,15 +94,18 @@ static const char shader_src[] =
     "  }\n"
     "  return float4(v.col.rgb, 1);\n"
     "}\n"
-    /* 3D meshes: per-instance model->view rows, Gouraud light and fog per vertex, reversed depth,
-       optional texture (mipmapped, anisotropic) whose coordinates follow the instance scale */
+    /* 3D meshes: per-instance model->view rows, Gouraud light, fog per pixel, reversed depth, optional
+       texture (mipmapped, anisotropic) whose coordinates follow the instance scale. An atlas texture
+       (tiles in lt.w x sc.w) repeats inside the tile the vertex names; the gradients come from the
+       unwrapped coordinates, so the wrap leaves no seam, and they are capped so distant tiles do not
+       blend into their neighbours. */
     "Texture2D meshtex : register(t2);\n"
     "SamplerState aniso : register(s1);\n"
     "struct MV { float3 pos : POSITION; float3 nrm : NORMAL; float4 col : COLOR; float2 uv : TEXCOORD0; uint ax : AXES;\n"
     "            float4 r0 : INST0; float4 r1 : INST1; float4 r2 : INST2; float4 lt : INST3; float4 tint : INST4;\n"
     "            float4 sc : INST5; };\n"
     "struct MO { float4 pos : SV_Position; float3 base : COLOR; float fog : FOG; float2 uv : TEXCOORD0;\n"
-    "            nointerpolation float tex : TEX; };\n"
+    "            nointerpolation float tex : TEX; nointerpolation float4 rect : RECT; };\n"
     "MO vs3d(MV v) { float4 p = float4(v.pos, 1);\n"
     "  float3 vp = float3(dot(v.r0, p), dot(v.r1, p), dot(v.r2, p));\n"
     "  MO o; o.pos = float4(vp.x * focal.x, vp.y * focal.y, near_z, vp.z);\n"
@@ -111,9 +114,20 @@ static const char shader_src[] =
     "  o.fog = vp.z;\n"                               /* depth; fog per pixel, right on big triangles too */
     "  float4 s = float4(v.sc.xyz, 1);\n"
     "  o.uv = float2(v.uv.x * s[v.ax & 3], v.uv.y * s[(v.ax >> 2) & 3]);\n"
-    "  o.tex = (v.lt.w > 0.5 && (v.ax & 16) == 0) ? 1 : 0; return o; }\n"
+    "  o.tex = (v.lt.w > 0.5 && (v.ax & 16) == 0) ? 1 : 0;\n"
+    "  uint tx = (uint)max(v.lt.w, 1), ty = (uint)max(v.sc.w, 1), t = (v.ax >> 8) & 255;\n"
+    "  o.rect = float4((float)(t % tx) / tx, (float)(t / tx % ty) / ty, 1.0 / tx, 1.0 / ty); return o; }\n"
     "float4 ps3d(MO v) : SV_Target { float3 c = v.base;\n"
-    "  if (v.tex > 0.5) c *= meshtex.Sample(aniso, v.uv).rgb;\n"
+    "  float2 gx = ddx(v.uv), gy = ddy(v.uv);\n"
+    "  if (v.tex > 0.5) {\n"
+    "    float2 uv = v.uv;\n"
+    "    if (v.rect.z < 1 || v.rect.w < 1) {\n"
+    "      uv = v.rect.xy + frac(v.uv) * v.rect.zw; gx *= v.rect.zw; gy *= v.rect.zw;\n"
+    "      float m = max(length(gx), length(gy)), lim = min(v.rect.z, v.rect.w) / 8;\n"
+    "      if (m > lim) { gx *= lim / m; gy *= lim / m; }\n"
+    "    }\n"
+    "    c *= meshtex.SampleGrad(aniso, uv, gx, gy).rgb;\n"
+    "  }\n"
     "  return float4(lerp(c, fog_color.rgb, saturate((v.fog - fog_s) / (fog_e - fog_s))), 1); }\n"
     /* final pass: the render texture stretched over the window */
     "struct BO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
@@ -352,37 +366,69 @@ static void *mesh_texture(Image *img) {
 
 static u32 rgba8(u32 c) { return (c >> 16 & 255) | (c & 0xFF00) | (c & 255) << 16 | 0xFF000000u; }
 
-void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n) {
-    if (n <= 0 || m->ntris <= 0) return;
-    if (!m->gpu) {                                   /* first use: one vertex per triangle corner */
-        usize count = (usize)m->ntris * 3;
-        MeshVertex *v = plat_alloc(sizeof *v * count);
-        for (int t = 0; t < m->ntris; t++) {
-            const Tri *tr = &m->tris[t];
-            int idx[3] = {tr->a, tr->b, tr->c};
-            for (int k = 0; k < 3; k++) {
-                const Vertex *s = &m->verts[idx[k]];
-                MeshVertex *d = &v[t * 3 + k];
+typedef struct { void *vb, *ib; u32 count; } GpuMesh;
+
+/* A mesh on the GPU: shared vertices and an index buffer. The colour belongs to the triangle in a
+ * Mesh, so a vertex is copied only where triangles of different colours meet at it. */
+static GpuMesh *upload_mesh(const Mesh *m) {
+    usize corners = (usize)m->ntris * 3;
+    MeshVertex *v = plat_alloc(sizeof *v * corners);
+    u32 *idx = plat_alloc(sizeof(u32) * corners), *first = plat_alloc(sizeof(u32) * ((usize)m->nverts + 1));
+    GpuMesh *g = plat_alloc(sizeof *g);
+    u32 nv = 0;
+    for (int t = 0; t < m->ntris; t++) {
+        const Tri *tr = &m->tris[t];
+        int corner[3] = {tr->a, tr->b, tr->c};
+        u32 col = rgba8(tr->color);
+        for (int k = 0; k < 3; k++) {
+            int vi = corner[k];
+            u32 at = first[vi];                      /* 1 + first copy of this vertex, 0 for none yet */
+            if (!at || v[at - 1].color != col) {
+                const Vertex *s = &m->verts[vi];
+                MeshVertex *d = &v[nv];
                 d->x = (f32)s->x / FX; d->y = (f32)s->y / FX; d->z = (f32)s->z / FX;
                 d->nx = (f32)s->nx / FX; d->ny = (f32)s->ny / FX; d->nz = (f32)s->nz / FX;
-                d->color = rgba8(tr->color);
+                d->color = col;
                 d->u = (f32)s->u / FX;
                 d->v = (f32)s->v / FX;
                 d->axes = s->uvax;
+                at = ++nv;
+                if (!first[vi]) first[vi] = at;
             }
+            idx[t * 3 + k] = at - 1;
         }
-        m->gpu = make_buffer(sizeof *v * count, BIND_VB, USAGE_IMMUTABLE, v);
-        plat_free(v, sizeof *v * count);
-        if (!m->gpu) return;
     }
+    g->vb = make_buffer(sizeof *v * nv, BIND_VB, USAGE_IMMUTABLE, v);
+    g->ib = make_buffer(sizeof(u32) * corners, BIND_IB, USAGE_IMMUTABLE, idx);
+    g->count = (u32)corners;
+    plat_free(v, sizeof *v * corners);
+    plat_free(idx, sizeof(u32) * corners);
+    plat_free(first, sizeof(u32) * ((usize)m->nverts + 1));
+    return g;
+}
+
+void gpu_mesh_free(void *gpu) {
+    GpuMesh *g = gpu;
+    if (!g) return;
+    RELEASE(g->vb);
+    RELEASE(g->ib);
+    plat_free(g, sizeof *g);
+}
+
+void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n) {
+    if (n <= 0 || m->ntris <= 0) return;
+    if (!m->gpu) m->gpu = upload_mesh(m);            /* first use */
+    GpuMesh *g = m->gpu;
+    if (!g->vb || !g->ib) return;
     if (!upload(&inst_vb, &inst_cap, BIND_VB, inst, sizeof *inst * (usize)n)) return;
     bind_3d();
     void *tex = m->texture ? mesh_texture(m->texture) : 0;
     M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 2, 1, &tex);
-    void *vbs[2] = {m->gpu, inst_vb};
+    void *vbs[2] = {g->vb, inst_vb};
     u32 strides[2] = {sizeof(MeshVertex), sizeof(GpuInstance)}, offsets[2] = {0, 0};
     M(ctx, CTX_IASetVB, void, u32, u32, void *const *, const u32 *, const u32 *)(ctx, 0, 2, vbs, strides, offsets);
-    M(ctx, CTX_DrawInstanced, void, u32, u32, u32, u32)(ctx, (u32)m->ntris * 3, (u32)n, 0, 0);
+    M(ctx, CTX_IASetIB, void, void *, u32, u32)(ctx, g->ib, FMT_R32U, 0);
+    M(ctx, CTX_DrawIndexedInstanced, void, u32, u32, u32, i32, u32)(ctx, g->count, (u32)n, 0, 0, 0);
 }
 
 void gpu_screen_image(const u32 *pixels, int w, int h) {

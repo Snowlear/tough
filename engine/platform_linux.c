@@ -8,9 +8,9 @@
 #include "tough.h"
 
 #if defined(__x86_64__)
-enum { SYS_read = 0, SYS_write = 1, SYS_close = 3, SYS_mmap = 9, SYS_munmap = 11, SYS_ioctl = 16, SYS_nanosleep = 35,
-       SYS_exit_group = 231, SYS_clock_gettime = 228, SYS_openat = 257, SYS_futex = 202,
-       SYS_sched_getaffinity = 204 };
+enum { SYS_read = 0, SYS_write = 1, SYS_close = 3, SYS_lseek = 8, SYS_mmap = 9, SYS_munmap = 11, SYS_ioctl = 16,
+       SYS_nanosleep = 35, SYS_exit_group = 231, SYS_clock_gettime = 228, SYS_openat = 257, SYS_futex = 202,
+       SYS_sched_getaffinity = 204, SYS_readlinkat = 267 };
 static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     i64 ret;
     register i64 r10 __asm__("r10") = d;
@@ -30,9 +30,9 @@ __asm__(".global tough_clone\ntough_clone:\n"
         " mov $60,%eax\n xor %edi,%edi\n syscall\n hlt\n"
         "1: ret\n");
 #elif defined(__aarch64__)
-enum { SYS_read = 63, SYS_write = 64, SYS_close = 57, SYS_mmap = 222, SYS_munmap = 215, SYS_ioctl = 29, SYS_nanosleep = 101,
-       SYS_exit_group = 94, SYS_clock_gettime = 113, SYS_openat = 56, SYS_futex = 98,
-       SYS_sched_getaffinity = 123 };
+enum { SYS_read = 63, SYS_write = 64, SYS_close = 57, SYS_lseek = 62, SYS_mmap = 222, SYS_munmap = 215, SYS_ioctl = 29,
+       SYS_nanosleep = 101, SYS_exit_group = 94, SYS_clock_gettime = 113, SYS_openat = 56, SYS_futex = 98,
+       SYS_sched_getaffinity = 123, SYS_readlinkat = 78 };
 static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     register i64 x8 __asm__("x8") = n;
     register i64 x0 __asm__("x0") = a;
@@ -109,6 +109,39 @@ int plat_write_file(const char *path, const void *data, usize size) {
     i64 n = sys3(SYS_write, fd, data, size);
     sys3(SYS_close, fd, 0, 0);
     return n == (i64)size;
+}
+
+static void *read_whole(const char *path, usize *size) {
+    int fd = open_path(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    i64 n = sys3(SYS_lseek, fd, 0, 2);                                          /* SEEK_END */
+    sys3(SYS_lseek, fd, 0, 0);
+    u8 *p = n >= 0 ? plat_alloc((usize)n + 1) : 0;
+    i64 got = 0;
+    while (p && got < n) {
+        i64 r = sys3(SYS_read, fd, p + got, n - got);
+        if (r <= 0) break;
+        got += r;
+    }
+    sys3(SYS_close, fd, 0, 0);
+    if (p && got != n) { plat_free(p, (usize)n + 1); p = 0; }
+    if (p && size) *size = (usize)n;
+    return p;
+}
+
+void *plat_read_file(const char *path, usize *size) {
+    if (path[0] != '/') {                                                        /* next to the program first */
+        char full[1024];
+        i64 n = sys6(SYS_readlinkat, AT_FDCWD, (i64)"/proc/self/exe", (i64)full, 700, 0, 0);
+        while (n > 0 && full[n - 1] != '/') n--;
+        usize k = str_len(path);
+        if (n > 0 && (usize)n + k < sizeof full) {
+            mem_copy(full + n, path, k + 1);
+            void *p = read_whole(full, size);
+            if (p) return p;
+        }
+    }
+    return read_whole(path, size);
 }
 
 i64 plat_now_us(void) {

@@ -67,6 +67,9 @@ typedef struct { u32 size; RECT monitor, work; u32 flags; } MONITORINFO;
 IMPORT i32    WINAPI GetMonitorInfoA(HANDLE, MONITORINFO *);
 IMPORT HANDLE WINAPI SetCapture(HANDLE);
 IMPORT i32    WINAPI ReleaseCapture(void);
+IMPORT i32    WINAPI ReadFile(HANDLE, void *, u32, u32 *, void *);
+IMPORT i32    WINAPI GetFileSizeEx(HANDLE, i64 *);
+IMPORT u32    WINAPI GetModuleFileNameA(HANDLE, char *, u32);
 
 static HANDLE hwnd, hdc, memdc, dib;
 static RECT windowed;
@@ -271,6 +274,39 @@ int plat_write_file(const char *path, const void *data, usize size) {
     int ok = WriteFile(f, data, (u32)size, &written, 0);
     CloseHandle(f);
     return ok && written == size;
+}
+
+static void *read_whole(const char *path, usize *size) {
+    HANDLE f = CreateFileA(path, 0x80000000, 1, 0, 3, 0x80, 0);                 /* GENERIC_READ, OPEN_EXISTING */
+    if (f == (HANDLE)-1) return 0;
+    i64 n = 0;
+    u8 *p = GetFileSizeEx(f, &n) && n >= 0 ? plat_alloc((usize)n + 1) : 0;
+    usize got = 0;
+    while (p && got < (usize)n) {
+        u32 r = 0, want = (u32)min64(n - (i64)got, 1 << 30);
+        if (!ReadFile(f, p + got, want, &r, 0) || r == 0) break;
+        got += r;
+    }
+    CloseHandle(f);
+    if (p && got != (usize)n) { plat_free(p, (usize)n + 1); p = 0; }
+    if (p && size) *size = (usize)n;
+    return p;
+}
+
+void *plat_read_file(const char *path, usize *size) {
+    int absolute = path[0] == '\\' || path[0] == '/' || (path[0] && path[1] == ':');
+    if (!absolute) {                                                             /* next to the program first */
+        char full[1024];
+        u32 n = GetModuleFileNameA(0, full, 700);
+        while (n > 0 && full[n - 1] != '\\' && full[n - 1] != '/') n--;
+        usize k = str_len(path);
+        if (n > 0 && n + k < sizeof full) {
+            mem_copy(full + n, path, k + 1);
+            void *p = read_whole(full, size);
+            if (p) return p;
+        }
+    }
+    return read_whole(path, size);
 }
 
 /* ---------------------------------------------------------------- threads */

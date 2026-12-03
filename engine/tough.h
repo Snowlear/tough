@@ -52,6 +52,9 @@ void  plat_sleep_ms(int ms);
 void *plat_alloc(usize size);                        /* zeroed memory */
 void  plat_free(void *p, usize size);
 int   plat_write_file(const char *path, const void *data, usize size);
+/* Whole file, with a 0 byte after it; 0 if it cannot be read. A relative path is looked for next to
+ * the program first, then from the working folder. Give it back with plat_free(p, *size + 1). */
+void *plat_read_file(const char *path, usize *size);
 int   plat_has_arg(const char *flag);
 const char *plat_arg(const char *prefix);           /* text after "--name=" on the command line, or 0 */
 void  plat_exit(int code);
@@ -107,7 +110,9 @@ void tough_parallel(void (*fn)(void *ctx, int i), void *ctx, int count);
 extern u32 *gfx_fb;
 extern int gfx_w, gfx_h;
 
-typedef struct { int w, h, opaque; u32 *px; int gpu_x, gpu_y, gpu_ok; void *gpu_tex; } Image;   /* 0xAARRGGBB; gpu_*: engine */
+/* 0xAARRGGBB pixels. tiles_x * tiles_y > 1 makes a mesh texture an atlas of equal tiles, each repeating
+ * on its own; a vertex picks its tile with UV_TILE(n), numbered left to right, top to bottom. gpu_*: engine */
+typedef struct { int w, h, opaque; u32 *px; int gpu_x, gpu_y, gpu_ok; void *gpu_tex; int tiles_x, tiles_y; } Image;
 
 void gfx_init(int w, int h);
 void gfx_flush(void);                                /* draw every queued command now */
@@ -148,6 +153,7 @@ static inline i64 fmul(i64 a, i64 b) { return (a * b) >> 16; }
  * UV_FLAT marks a vertex without texture: triangles touching it use their flat color only. */
 enum { UVA_X = 0, UVA_Y = 1, UVA_Z = 2, UVA_ONE = 3, UV_FLAT = 16 };
 #define UVAX(u, v) ((u32)(u) | (u32)(v) << 2)
+#define UV_TILE(n) ((u32)(n) << 8)                   /* tile of an atlas texture (Image tiles_x, tiles_y) */
 typedef struct { i64 x, y, z, nx, ny, nz; i32 u, v; u32 uvax; } Vertex;
 typedef struct { i32 a, b, c; u32 color; } Tri;
 typedef struct {
@@ -188,6 +194,9 @@ i64   fatan2_fine(i64 y, i64 x);                     /* angle of (x, y), fine un
 f32   tough_sqrtf(f32 x);
 
 Mesh *mesh_new(int maxv, int maxt);                  /* capacities grow as needed */
+/* Give a mesh back, GPU copy included. Only between frames: in update(), or in draw() before it is
+ * drawn again; a mesh drawn this frame stays in use until the frame is shown. */
+void  mesh_free(Mesh *m);
 int   mesh_vertex(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz);
 int   mesh_vertex_uv(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz, i64 u, i64 v, u32 uvax);
 void  mesh_tri(Mesh *m, int a, int b, int c, u32 color);
@@ -212,7 +221,8 @@ extern int tough_gpu_ready;                          /* a GPU device exists; it 
 extern const char *tough_gpu_name;
 
 typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVertex;    /* color: RGBA8 */
-typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4]; } GpuInstance;   /* light.w: textured */
+/* light.w: 0 untextured, else the texture's tiles_x; scale.w: its tiles_y */
+typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4]; } GpuInstance;
 typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4]; } GpuParams;
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
 
@@ -221,6 +231,7 @@ void gpu_frame(int w, int h, const GpuParams *p);
 void gpu_quads(const GpuQuadVertex *v, int n);
 void gpu_clear_depth(void);
 void gpu_mesh_batch(Mesh *m, const GpuInstance *inst, int n);
+void gpu_mesh_free(void *gpu);                       /* a Mesh's GPU copy */
 void gpu_screen_image(const u32 *pixels, int w, int h);
 int  gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1);
 void gpu_present(const u32 *cpu_pixels, int w, int h, int client_w, int client_h);   /* cpu_pixels 0: GPU frame */

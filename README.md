@@ -121,7 +121,8 @@ one, which is much faster than GDI (the 2D `bounce.c` went from 574 to ~3500 FPS
   sprite, circle, shadow and lit-ball shaders), consecutive meshes are grouped by mesh into **instanced**
   draws (the 8000 meshes of `city.c` become about a dozen draw calls), and the frame is drawn into a
   texture of the render size, then stretched to the window with point sampling. Images are packed into
-  one texture atlas on first use; meshes are uploaded on first use.
+  one texture atlas on first use; meshes are uploaded on first use, with shared vertices and an index
+  buffer (a vertex is copied only where triangles of different colours meet at it).
 * Game logic runs at a fixed **60 Hz**; each frame is drawn at the real moment between the last two
   steps (`tough_alpha`, `TOUGH_LERP(previous, current)`), so every frame above 60 is a smoother one.
   The frame rate is unlimited by default; `tough_set_fps_limit(60)`, `--fps=60` or **F** cap it.
@@ -160,6 +161,10 @@ the free camera takes fine angles, 1024 × 256 per turn, so slow turns stay smoo
 can carry a texture (`mesh->texture`, any `Image`; mipmapped and anisotropic on the GPU), and
 `g3d_draw_pose` draws it with yaw, pitch, roll, scale and a tint (`pose_set`); `g3d_visible` skips
 whole groups at once. Cameras: orbit (`g3d_camera`), free (`g3d_camera_free`) or `g3d_camera_lookat`.
+A texture can be an atlas (`tiles_x` x `tiles_y` equal tiles): each vertex names its tile with
+`UV_TILE(n)` and the tile repeats on its own, so one mesh can carry many facades or road markings
+in one draw. `mesh_free` gives a mesh back, GPU copy included, for worlds that build detail as the
+camera moves. `plat_read_file` reads a whole file, looking next to the program first.
 
 Input: `key_down`, `key_hit`, `mouse_x`, `mouse_y`, `mouse_down` / `mouse_hit` (left button),
 `mouse_right_down` / `mouse_right_hit` and `mouse_wheel` (notches since the last update). A drag keeps

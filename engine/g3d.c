@@ -45,7 +45,7 @@ typedef struct {
     f32 l, lx, ly;                   /* light/depth */
     f32 uz, uzx, uzy, vz, vzx, vzy;  /* u/depth and v/depth */
     const Image *tex;
-    u32 color;
+    u32 color, tile;                 /* tile of an atlas texture */
 } RTri;
 
 static VVert *vbuf;
@@ -282,7 +282,7 @@ static void plane_to_screen(const f32 *k, f32 x0, f32 y0, f32 *v, f32 *vx, f32 *
     *v = k[0] * (x0 - hw) / foc + k[1] * (hh - y0) / foc + k[2];
 }
 
-static void setup_tri(const VVert *a, const VVert *b, const VVert *c, u32 color, const Image *tex) {
+static void setup_tri(const VVert *a, const VVert *b, const VVert *c, u32 color, const Image *tex, u32 tile) {
     f32 hw = gfx_w * 0.5f, hh = gfx_h * 0.5f, foc = (f32)g3d_focal;
     f32 fx0 = hw + a->x * foc / a->z, fy0 = hh - a->y * foc / a->z;
     f32 fx1 = hw + b->x * foc / b->z, fy1 = hh - b->y * foc / b->z;
@@ -333,11 +333,12 @@ static void setup_tri(const VVert *a, const VVert *b, const VVert *c, u32 color,
         plane_to_screen(k, sx, sy, &t->vz, &t->vzx, &t->vzy);
     }
     t->color = color;
+    t->tile = tile;
     g3d_tris++;
 }
 
 /* clip a triangle against the near plane (z = NEAR_Z) and set up the 1 or 2 results */
-static void clip_tri(const VVert *v0, const VVert *v1, const VVert *v2, u32 color, const Image *tex) {
+static void clip_tri(const VVert *v0, const VVert *v1, const VVert *v2, u32 color, const Image *tex, u32 tile) {
     const VVert *in[3] = {v0, v1, v2};
     VVert out[4];
     int n = 0;
@@ -352,8 +353,8 @@ static void clip_tri(const VVert *v0, const VVert *v1, const VVert *v2, u32 colo
             out[n++] = m;
         }
     }
-    if (n >= 3) setup_tri(&out[0], &out[1], &out[2], color, tex);
-    if (n == 4) setup_tri(&out[0], &out[2], &out[3], color, tex);
+    if (n >= 3) setup_tri(&out[0], &out[1], &out[2], color, tex, tile);
+    if (n == 4) setup_tri(&out[0], &out[2], &out[3], color, tex, tile);
 }
 
 /* ---------------------------------------------------------------- rasterizer */
@@ -375,10 +376,15 @@ static inline u32 modulate(u32 a, u32 b) {                  /* per channel a * b
     return r << 16 | g << 8 | bl;
 }
 
-static inline u32 texel(const Image *t, f32 u, f32 v) {      /* nearest, repeating */
-    i32 x = (i32)((u - floorf_(u)) * (f32)t->w), y = (i32)((v - floorf_(v)) * (f32)t->h);
-    if (x >= t->w) x = t->w - 1;
-    if (y >= t->h) y = t->h - 1;
+/* nearest, repeating; in an atlas each tile repeats on its own */
+static inline u32 texel(const Image *t, f32 u, f32 v, u32 tile) {
+    i32 nx = t->tiles_x > 1 ? t->tiles_x : 1, ny = t->tiles_y > 1 ? t->tiles_y : 1;
+    i32 tw = t->w / nx, th = t->h / ny;
+    i32 x = (i32)((u - floorf_(u)) * (f32)tw), y = (i32)((v - floorf_(v)) * (f32)th);
+    if (x >= tw) x = tw - 1;
+    if (y >= th) y = th - 1;
+    x += (i32)(tile % (u32)nx) * tw;
+    y += (i32)(tile / (u32)nx % (u32)ny) * th;
     return t->px[y * t->w + x];
 }
 
@@ -405,7 +411,7 @@ static void raster_tex(const Band *b, const RTri *t, int ys, int ye) {
                 if (z > *zp) {
                     *zp = z;
                     f32 iz = 1.0f / z;
-                    u32 c = modulate(texel(t->tex, uz * iz, vz * iz), t->color);
+                    u32 c = modulate(texel(t->tex, uz * iz, vz * iz, t->tile), t->color);
                     *p = shade(c, light_at(l, iz), fog_at(iz));
                 }
             } else if (seen) break;
@@ -565,13 +571,13 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
         f32 L[3] = {(f32)light_x / FX, (f32)light_y / FX, (f32)light_z / FX};
         for (int j = 0; j < 3; j++)                          /* light in model space: N^T * L */
             c->inst.light[j] = ((f32)ps->n[j] * L[0] + (f32)ps->n[3 + j] * L[1] + (f32)ps->n[6 + j] * L[2]) / FX;
-        c->inst.light[3] = m->texture ? 1.0f : 0.0f;
+        c->inst.light[3] = m->texture ? (f32)(m->texture->tiles_x > 1 ? m->texture->tiles_x : 1) : 0.0f;
         c->inst.tint[0] = (f32)(ps->tint >> 16 & 255) / 255;
         c->inst.tint[1] = (f32)(ps->tint >> 8 & 255) / 255;
         c->inst.tint[2] = (f32)(ps->tint & 255) / 255;
         c->inst.tint[3] = 1;
         for (int i = 0; i < 3; i++) c->inst.scale[i] = (f32)ps->uvs[i] / FX;
-        c->inst.scale[3] = 1;
+        c->inst.scale[3] = m->texture && m->texture->tiles_y > 1 ? (f32)m->texture->tiles_y : 1.0f;
         g3d_tris += m->ntris;
         return 1;
     }
@@ -608,8 +614,9 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
         const Image *tex = m->texture && !((m->verts[tr->a].uvax | m->verts[tr->b].uvax | m->verts[tr->c].uvax) & UV_FLAT)
                                ? m->texture : 0;
         u32 color = ps->tint == 0xFFFFFF ? tr->color : modulate(tr->color, ps->tint);
-        if (all_in || (a->z >= NEAR_Z && b->z >= NEAR_Z && c->z >= NEAR_Z)) setup_tri(a, b, c, color, tex);
-        else if (a->z >= NEAR_Z || b->z >= NEAR_Z || c->z >= NEAR_Z) clip_tri(a, b, c, color, tex);
+        u32 tile = m->verts[tr->a].uvax >> 8 & 255;
+        if (all_in || (a->z >= NEAR_Z && b->z >= NEAR_Z && c->z >= NEAR_Z)) setup_tri(a, b, c, color, tex, tile);
+        else if (a->z >= NEAR_Z || b->z >= NEAR_Z || c->z >= NEAR_Z) clip_tri(a, b, c, color, tex, tile);
     }
     if (ntris == first) return 1;
     i32 ymin = tris[first].miny, ymax = tris[first].maxy;
@@ -648,6 +655,14 @@ Mesh *mesh_new(int maxv, int maxt) {
     m->verts = plat_alloc(sizeof(Vertex) * (usize)m->cap_v);
     m->tris = plat_alloc(sizeof(Tri) * (usize)m->cap_t);
     return m;
+}
+
+void mesh_free(Mesh *m) {
+    if (!m) return;
+    gpu_mesh_free(m->gpu);
+    plat_free(m->verts, sizeof(Vertex) * (usize)m->cap_v);
+    plat_free(m->tris, sizeof(Tri) * (usize)m->cap_t);
+    plat_free(m, sizeof *m);
 }
 
 int mesh_vertex_uv(Mesh *m, i64 x, i64 y, i64 z, i64 nx, i64 ny, i64 nz, i64 u, i64 v, u32 uvax) {
