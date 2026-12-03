@@ -191,6 +191,12 @@ void  g3d_sun(i64 strength);                         /* FX: how strong the direc
 /* the sky's colours for what reflects it (water, gloss): the sun's light (white at noon, red low down), the
  * sky overhead and at the horizon (GPU; by default white and from the fog's colour) */
 void  g3d_sky(u32 sun_color, u32 zenith, u32 horizon);
+/* Lights of their own - headlamps, lamps - for this frame (the GPU draws them; up to G3D_LIGHTS, the
+ * nearest first; no shadows): where it is (world metres), the way a spot points (0, 0, 0: a point light,
+ * all round), how far it reaches, its cone (cosines of the inner and outer half angles), colour and
+ * strength (1: as bright as the sun's direct light on a surface facing it). */
+#define G3D_LIGHTS 24
+void  g3d_add_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength);
 void  g3d_fog(u32 color, i64 start, i64 end);        /* distances in FX; beyond `end` nothing is drawn */
 void  g3d_begin(void);                               /* clear the depth buffer */
 void  g3d_camera(i64 tx, i64 ty, i64 tz, i64 yaw, i64 pitch, i64 dist);   /* orbit around a target */
@@ -242,11 +248,14 @@ typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVerte
 typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4], world[4]; } GpuInstance;
 /* vi0..2: the camera's rotation, view to world; lightw: towards the sun; sr, su, sf, sc: the two shadow
  * cascades' axes (scaled to -1..1) and centres, relative to the camera */
+/* nl: how many lights, how far from the camera the farthest reaches; lp, ld, lc: each light's place (view space) and reach, the way it points and the
+ * cosine of its outer cone, its colour (times strength) and the cosine of its inner cone */
 typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4], time, sun, shadows, pad;
                  f32 vi0[4], vi1[4], vi2[4], lightw[4], sr[2][4], su[2][4], sf[2][4], sc[2][4];
                  f32 sunc[4], skyz[4], skyh[4];          /* the sun's colour; the sky overhead, at the horizon */
-               } GpuParams;
+                 f32 nl[4], lp[G3D_LIGHTS][4], ld[G3D_LIGHTS][4], lc[G3D_LIGHTS][4]; } GpuParams;
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
+void g3d_light_mask(GpuMeshCmd *c);                  /* which of the frame's lights reach it: into tint.w */
 
 int  gpu_init(void *window);
 void gpu_frame(int w, int h, const GpuParams *p);

@@ -164,6 +164,84 @@ void g3d_exec_zclear(const Band *b, const void *p) {
 /* marker for meshes recorded for the GPU; the CPU renderer never sees them */
 void g3d_exec_gpu_mesh(const Band *b, const void *p) { (void)b; (void)p; }
 
+/* the frame's own lights, as given; g3d_gpu_params picks the nearest */
+#define LIGHT_CANDIDATES 512
+typedef struct { f32 x, y, z, dx, dy, dz, range, cin, cout, r, g, b; } DynLight;
+static DynLight dyn_lights[LIGHT_CANDIDATES];
+static int ndyn, npicked;
+static f32 picked[G3D_LIGHTS][4];                    /* the lights in use: world x, y, z, reach */
+
+void g3d_add_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength) {
+    if (ndyn >= LIGHT_CANDIDATES || range <= 0 || strength <= 0) return;
+    DynLight *l = &dyn_lights[ndyn++];
+    f32 dl = tough_sqrtf(dx * dx + dy * dy + dz * dz);
+    l->x = x; l->y = y; l->z = z; l->range = range;
+    if (dl < 1e-4f || cos_out <= -1) { l->dx = l->dy = l->dz = 0; l->cout = -2; l->cin = -1; }
+    else { l->dx = dx / dl; l->dy = dy / dl; l->dz = dz / dl; l->cout = cos_out; l->cin = cos_in > cos_out + 1e-3f ? cos_in : cos_out + 1e-3f; }
+    l->r = (f32)(color >> 16 & 255) / 255 * strength;
+    l->g = (f32)(color >> 8 & 255) / 255 * strength;
+    l->b = (f32)(color & 255) / 255 * strength;
+}
+
+/* the nearest lights that can reach what is in view, into view space */
+static void pick_lights(GpuParams *p) {
+    f32 cx = (f32)cam_x / FX, cy = (f32)cam_y / FX, cz = (f32)cam_z / FX;
+    f32 vcy = (f32)cam_cy / FX, vsy = (f32)cam_sy / FX, vcp = (f32)cam_cp / FX, vsp = (f32)cam_sp / FX;
+    f32 V[3][3] = {{vcy, 0, -vsy}, {-vsp * vsy, vcp, -vsp * vcy}, {vcp * vsy, vsp, vcp * vcy}};
+    static f32 score[LIGHT_CANDIDATES];
+    p->nl[1] = 0;
+    for (int i = 0; i < ndyn; i++) {
+        const DynLight *l = &dyn_lights[i];
+        f32 rx = l->x - cx, ry = l->y - cy, rz = l->z - cz, vz = V[2][0] * rx + V[2][1] * ry + V[2][2] * rz;
+        f32 d = tough_sqrtf(rx * rx + ry * ry + rz * rz);
+        score[i] = vz + l->range < 0 || d - l->range > fog_end ? 1e30f : d - l->range * 0.5f;   /* all behind: no use */
+    }
+    int n = 0;
+    while (n < G3D_LIGHTS) {
+        int best = -1;
+        for (int i = 0; i < ndyn; i++)
+            if (score[i] < 1e29f && (best < 0 || score[i] < score[best])) best = i;
+        if (best < 0) break;
+        score[best] = 1e30f;
+        const DynLight *l = &dyn_lights[best];
+        f32 r[3] = {l->x - cx, l->y - cy, l->z - cz}, d[3] = {l->dx, l->dy, l->dz};
+        for (int k = 0; k < 3; k++) {
+            p->lp[n][k] = V[k][0] * r[0] + V[k][1] * r[1] + V[k][2] * r[2];
+            p->ld[n][k] = V[k][0] * d[0] + V[k][1] * d[1] + V[k][2] * d[2];
+        }
+        p->lp[n][3] = l->range;
+        p->ld[n][3] = l->cout;
+        p->lc[n][0] = l->r; p->lc[n][1] = l->g; p->lc[n][2] = l->b; p->lc[n][3] = l->cin;
+        picked[n][0] = l->x; picked[n][1] = l->y; picked[n][2] = l->z; picked[n][3] = l->range;
+        f32 reach = tough_sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) + l->range;
+        if (reach > p->nl[1]) p->nl[1] = reach;
+        n++;
+    }
+    npicked = n;
+    p->nl[0] = (f32)n;
+    p->nl[2] = p->nl[3] = 0;
+}
+
+/* the lights whose reach touches a mesh draw's bounding sphere, as bits (nearest light: bit 0) */
+void g3d_light_mask(GpuMeshCmd *c) {
+    GpuInstance *in = &c->inst;
+    u32 mask = 0;
+    if (npicked && c->mesh->radius > 0) {
+        f32 s = 0;
+        for (int j = 0; j < 3; j++) {
+            f32 l = in->r0[j] * in->r0[j] + in->r1[j] * in->r1[j] + in->r2[j] * in->r2[j];
+            if (l > s) s = l;
+        }
+        f32 rad = (f32)c->mesh->radius / FX * tough_sqrtf(s);
+        for (int i = 0; i < npicked; i++) {
+            f32 dx = in->world[0] - picked[i][0], dy = in->world[1] - picked[i][1], dz = in->world[2] - picked[i][2], q = rad + picked[i][3];
+            if (dx * dx + dy * dy + dz * dz < q * q) mask |= 1u << i;
+        }
+        if (rad > 40) mask &= 0xFu;                      /* the ground, roads, blocks: the four nearest lights (cost) */
+    } else if (npicked) mask = 0xFu;
+    in->tint[3] = (f32)mask;
+}
+
 void g3d_gpu_params(GpuParams *p) {
     p->inv_w = 1.0f / (f32)gfx_w;
     p->inv_h = 1.0f / (f32)gfx_h;
@@ -219,6 +297,7 @@ void g3d_gpu_params(GpuParams *p) {
         }
         sh_half[c] = half[c];
     }
+    pick_lights(p);
 }
 
 void g3d_begin(void) {
@@ -233,7 +312,7 @@ void g3d_begin(void) {
     g3d_tris = g3d_objects = g3d_culled = 0;
 }
 
-void g3d_frame_reset(void) { ntris = 0; }
+void g3d_frame_reset(void) { ntris = 0; ndyn = 0; }
 
 /* ---------------------------------------------------------------- cameras */
 

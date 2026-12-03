@@ -503,6 +503,9 @@ static int gpu_meshes(int first) {
 static void gpu_run(void) {
     GpuParams p;
     g3d_gpu_params(&p);
+    if (p.nl[0] > 0.5f)                                               /* each draw: the lights that reach it */
+        for (int k = 0; k < ncmds; k++)
+            if (cmds[k].exec == g3d_exec_gpu_mesh) g3d_light_mask((GpuMeshCmd *)(arena + cmds[k].off));
     gpu_frame(gfx_w, gfx_h, &p);
     if (p.shadows > 0.5f && gpu_shadows_ready())                         /* the sun's view first, both cascades */
         for (int c = 0; c < 2; c++) {
