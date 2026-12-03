@@ -124,6 +124,10 @@ u32  rgb(i64 r, i64 g, i64 b);
 u32  gfx_lerp_color(u32 a, u32 b, i64 t, i64 tmax);
 void gfx_clear(u32 color);
 void gfx_copy(const u32 *pixels);                    /* whole screen from a w*h buffer */
+/* A picture made anew each frame (a map, a video): w*h opaque pixels at (x, y), read when the frame is
+ * drawn, so keep them until then. Unlike a sprite it is sent to the GPU every time it is drawn, by the
+ * way gfx_copy goes: one such picture a frame is what it is for. */
+void gfx_blit(const u32 *pixels, int w, int h, int x, int y);
 void gfx_pixel(int x, int y, u32 color);
 void gfx_hline(int x0, int x1, int y, u32 color);
 void gfx_rect(int x, int y, int w, int h, u32 color);

@@ -160,6 +160,20 @@ void gfx_copy(const u32 *pixels) {
     c->src = pixels;
 }
 
+typedef struct { const u32 *src; i32 x, y, w, h; } BlitCmd;
+static void exec_blit(const Band *b, const void *p) {
+    const BlitCmd *c = p;
+    int x0 = c->x > 0 ? c->x : 0, x1 = c->x + c->w < b->w ? c->x + c->w : b->w;
+    if (x0 >= x1) return;
+    for (int y = row_lo(b, c->y), y1 = row_hi(b, c->y + c->h - 1); y <= y1; y++)
+        mem_copy(b->fb + y * b->w + x0, c->src + (usize)(y - c->y) * c->w + (x0 - c->x), (usize)(x1 - x0) * 4);
+}
+void gfx_blit(const u32 *pixels, int w, int h, int x, int y) {
+    if (w <= 0 || h <= 0 || x >= gfx_w || x + w <= 0 || y >= gfx_h || y + h <= 0) return;
+    BlitCmd *c = gfx_cmd_push(exec_blit, y, y + h - 1, sizeof *c);
+    c->src = pixels; c->x = x; c->y = y; c->w = w; c->h = h;
+}
+
 typedef struct { i32 x, y, w, h; u32 color; } RectCmd;
 static void exec_rect(const Band *b, const void *p) {
     const RectCmd *c = p;
@@ -560,6 +574,12 @@ static void gpu_run(void) {
             qflush();
             gpu_screen_image(((const CopyCmd *)a)->src, gfx_w, gfx_h);
             quad(0, 0, W, H, white, white, 0, 0, 1, 1, 0, 0, 1, 1, 5);
+            qflush();
+        } else if (e == exec_blit) {                                    /* the same way, any size, anywhere */
+            const BlitCmd *o = a;
+            qflush();
+            gpu_screen_image(o->src, o->w, o->h);
+            quad((f32)o->x, (f32)o->y, (f32)(o->x + o->w), (f32)(o->y + o->h), white, white, 0, 0, 1, 1, 0, 0, 1, 1, 5);
             qflush();
         } else if (e == exec_rect) {
             const RectCmd *r = a;
