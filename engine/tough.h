@@ -305,6 +305,10 @@ int  g3d_shadow_wants(const GpuMeshCmd *c, int cascade);   /* does it reach into
 extern int tough_fps;
 extern i64 tough_ticks;                              /* update steps since start */
 extern int tough_shot;                               /* --shot: deterministic run, saves tough_shot.bmp */
+extern int tough_esc_quits;                          /* 1 (default): Esc ends the run; 0: the game takes Esc (a pause menu) */
+extern int tough_paused;                             /* 1: the world holds still - update() still runs (for a menu), tough_ticks
+                                                        stays, frames are drawn at the last step (tough_alpha = FX) */
+void tough_quit(void);                               /* end the run after this frame */
 extern int tough_fps_limit;                          /* 0 = draw as fast as possible (default) */
 extern i64 tough_alpha;                              /* FX: where this frame sits between the last two updates */
 extern i64 tough_draw_us, tough_present_us;          /* averaged cost of the last frames, microseconds */

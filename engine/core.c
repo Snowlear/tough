@@ -185,6 +185,10 @@ static void wait_until(i64 deadline) {
     }
 }
 
+int tough_esc_quits = 1, tough_paused;
+static int quit_asked;
+void tough_quit(void) { quit_asked = 1; }
+
 int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, tough_fn draw) {
     tough_shot = plat_has_arg("--shot");
     const char *fps_arg = plat_arg("--fps=");
@@ -204,8 +208,9 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
     int fixed = tough_shot && !live;
     i64 last = plat_now_us(), acc = 0, fps_t = last, next_frame = last;
     int frames = 0;
+    i64 steps = 0;                                       /* update steps run, paused or not */
     while (plat_pump()) {
-        if (key_down(KEY_ESC)) break;
+        if (quit_asked || (tough_esc_quits && key_down(KEY_ESC))) break;
         engine_keys();
         if (!sync_size()) { plat_sleep_ms(10); last = plat_now_us(); continue; }
         i64 now = plat_now_us();
@@ -215,10 +220,11 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
         while (acc >= TOUGH_STEP_US) {
             update();
             input_clear_hits();
-            tough_ticks++;
+            if (!tough_paused) tough_ticks++;              /* paused: the world's clock holds */
+            steps++;
             acc -= TOUGH_STEP_US;
         }
-        tough_alpha = fixed ? FX : acc * FX / TOUGH_STEP_US;
+        tough_alpha = fixed || tough_paused ? FX : acc * FX / TOUGH_STEP_US;
         i64 t0 = plat_now_us();
         draw();
         gfx_flush();
@@ -233,7 +239,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
             frames = 0;
             fps_t = now;
         }
-        if (tough_shot && tough_ticks >= 150) {
+        if (tough_shot && steps >= 150) {
             gfx_save_bmp("tough_shot.bmp");
             break;
         }
