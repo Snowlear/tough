@@ -390,5 +390,57 @@ int plat_thread_start(void (*fn)(void *), void *arg, usize stack) {
 void plat_wait(volatile i32 *addr, i32 seen) { WaitOnAddress(addr, &seen, 4, 0xFFFFFFFF); }
 void plat_wake_all(volatile i32 *addr) { WakeByAddressAll((void *)addr); }
 
+/* ---------------------------------------------------------------- sound out: winmm's waveOut
+ * A few blocks queued with the device; a thread of its own waits on the device's event and fills each
+ * block again as it comes back, from the engine's mixer. No device: 0, and the game goes on silent. */
+
+typedef struct { u16 tag, channels; u32 rate, bytes_per_sec; u16 align, bits, extra; } WAVEFORMATEX;
+typedef struct WAVEHDR { char *data; u32 length, recorded; usize user; u32 flags, loops; struct WAVEHDR *next; usize reserved; } WAVEHDR;
+IMPORT u32    WINAPI waveOutOpen(HANDLE *, u32, const WAVEFORMATEX *, usize, usize, u32);
+IMPORT u32    WINAPI waveOutPrepareHeader(HANDLE, WAVEHDR *, u32);
+IMPORT u32    WINAPI waveOutWrite(HANDLE, WAVEHDR *, u32);
+IMPORT HANDLE WINAPI CreateEventA(void *, i32, i32, const char *);
+IMPORT u32    WINAPI WaitForSingleObject(HANDLE, u32);
+IMPORT i32    WINAPI SetThreadPriority(HANDLE, i32);
+IMPORT HANDLE WINAPI GetCurrentThread(void);
+
+#define AUDIO_BLOCKS 5
+static HANDLE wave_out, wave_event;
+static WAVEHDR wave_hdr[AUDIO_BLOCKS];
+static void (*wave_fill)(i16 *, int);
+static int wave_frames;
+
+static void audio_thread(void *arg) {
+    (void)arg;
+    SetThreadPriority(GetCurrentThread(), 2);                                   /* THREAD_PRIORITY_HIGHEST: never late */
+    for (;;) {
+        WaitForSingleObject(wave_event, 100);
+        for (int i = 0; i < AUDIO_BLOCKS; i++)
+            if (wave_hdr[i].flags & 1) {                                         /* WHDR_DONE: played, fill it again */
+                wave_fill((i16 *)wave_hdr[i].data, wave_frames);
+                wave_hdr[i].flags &= ~1u;
+                waveOutWrite(wave_out, &wave_hdr[i], sizeof(WAVEHDR));
+            }
+    }
+}
+
+int plat_audio_open(int rate, int frames, void (*fill)(i16 *out, int frames)) {
+    WAVEFORMATEX f = {1 /* PCM */, 2, (u32)rate, (u32)rate * 4, 4, 16, 0};
+    wave_event = CreateEventA(0, 0, 0, 0);
+    if (!wave_event || waveOutOpen(&wave_out, 0xFFFFFFFFu /* WAVE_MAPPER */, &f, (usize)wave_event, 0, 0x50000 /* CALLBACK_EVENT */))
+        return 0;
+    wave_fill = fill;
+    wave_frames = frames;
+    for (int i = 0; i < AUDIO_BLOCKS; i++) {
+        WAVEHDR *h = &wave_hdr[i];
+        h->data = plat_alloc((usize)frames * 4);
+        h->length = (u32)frames * 4;
+        if (!h->data || waveOutPrepareHeader(wave_out, h, sizeof *h)) return 0;
+        fill((i16 *)h->data, frames);
+        waveOutWrite(wave_out, h, sizeof *h);
+    }
+    return plat_thread_start(audio_thread, 0, 0);
+}
+
 /* process entry point: there is no C runtime, so we start here */
 void tough_entry(void) { plat_exit(tough_main()); }

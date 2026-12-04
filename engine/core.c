@@ -106,7 +106,7 @@ static void engine_keys(void) {
         if (i == 0) tough_set_fullscreen(!is_fullscreen);
         if (i == 1 && tough_pixel_scale > 1) tough_pixel_scale--;                     /* + : sharper */
         if (i == 2 && tough_pixel_scale > 0 && tough_pixel_scale < 16) tough_pixel_scale++;   /* - : faster */
-        if (i == 3 && tough_gpu_ready) tough_gpu = !tough_gpu;                              /* G : GPU / CPU */
+        if (i == 3 && tough_gpu_ready && tough_gpu_key) tough_gpu = !tough_gpu;             /* G : GPU / CPU, unless the game takes G */
     }
 }
 
@@ -220,7 +220,7 @@ static void wait_until(i64 deadline) {
     }
 }
 
-int tough_esc_quits = 1, tough_paused;
+int tough_esc_quits = 1, tough_paused, tough_gpu_key = 1;
 static int quit_asked;
 void tough_quit(void) { quit_asked = 1; }
 
@@ -235,6 +235,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
     start_threads();                                            /* first: the GPU's start compiles on every core */
     if (!plat_init(title, w, h)) return 1;
     tough_gpu = tough_gpu_ready && !plat_has_arg("--cpu");      /* --cpu: draw on the CPU, show via the GPU */
+    audio_init();                                               /* sound out, if there is a device (or --wav=, a test) */
     gfx_init(w, h);
     sync_size();
     init();
@@ -259,6 +260,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
         if (acc > 200000) acc = 200000;                  /* don't spiral after a long stall */
         while (acc >= TOUGH_STEP_US) {
             update();
+            audio_step();                                        /* --wav=: the mix keeps step with the simulation */
             input_clear_hits();
             if (!tough_paused) tough_ticks++;              /* paused: the world's clock holds */
             steps++;
@@ -299,6 +301,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
             next_frame = now;
         }
     }
+    audio_close();                                              /* --wav=: the file written */
     return 0;
 }
 

@@ -358,11 +358,59 @@ void g3d_exec_gpu_mesh(const Band *b, const void *p);
 void g3d_gpu_params(GpuParams *p);
 int  g3d_shadow_wants(const GpuMeshCmd *c, int cascade);   /* does it reach into that cascade? */
 
+/* ---------------------------------------------------------------- sound (audio.c)
+ * Sounds are made in code: a Sound is mono samples at AUDIO_RATE, built with the synth_* helpers. A voice
+ * plays one, once or in a loop; snd_* return a handle (0: none - no device, or no room), and a handle of
+ * a voice that has ended is simply ignored. A voice placed in the world (snd_play3d) is heard from the
+ * listener (audio_listener, set each frame): full volume within `ref` metres, quieter as 1 / distance
+ * beyond, duller far off, panned round the head, its pitch shifted as it comes or goes (Doppler).
+ * Mixed on a thread of the platform's (winmm's waveOut on Windows; none yet on Linux). Without a device
+ * nothing plays and nothing waits. --wav=file.wav: no device, the mix rendered step by step with the
+ * simulation into that file (written when the run ends) - a test; --nosound: silent. */
+#define AUDIO_RATE 48000
+typedef struct { f32 *s; int n; } Sound;
+enum { WAVE_SINE, WAVE_SQUARE, WAVE_SAW, WAVE_TRIANGLE, WAVE_NOISE };
+extern f32 audio_volume;                             /* the master volume, 0..1 */
+extern int audio_ready;                              /* a sound device is playing */
+Sound *sound_new(f32 seconds);                       /* silence, to build on */
+void  sound_free(Sound *s);                          /* any voice playing it stops */
+void  synth_tone(Sound *s, f32 t0, f32 t1, f32 f0, f32 f1, int wave, f32 amp);   /* add a wave from t0 to t1 s (t1 <= 0: the end),
+                                                        gliding from f0 to f1 Hz; WAVE_NOISE ignores the frequency */
+void  synth_adsr(Sound *s, f32 attack, f32 decay, f32 sustain, f32 release);   /* seconds; multiplies what is there */
+void  synth_decay(Sound *s, f32 t0, f32 tau);        /* from t0 on, e^(-t/tau) */
+void  synth_lowpass(Sound *s, f32 freq, f32 q);      /* biquads; q 0.7: plain, higher: a peak at freq */
+void  synth_highpass(Sound *s, f32 freq, f32 q);
+void  synth_bandpass(Sound *s, f32 freq, f32 q);
+void  synth_gain(Sound *s, f32 g);
+void  synth_drive(Sound *s, f32 drive);              /* soft clipping: growl, a horn's edge */
+void  synth_normalize(Sound *s, f32 peak);
+void  synth_echo(Sound *s, f32 delay, f32 feedback);
+void  synth_loopable(Sound *s, f32 seconds);         /* the tail faded into the head: a loop without a click */
+void  synth_add(Sound *s, const Sound *src, f32 at, f32 vol);
+f32   audio_sin(f32 radians);                        /* the maths the helpers use, for a game's own synthesis */
+f32   audio_exp(f32 x);
+int   snd_play(const Sound *s, f32 vol, f32 pan, f32 pitch, int loop);   /* pan -1 left .. 1 right; pitch 1: as made */
+int   snd_play3d(const Sound *s, f32 x, f32 y, f32 z, f32 ref, f32 vol, f32 pitch, int loop);
+void  snd_set(int voice, f32 vol, f32 pitch);
+void  snd_pan(int voice, f32 pan);
+void  snd_move(int voice, f32 x, f32 y, f32 z);      /* a placed voice follows what makes it */
+void  snd_stop(int voice, f32 fade_seconds);         /* 0: at once */
+int   snd_playing(int voice);
+void  snd_stop_all(void);
+void  audio_listener(f32 x, f32 y, f32 z, f32 fx, f32 fz);   /* where the ears are and which way they face (the ground plane) */
+void  audio_init(void);                              /* engine: tough_run calls these */
+void  audio_step(void);
+void  audio_close(void);
+/* the platform's sound out: stereo 16-bit at `rate`; fill(out, frames) makes each block on a thread of
+ * the platform's; 0 if there is no device */
+int   plat_audio_open(int rate, int frames, void (*fill)(i16 *out, int frames));
+
 /* ---------------------------------------------------------------- core (core.c) */
 extern int tough_fps;
 extern i64 tough_ticks;                              /* update steps since start */
 extern int tough_shot;                               /* --shot: deterministic run, saves tough_shot.bmp */
 extern int tough_esc_quits;                          /* 1 (default): Esc ends the run; 0: the game takes Esc (a pause menu) */
+extern int tough_gpu_key;                            /* 1 (default): G switches GPU / CPU; 0: the game takes G */
 extern int tough_paused;                             /* 1: the world holds still - update() still runs (for a menu), tough_ticks
                                                         stays, frames are drawn at the last step (tough_alpha = FX) */
 void tough_quit(void);                               /* end the run after this frame */

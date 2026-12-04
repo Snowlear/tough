@@ -311,5 +311,8 @@ int plat_thread_start(void (*fn)(void *), void *arg, usize stack_size) {
     return tough_clone(0x50F00, stack + size, fn, arg) > 0;
 }
 
+/* sound out: not yet on Linux (ALSA's device files are next); the game goes on silent */
+int plat_audio_open(int rate, int frames, void (*fill)(i16 *out, int frames)) { (void)rate; (void)frames; (void)fill; return 0; }
+
 void plat_wait(volatile i32 *addr, i32 seen) { sys6(SYS_futex, (i64)addr, 128, seen, 0, 0, 0); }   /* WAIT_PRIVATE */
 void plat_wake_all(volatile i32 *addr) { sys6(SYS_futex, (i64)addr, 129, 0x7FFFFFFF, 0, 0, 0); }   /* WAKE_PRIVATE */
