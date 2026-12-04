@@ -75,6 +75,7 @@ static const char shader_src[] =
     "Texture2D atlas : register(t0);\n"
     "Texture2D screen : register(t1);\n"
     "SamplerState pt : register(s0);\n"
+    "SamplerState lin2 : register(s3);\n"
     /* 2D quads: solid, sprite, circle, shadow, lit ball, full-screen image */
     "struct Q { float2 pos : POSITION; float2 uv : TEXCOORD0; float4 p : TEXCOORD1; float4 col : COLOR; uint mode : MODE; };\n"
     "struct QO { float4 pos : SV_Position; float2 uv : TEXCOORD0; float4 p : TEXCOORD1; float4 col : COLOR;\n"
@@ -85,6 +86,7 @@ static const char shader_src[] =
     "  if (v.mode == 1) { float4 t = atlas.Sample(pt, v.uv); return float4(t.rgb * t.a, t.a); }\n"
     "  if (v.mode == 5) return float4(screen.Sample(pt, v.uv).rgb, 1);\n"
     "  if (v.mode == 6) { float a = atlas.Sample(pt, v.uv).a * v.col.a; return float4(v.col.rgb * a, a); }\n"
+    "  if (v.mode == 7) { float a = atlas.Sample(lin2, v.uv).a * v.col.a; return float4(v.col.rgb * a, a); }\n"
     "  if (v.mode >= 2) {\n"
     "    float2 q = v.p.xy / v.p.zw;\n"
     "    if (dot(q, q) > 1) discard;\n"
@@ -771,8 +773,8 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
     M(ctx, CTX_VSSetCB, void, u32, u32, void *const *)(ctx, 0, 1, &cbuf);
     M(ctx, CTX_PSSetCB, void, u32, u32, void *const *)(ctx, 0, 1, &cbuf);
-    void *samplers[3] = {sampler, sampler_aniso, shadow_cmp};
-    M(ctx, CTX_PSSetSamplers, void, u32, u32, void *const *)(ctx, 0, 3, samplers);
+    void *samplers[4] = {sampler, sampler_aniso, shadow_cmp, sampler_smooth};   /* s3: smooth, for stretched images */
+    M(ctx, CTX_PSSetSamplers, void, u32, u32, void *const *)(ctx, 0, 4, samplers);
     f32 blend_factor[4] = {0, 0, 0, 0};
     M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, blend_premul, blend_factor, 0xFFFFFFFF);
     M(ctx, CTX_IASetTopology, void, u32)(ctx, 4);   /* triangle list */

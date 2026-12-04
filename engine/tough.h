@@ -141,6 +141,9 @@ void gfx_circle(int cx, int cy, int r, u32 color);
 void gfx_shadow(int cx, int cy, int rx, int ry, int alpha);   /* darken an ellipse, alpha 0..256 */
 void gfx_ball(int cx, int cy, int r, u32 color);               /* lit sphere */
 void gfx_sprite(const Image *img, int x, int y);              /* alpha-blended unless img->opaque */
+/* an image's alpha as a mask, stretched over w x h and coloured argb (alpha 0: opaque colour; smooth on
+ * the GPU, nearest on the CPU): clouds, glows, anything drawn at many sizes from one picture */
+void gfx_sprite_scaled(const Image *img, int x, int y, int w, int h, u32 argb);
 void gfx_sprite_tint(const Image *img, int x, int y, u32 argb); /* its alpha only, in this colour (0xAARRGGBB; alpha 0 is opaque) */
 int  gfx_text(int x, int y, const char *s, int scale, u32 color);
 int  gfx_text_shadow(int x, int y, const char *s, int scale, u32 color);
