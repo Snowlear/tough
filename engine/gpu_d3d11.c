@@ -197,8 +197,10 @@ static const char shader_src[] =
        lit by the sun and the sky; the sky mirrored, as much as Fresnel's law (Schlick, 2 % head on)
        gives; the sun's glitter from the waves too small to model, a Beckmann spread of slopes after Cox
        and Munk (wind ~5 m/s), wider far off where the modelled waves are filtered away (as Bruneton,
-       Neyret and Holzschuch do); foam on top. Bright glitter is rolled off instead of clipped. */
-    "float3 water(MO v) { float t = time; float2 p = v.wpos.xz, g = float2(0, 0);\n"
+       Neyret and Holzschuch do); foam on top. Bright glitter is rolled off instead of clipped. In a shadow
+       (sh: the sun's share, 0 to 1) the water keeps the sky it mirrors but loses the sun: its glitter, and
+       the sunlight scattered up out of it, so a shadow on the sea is a soft darkening, as on the real one. */
+    "float3 water(MO v, float sh) { float t = time; float2 p = v.wpos.xz, g = float2(0, 0);\n"
     "  [unroll] for (int i = 0; i < 4; i++) { float a = i * 2.39996 + 0.6, k = 6.2831853 / (1.1 + i * 0.63);\n"
     "    float2 d = float2(cos(a), sin(a)); g += d * cos(k * dot(d, p) - sqrt(9.81 * k) * t + i * 3.1) * k * 0.0036; }\n"
     "  float near = saturate(1 - v.vpos.z / 220); g *= near * near;\n"        /* ripples fade: no shimmer far off */
@@ -206,7 +208,7 @@ static const char shader_src[] =
     "  float3 Vv = normalize(-v.vpos), Vw = normalize(float3(dot(vi0.xyz, Vv), dot(vi1.xyz, Vv), dot(vi2.xyz, Vv)));\n"
     "  float3 Lw = normalize(lightw.xyz), Rw = reflect(-Vw, nw);\n"
     "  float day = saturate(ambient / 190 + sun * 0.25), amb = ambient / 256;\n"
-    "  float3 E = sunc.rgb * sun * saturate(Lw.y) * (1 - amb) * 1.4 + lerp(float3(1, 1, 1), skyz.rgb * 1.6, 0.35) * amb;\n"   /* light falling on it */
+    "  float3 E = sunc.rgb * sun * saturate(Lw.y) * (1 - amb) * 1.4 * sh + lerp(float3(1, 1, 1), skyz.rgb * 1.6, 0.35) * amb;\n"   /* light falling on it */
     "  float depth = max(v.wave.y, 0);\n"
     "  float3 T = exp(-float3(0.42, 0.1, 0.12) * depth * 2.2);\n"       /* red goes first; the CDOM takes blue too */
     "  float3 body = (float3(0.02, 0.066, 0.08) * (1 - T) + float3(0.8, 0.74, 0.58) * T) * E;\n"
@@ -220,9 +222,9 @@ static const char shader_src[] =
     "  float m2 = clamp(0.012 + v.vpos.z * 0.00008, 0.012, 0.075);\n"           /* the slopes' variance */
     "  float D = exp(-(1 - c2) / (c2 * m2)) / (3.14159 * m2 * c2 * c2);\n"
     "  float Fh = 0.02 + 0.98 * pow(1 - saturate(dot(H, Vw)), 5);\n"
-    "  c += sunc.rgb * sun * step(0, Lw.y) * D * Fh / (4 * max(nv, 0.08)) * 1.6;\n"
+    "  c += sunc.rgb * sun * step(0, Lw.y) * D * Fh / (4 * max(nv, 0.08)) * 1.6 * sh;\n"
     "  c = c < 0.8 ? c : 0.8 + 0.2 * (1 - exp(-(c - 0.8) * 5));\n"         /* glitter rolls off to white */
-    "  float diff = amb + saturate(dot(nw, Lw)) * (1 - amb) * sun;\n"
+    "  float diff = amb + saturate(dot(nw, Lw)) * (1 - amb) * sun * (0.35 + 0.65 * sh);\n"
     "  float nz = vnoise2(p * 0.35 + float2(t * 0.05, 0)) * 0.6 + vnoise2(p * 1.3) * 0.4;\n"
     "  float band = frac(depth * 0.9 + t * 0.16 + nz * 0.25);\n"
     "  float lines = saturate(1 - abs(band - 0.88) / 0.07) * saturate(1 - depth / 2.4) * smoothstep(0.3, 0.6, nz);\n"
@@ -241,12 +243,12 @@ static const char shader_src[] =
     "    s += lc[i].rgb * att * spot * saturate(dot(n, L) * 0.5 + 0.5); }\n"
     "  return s; }\n"
     "float4 ps3d(MO v) : SV_Target { float sh = 1;\n"
-    "  if (shadows > 0.5 && (v.mat < 0.5 || v.mat > 2.5))\n"
+    "  if (shadows > 0.5 && (v.mat < 1.5 || v.mat > 2.5))\n"
     "    sh = abs(v.ls0.x) < 0.96 && abs(v.ls0.y) < 0.96 ? shadow_at(v.ls0, 0) : shadow_at(v.ls1, 1);\n"
     "  float3 c = v.base + v.diffc * sh;\n"
     "  if (nl.x > 0.5 && (v.mat < 0.5 || v.mat > 2.5)) c += v.alb * own_lights(v.vpos, normalize(v.vn), v.lmask);\n"
     "  float2 gx = ddx(v.uv), gy = ddy(v.uv);\n"
-    "  if (v.mat > 0.5 && v.mat < 1.5) c = water(v);\n"
+    "  if (v.mat > 0.5 && v.mat < 1.5) c = water(v, sh);\n"
     "  else if (v.mat > 1.5 && v.mat < 2.5) c = v.base;\n"
     "  else if (v.tex > 0.5) {\n"
     "    float2 uv = v.uv;\n"
