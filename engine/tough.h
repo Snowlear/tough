@@ -158,6 +158,7 @@ enum { TEXT_SHADOW = 1, TEXT_OUTLINE = 2 };
 int   text_draw(Font *f, f32 px, int x, int y, const char *utf8, u32 color, int fx, u32 fx_color, f32 track);
 int   text_width(Font *f, f32 px, const char *utf8, f32 track);
 f32   text_widthf(Font *f, f32 px, const char *utf8, f32 track);
+Image *text_image(Font *f, f32 px, const char *utf8, f32 track, int *base);   /* to draw into a picture; image_free it */
 
 Image *image_new(int w, int h);
 /* Give an image back, its GPU copy included; like mesh_free, only between frames. Not for sprites. */

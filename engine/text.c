@@ -783,3 +783,35 @@ int text_draw(Font *f, f32 px, int x, int y, const char *s, u32 color, int fx, u
     }
     return (int)(pen + 0.5f);
 }
+
+/* the string as an image of its own (white, its alpha the letters), for drawing into other pictures;
+ * *base: the baseline's row in it. 0 if there is nothing to show. Not a sprite: image_free it. */
+Image *text_image(Font *f, f32 px, const char *s, f32 track, int *base) {
+    if (!f || !*s) return 0;
+    f32 sc = px / f->upem, asc = f->ascent * sc, desc = -f->descent * sc;
+    int pad = 2, w = (int)(text_widthf(f, px, s, track) + px * 0.2f) + 2 * pad, h = (int)(asc + desc) + 2 * pad;
+    if (w <= 2 * pad || h <= 0) return 0;
+    Image *img = image_new(w, h);
+    int b = pad + (int)(asc + 0.5f);
+    f32 pen = (f32)pad;
+    int prev = 0;
+    while (*s) {
+        int g = font_glyph(f, tx_utf8(&s));
+        pen += tx_kern(f, prev, g) * sc;
+        TxGlyph *G = tx_get(f, g, px, 0, 0);
+        if (G && G->img) {
+            int gx = (int)(pen + 0.5f) + G->dx, gy = b + G->dy;
+            for (int y = 0; y < G->img->h; y++)
+                for (int x = 0; x < G->img->w; x++) {
+                    int X = gx + x, Y = gy + y;
+                    if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+                    u32 a = G->img->px[y * G->img->w + x] >> 24, o = img->px[Y * w + X] >> 24;
+                    if (a > o) img->px[Y * w + X] = a << 24 | 0xFFFFFF;
+                }
+        }
+        pen += tx_advance(f, g) * sc + track;
+        prev = g;
+    }
+    *base = b;
+    return img;
+}
