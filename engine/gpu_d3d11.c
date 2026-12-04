@@ -71,7 +71,7 @@ static const char shader_src[] =
     "                           float ambient; float4 fog_color; float time; float sun; float shadows; float stexel;\n"
     "                           float4 vi0; float4 vi1; float4 vi2; float4 lightw;\n"
     "                           float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; float4 sunc; float4 skyz; float4 skyh;\n"
-    "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; float4 fbank[6]; float4 fbramp; };\n"
+    "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; };\n"
     "Texture2D atlas : register(t0);\n"
     "Texture2D screen : register(t1);\n"
     "SamplerState pt : register(s0);\n"
@@ -293,11 +293,7 @@ static const char shader_src[] =
     "    alpha = min(0.34 + 0.55 * dk + 0.6 * F, 0.97);\n"
     "    c = c * (0.34 + 0.55 * dk) + sky * (0.05 + 0.85 * F) + sunc.rgb * pow(nh, 600) * 4 * sun * sh;\n"
     "  }\n"
-    "  float bank = 0;\n"                            /* the fog banks: how deep in one, thin near the eye */
-    "  [unroll] for (int b = 0; b < 6; b++) { float4 r = fbank[b];\n"
-    "    bank = max(bank, min(min(v.wpos.x - r.x, r.z - v.wpos.x), min(v.wpos.z - r.y, r.w - v.wpos.z))); }\n"
-    "  bank = saturate(bank / fbramp.x) * saturate((v.fog - 60) / 160);\n"
-    "  return float4(lerp(c, fog_color.rgb * alpha, max(saturate((v.fog - fog_s) / (fog_e - fog_s)), bank)), alpha); }\n"
+    "  return float4(lerp(c, fog_color.rgb * alpha, saturate((v.fog - fog_s) / (fog_e - fog_s))), alpha); }\n"
     /* final pass: the render texture stretched over the window */
     "struct BO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
     "BO vsblit(uint id : SV_VertexID) { BO o; float2 uv = float2((id << 1) & 2, id & 2); o.uv = uv;\n"
@@ -356,6 +352,72 @@ static void *compile(CompileFn fn, const char *entry, const char *target) {
 }
 static const void *blob_ptr(void *b) { return M(b, BLOB_Ptr, const void *)(b); }
 static usize blob_size(void *b) { return M(b, BLOB_Size, usize)(b); }
+
+/* ---------------------------------------------------------------- the shaders' code
+ * Compiled on every core at once (D3DCompile takes a while), and kept in tough-shaders.cache next to
+ * the program: the next start with the same shader source reads them from there. A file that does not
+ * match (another source, another engine) is simply made again. */
+enum { SH_VS2D, SH_PS2D, SH_VS3D, SH_PS3D, SH_VSB, SH_PSB, SH_VSS0, SH_VSS1, SH_PSD, SHADERS };
+static const char *const sh_entry[SHADERS] = {"vs2d", "ps2d", "vs3d", "ps3d", "vsblit", "psblit", "vsshadow0", "vsshadow1", "psdepth"};
+static const char *const sh_target[SHADERS] = {"vs_4_0", "ps_4_0", "vs_4_0", "ps_4_0", "vs_4_0", "ps_4_0", "vs_4_0", "vs_4_0", "ps_4_1"};
+typedef struct { const void *code; usize size; void *blob; } ShaderCode;
+static ShaderCode sh[SHADERS];
+static CompileFn sh_fn;
+static u8 *sh_file;
+static usize sh_file_size;
+#define SH_MAGIC 0x31435354u                         /* "TSC1" */
+
+static void compile_job(void *ctx, int i) {
+    (void)ctx;
+    void *b = compile(sh_fn, sh_entry[i], sh_target[i]);
+    if (b) { sh[i].blob = b; sh[i].code = blob_ptr(b); sh[i].size = blob_size(b); }
+}
+
+static u64 shader_hash(void) {                       /* FNV-1a of the source */
+    u64 h = 1469598103934665603ULL;
+    for (usize i = 0; i < sizeof shader_src - 1; i++) h = (h ^ (u8)shader_src[i]) * 1099511628211ULL;
+    return h;
+}
+
+static int shaders_from_cache(u64 hash) {
+    sh_file = plat_read_file("tough-shaders.cache", &sh_file_size);
+    if (!sh_file) return 0;
+    usize at = 16;
+    int ok = sh_file_size >= 16 && *(u32 *)sh_file == SH_MAGIC && *(u32 *)(sh_file + 4) == SHADERS && *(u64 *)(sh_file + 8) == hash;
+    for (int i = 0; i < SHADERS && ok; i++) {
+        u32 n = at + 4 <= sh_file_size ? *(u32 *)(sh_file + at) : 0xFFFFFFFFu;
+        at += 4;
+        if (n == 0xFFFFFFFFu || at + n > sh_file_size) { ok = 0; break; }
+        sh[i].code = n ? sh_file + at : 0;
+        sh[i].size = n;
+        at += n;
+    }
+    if (!ok) {
+        plat_free(sh_file, sh_file_size + 1);
+        sh_file = 0;
+        mem_set(sh, 0, sizeof sh);
+    }
+    return ok;
+}
+
+static void shaders_to_cache(u64 hash) {
+    usize total = 16;
+    for (int i = 0; i < SHADERS; i++) total += 4 + sh[i].size;
+    u8 *b = plat_alloc(total);
+    if (!b) return;
+    *(u32 *)b = SH_MAGIC;
+    *(u32 *)(b + 4) = SHADERS;
+    *(u64 *)(b + 8) = hash;
+    usize at = 16;
+    for (int i = 0; i < SHADERS; i++) {
+        *(u32 *)(b + at) = (u32)sh[i].size;
+        at += 4;
+        if (sh[i].size) mem_copy(b + at, sh[i].code, sh[i].size);
+        at += sh[i].size;
+    }
+    plat_write_file(plat_beside_exe("tough-shaders.cache"), b, total);   /* where it cannot be written: compiled each time */
+    plat_free(b, total);
+}
 
 static void *make_buffer(usize bytes, u32 bind, u32 usage, const void *init) {
     BufDesc d = {(u32)bytes, usage, bind, usage == USAGE_DYNAMIC ? CPU_WRITE : 0, 0, 0};
@@ -436,22 +498,27 @@ int gpu_init(void *window) {
     if (level < 0xa000) return 0;                    /* needs Direct3D 10-class hardware (shader model 4) */
     feature_level = level;
 
-    void *b_vs2d = compile(compile_fn, "vs2d", "vs_4_0"), *b_ps2d = compile(compile_fn, "ps2d", "ps_4_0");
-    void *b_vs3d = compile(compile_fn, "vs3d", "vs_4_0"), *b_ps3d = compile(compile_fn, "ps3d", "ps_4_0");
-    void *b_vsb = compile(compile_fn, "vsblit", "vs_4_0"), *b_psb = compile(compile_fn, "psblit", "ps_4_0");
-    void *b_vss[2] = {compile(compile_fn, "vsshadow0", "vs_4_0"), compile(compile_fn, "vsshadow1", "vs_4_0")};
-    void *b_psd = level >= 0xa100 ? compile(compile_fn, "psdepth", "ps_4_1") : 0;   /* reading multisampled depth: 10.1 */
-    if (!b_vs2d || !b_ps2d || !b_vs3d || !b_ps3d || !b_vsb || !b_psb) return 0;
-#define SHADER(slot, blob, out) M(dev, slot, HRESULT, const void *, usize, void *, void **)(dev, blob_ptr(blob), blob_size(blob), 0, &out)
-    SHADER(DEV_CreateVS, b_vs2d, vs2d);
-    SHADER(DEV_CreatePS, b_ps2d, ps2d);
-    SHADER(DEV_CreateVS, b_vs3d, vs3d);
-    SHADER(DEV_CreatePS, b_ps3d, ps3d);
-    SHADER(DEV_CreateVS, b_vsb, vsblit);
-    SHADER(DEV_CreatePS, b_psb, psblit);
-    for (int c = 0; c < 2; c++)
-        if (b_vss[c]) { SHADER(DEV_CreateVS, b_vss[c], shadow_vs[c]); RELEASE(b_vss[c]); }
-    if (b_psd) { SHADER(DEV_CreatePS, b_psd, psdepth); RELEASE(b_psd); }
+    u64 hash = shader_hash();
+    if (!shaders_from_cache(hash)) {
+        sh_fn = compile_fn;
+        tough_parallel(compile_job, 0, SHADERS);     /* the pool is up before the window */
+        int all = 1;
+        for (int i = 0; i < SHADERS; i++) all &= sh[i].code != 0;
+        if (all) shaders_to_cache(hash);
+    }
+    int ok = sh[SH_VS2D].code && sh[SH_PS2D].code && sh[SH_VS3D].code && sh[SH_PS3D].code && sh[SH_VSB].code && sh[SH_PSB].code;
+#define SHADER(slot, i, out) if (sh[i].code) M(dev, slot, HRESULT, const void *, usize, void *, void **)(dev, sh[i].code, sh[i].size, 0, &out)
+    if (ok) {
+        SHADER(DEV_CreateVS, SH_VS2D, vs2d);
+        SHADER(DEV_CreatePS, SH_PS2D, ps2d);
+        SHADER(DEV_CreateVS, SH_VS3D, vs3d);
+        SHADER(DEV_CreatePS, SH_PS3D, ps3d);
+        SHADER(DEV_CreateVS, SH_VSB, vsblit);
+        SHADER(DEV_CreatePS, SH_PSB, psblit);
+        SHADER(DEV_CreateVS, SH_VSS0, shadow_vs[0]);
+        SHADER(DEV_CreateVS, SH_VSS1, shadow_vs[1]);
+        if (level >= 0xa100) SHADER(DEV_CreatePS, SH_PSD, psdepth);   /* reading multisampled depth: 10.1 */
+    }
 #undef SHADER
     InputElem e2[5] = {{"POSITION", 0, FMT_RG32F, 0, 0, 0, 0}, {"TEXCOORD", 0, FMT_RG32F, 0, 8, 0, 0},
                        {"TEXCOORD", 1, FMT_RGBA32F, 0, 16, 0, 0}, {"COLOR", 0, FMT_RGBA8, 0, 32, 0, 0},
@@ -463,11 +530,16 @@ int gpu_init(void *window) {
                         {"INST", 2, FMT_RGBA32F, 1, 32, 1, 1}, {"INST", 3, FMT_RGBA32F, 1, 48, 1, 1},
                         {"INST", 4, FMT_RGBA32F, 1, 64, 1, 1}, {"INST", 5, FMT_RGBA32F, 1, 80, 1, 1},
                         {"INST", 6, FMT_RGBA32F, 1, 96, 1, 1}};
-    M(dev, DEV_CreateInputLayout, HRESULT, const InputElem *, u32, const void *, usize, void **)
-        (dev, e2, 5, blob_ptr(b_vs2d), blob_size(b_vs2d), &layout2d);
-    M(dev, DEV_CreateInputLayout, HRESULT, const InputElem *, u32, const void *, usize, void **)
-        (dev, e3, 12, blob_ptr(b_vs3d), blob_size(b_vs3d), &layout3d);
-    RELEASE(b_vs2d); RELEASE(b_ps2d); RELEASE(b_vs3d); RELEASE(b_ps3d); RELEASE(b_vsb); RELEASE(b_psb);
+    if (ok) {
+        M(dev, DEV_CreateInputLayout, HRESULT, const InputElem *, u32, const void *, usize, void **)
+            (dev, e2, 5, sh[SH_VS2D].code, sh[SH_VS2D].size, &layout2d);
+        M(dev, DEV_CreateInputLayout, HRESULT, const InputElem *, u32, const void *, usize, void **)
+            (dev, e3, 12, sh[SH_VS3D].code, sh[SH_VS3D].size, &layout3d);
+    }
+    for (int i = 0; i < SHADERS; i++) RELEASE(sh[i].blob);
+    if (sh_file) plat_free(sh_file, sh_file_size + 1);
+    sh_file = 0;
+    mem_set(sh, 0, sizeof sh);
     if (!vs2d || !ps2d || !vs3d || !ps3d || !vsblit || !psblit || !layout2d || !layout3d) return 0;
 
     cbuf = make_buffer(sizeof(GpuParams), BIND_CB, USAGE_DYNAMIC, 0);

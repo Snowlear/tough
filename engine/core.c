@@ -232,9 +232,9 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
     if (scale_arg) tough_set_pixel_scale((int)str_to_int(scale_arg));
     base_w = w;
     base_h = h;
+    start_threads();                                            /* first: the GPU's start compiles on every core */
     if (!plat_init(title, w, h)) return 1;
     tough_gpu = tough_gpu_ready && !plat_has_arg("--cpu");      /* --cpu: draw on the CPU, show via the GPU */
-    start_threads();
     gfx_init(w, h);
     sync_size();
     init();
