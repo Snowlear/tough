@@ -58,6 +58,7 @@ void *plat_read_file(const char *path, usize *size);
 int   plat_has_arg(const char *flag);
 const char *plat_arg(const char *prefix);           /* text after "--name=" on the command line, or 0 */
 const char *plat_beside_exe(const char *name);      /* the full path of a file next to the program (static buffer) */
+const char *plat_language(void);                    /* the user's language, two small letters ("en", "tr"); "en" if unknown */
 void  plat_exit(int code);
 int   plat_cpu_count(void);
 int   plat_thread_start(void (*fn)(void *), void *arg, usize stack);   /* 1 on success; stack 0: the usual */

@@ -80,6 +80,7 @@ IMPORT i32    WINAPI ReleaseCapture(void);
 IMPORT i32    WINAPI ReadFile(HANDLE, void *, u32, u32 *, void *);
 IMPORT i32    WINAPI GetFileSizeEx(HANDLE, i64 *);
 IMPORT u32    WINAPI GetModuleFileNameA(HANDLE, char *, u32);
+IMPORT i32    WINAPI GetUserPreferredUILanguages(u32, u32 *, u16 *, u32 *);
 
 static HANDLE hwnd, hdc, memdc, dib;
 static RECT windowed;
@@ -313,6 +314,19 @@ const char *plat_beside_exe(const char *name) {
     if (n + k >= sizeof full) n = 0;
     mem_copy(full + n, name, k + 1);
     return full;
+}
+
+/* the first of the languages the user reads Windows in: "tr-TR" gives "tr" */
+const char *plat_language(void) {
+    static char code[3];
+    u16 buf[256];
+    u32 n = 0, len = 256;
+    if (GetUserPreferredUILanguages(0x8, &n, buf, &len) && n > 0 && buf[0] && buf[1] && buf[0] < 128 && buf[1] < 128) {   /* MUI_LANGUAGE_NAME */
+        code[0] = (char)(buf[0] | 32);
+        code[1] = (char)(buf[1] | 32);
+        return code;
+    }
+    return "en";
 }
 
 int plat_write_file(const char *path, const void *data, usize size) {

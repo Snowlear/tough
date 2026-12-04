@@ -98,6 +98,22 @@ const char *plat_arg(const char *prefix) {
 
 void plat_free(void *p, usize size) { if (p) sys3(SYS_munmap, p, size, 0); }
 
+/* from the environment, after argv: LC_ALL, then LC_MESSAGES, then LANG ("tr_TR.UTF-8" gives "tr") */
+const char *plat_language(void) {
+    static const char *vars[3] = {"LC_ALL=", "LC_MESSAGES=", "LANG="};
+    static char code[3];
+    for (int v = 0; v < 3; v++)
+        for (char **e = argv_ + argc_ + 1; *e; e++) {
+            const char *s = *e, *k = vars[v];
+            while (*k && *s == *k) { s++; k++; }
+            if (*k || !(s[0] >= 'a' && s[0] <= 'z') || !(s[1] >= 'a' && s[1] <= 'z')) continue;
+            code[0] = s[0];
+            code[1] = s[1];
+            return code;
+        }
+    return "en";
+}
+
 void *plat_alloc(usize size) {
     i64 p = sys6(SYS_mmap, 0, (i64)size, 3, 0x22, -1, 0);                       /* RW, PRIVATE|ANONYMOUS */
     return p < 0 && p > -4096 ? 0 : (void *)p;
