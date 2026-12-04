@@ -139,6 +139,15 @@ int g3d_shadow_wants(const GpuMeshCmd *c, int k) {
     return a < sh_half[k] + rad && a > -sh_half[k] - rad && b < sh_half[k] + rad && b > -sh_half[k] - rad;
 }
 
+static f32 fog_banks[G3D_FOG_BANKS][4], fog_bank_ramp = 1;
+
+void g3d_fog_bank(int i, f32 x0, f32 z0, f32 x1, f32 z1, f32 ramp) {
+    if (i < 0 || i >= G3D_FOG_BANKS) return;
+    if (x1 <= x0) { x0 = z0 = 0; x1 = z1 = -1; }                    /* off: nothing is inside */
+    fog_banks[i][0] = x0; fog_banks[i][1] = z0; fog_banks[i][2] = x1; fog_banks[i][3] = z1;
+    fog_bank_ramp = ramp > 1 ? ramp : 1;
+}
+
 void g3d_fog(u32 color, i64 start, i64 end) {
     fog_color = color;
     fog_start = (f32)start / FX;
@@ -302,6 +311,9 @@ void g3d_gpu_params(GpuParams *p) {
     for (int k = 0; k < 3; k++) {
         ds[k][0] = (f32)(cs[k] >> 16 & 255) / 255; ds[k][1] = (f32)(cs[k] >> 8 & 255) / 255; ds[k][2] = (f32)(cs[k] & 255) / 255; ds[k][3] = 1;
     }
+    for (int i = 0; i < G3D_FOG_BANKS; i++)
+        for (int k = 0; k < 4; k++) p->fbank[i][k] = fog_banks[i][k];
+    p->fbramp[0] = fog_bank_ramp;
     p->time = ((f32)tough_ticks + (f32)tough_alpha / FX) / 60.0f;       /* seconds, smooth between steps */
     p->sun = (f32)sun_k / FX;
     /* the camera's rotation back to the world: the columns of the view rotation */

@@ -210,6 +210,12 @@ void  g3d_sky(u32 sun_color, u32 zenith, u32 horizon);
 #define G3D_LIGHTS 24
 void  g3d_add_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength);
 void  g3d_fog(u32 color, i64 start, i64 end);        /* distances in FX; beyond `end` nothing is drawn */
+/* Fog banks (GPU only): up to G3D_FOG_BANKS rectangles of the ground plane (world metres) where a game's
+ * world ends; a point inside one is fogged by how deep in it is, all fog `ramp` metres in, as well as by its
+ * distance (whichever is more). Within some 200 m of the eye they thin out, so what flies over stays clear.
+ * x1 <= x0 turns bank i off. */
+#define G3D_FOG_BANKS 6
+void  g3d_fog_bank(int i, f32 x0, f32 z0, f32 x1, f32 z1, f32 ramp);
 void  g3d_set_fov(int degrees);                      /* vertical field of view, 20..120; 0: the classic ~58 degrees */
 extern int g3d_lights_max;                           /* how many of the frame's own lights are drawn (0..G3D_LIGHTS) */
 void  g3d_begin(void);                               /* clear the depth buffer */
@@ -287,7 +293,8 @@ typedef struct { f32 r0[4], r1[4], r2[4], light[4], tint[4], scale[4], world[4];
 typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4], time, sun, shadows, stexel;   /* stexel: 1 / the shadow map's size */
                  f32 vi0[4], vi1[4], vi2[4], lightw[4], sr[2][4], su[2][4], sf[2][4], sc[2][4];
                  f32 sunc[4], skyz[4], skyh[4];          /* the sun's colour; the sky overhead, at the horizon */
-                 f32 nl[4], lp[G3D_LIGHTS][4], ld[G3D_LIGHTS][4], lc[G3D_LIGHTS][4]; } GpuParams;
+                 f32 nl[4], lp[G3D_LIGHTS][4], ld[G3D_LIGHTS][4], lc[G3D_LIGHTS][4];
+                 f32 fbank[G3D_FOG_BANKS][4], fbramp[4]; } GpuParams;   /* fog banks: x0, z0, x1, z1; the ramp */
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
 void g3d_light_mask(GpuMeshCmd *c);                  /* which of the frame's lights reach it: into tint.w */
 /* A big mesh (ground, a town's quarter) is split on its first draw into parts, one per cell of a grid
