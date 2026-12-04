@@ -57,18 +57,21 @@ f32 audio_sin(f32 x) {                               /* radians, any size */
     return 0.225f * (y * absf_(y) - y) + y;
 }
 
-static f32 exp2_(f32 x) {                            /* 2^x */
-    if (x < -60) return 0;
-    if (x > 60) x = 60;
-    i32 i = (i32)x;
-    if ((f32)i > x) i--;
-    f32 f = x - (f32)i;
-    f32 p = 1 + f * (0.69314718f + f * (0.24022650f + f * (0.05550411f + f * 0.00961813f)));
-    union { f32 v; u32 u; } b = {p};
-    b.u += (u32)i << 23;
+/* e^x: x = n ln 2 + r with |r| <= ln 2 / 2, e^r by its series (good to a few parts in 10^8, so a
+ * per-sample decay factor just under 1 is right), 2^n put into the exponent */
+f32 audio_exp(f32 x) {
+    if (x < -80) return 0;
+    if (x > 80) x = 80;
+    f32 nf = x * 1.44269504f;
+    i32 n = (i32)(nf + (nf >= 0 ? 0.5f : -0.5f));
+    f32 r = x - (f32)n * 0.693147181f;
+    f32 e = 1 + r * (1 + r * (0.5f + r * (0.166666667f + r * (0.0416666667f + r * (0.00833333333f + r * 0.00138888889f)))));
+    if (n < -125) return 0;
+    union { f32 v; u32 u; } b = {e};
+    b.u += (u32)n << 23;
     return b.v;
 }
-f32 audio_exp(f32 x) { return exp2_(x * 1.44269504f); }
+static f32 exp2_(f32 x) { return audio_exp(x * 0.693147181f); }   /* 2^x */
 
 static f32 log2_(f32 x) {                            /* x > 0 */
     union { f32 v; u32 u; } b = {x};
