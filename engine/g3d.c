@@ -125,7 +125,7 @@ void g3d_shadows(int on) { shadows_on = on; }
 /* a mesh draw's bounding sphere against a cascade's square, seen from the sun */
 int g3d_shadow_wants(const GpuMeshCmd *c, int k) {
     u32 mat = c->mesh->material;
-    if (mat & MAT_NO_SHADOW || (mat & 255) == MAT_WATER || (mat & 255) == MAT_EMISSIVE || (mat & 255) == MAT_GLASS) return 0;   /* casts none: the sun comes through glass */
+    if (mat & MAT_NO_SHADOW || (mat & 255) == MAT_WATER || (mat & 255) == MAT_EMISSIVE || (mat & 255) == MAT_GLASS || (mat & 255) == MAT_GLOW_ADD) return 0;   /* casts none: the sun comes through glass */
     const GpuInstance *in = &c->inst;
     f32 s = 0;
     for (int j = 0; j < 3; j++) {                                   /* the largest scale: a column's length */
@@ -832,6 +832,7 @@ int g3d_visible(i64 x, i64 y, i64 z, i64 radius) {
 
 /* Draw a mesh in a pose. Returns 0 when the whole mesh is outside the view and was skipped. */
 int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
+    if ((cm->material & 255) == MAT_GLOW_ADD && !tough_gpu) return 0;          /* glow: the GPU's alone */
     Mesh *m = (Mesh *)cm;
     if (m->nverts == 0) return 0;
     if (!m->radius) { mesh_bounds(m); if (m->parts) parts_free(m); }

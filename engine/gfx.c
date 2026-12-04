@@ -643,7 +643,7 @@ static void draw_run(int r) {
         const Group *G = &groups[g];
         u32 mat = G->mesh->material & 255;
         if (mat == MAT_WATER) { late_water[nlate_water++] = g; continue; }
-        if (mat == MAT_GLASS) { late_glass[nlate_glass++] = g; continue; }
+        if (mat == MAT_GLASS || mat == MAT_GLOW_ADD) { late_glass[nlate_glass++] = g; continue; }   /* glass, glow: blended, last */
         draw_group(g, 0);
     }
 }
