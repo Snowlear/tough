@@ -251,8 +251,9 @@ static const char shader_src[] =
     "  if (nl.x > 0.5 && (v.mat < 0.5 || v.mat > 2.5)) c += v.alb * own_lights(v.vpos, normalize(v.vn), v.lmask);\n"
     "  float2 gx = ddx(v.uv), gy = ddy(v.uv);\n"
     "  if (v.mat > 0.5 && v.mat < 1.5) c = water(v, sh);\n"
-    "  else if (v.mat > 1.5 && v.mat < 2.5) c = v.base;\n"
-    "  else if (v.tex > 0.5) {\n"
+    "  else {\n"
+    "  if (v.mat > 1.5 && v.mat < 2.5) c = v.base;\n"   /* emissive: its own colour, through its texture if it has one (a lit sign) */
+    "  if (v.tex > 0.5) {\n"
     "    float2 uv = v.uv;\n"
     "    if (v.rect.z < 1 || v.rect.w < 1) {\n"
     "      gx *= v.rect.zw; gy *= v.rect.zw;\n"
@@ -266,7 +267,7 @@ static const char shader_src[] =
     "      uv = v.rect.xy + clamp(frac(v.uv) * v.rect.zw, h, v.rect.zw - h);\n"
     "    }\n"
     "    c *= meshtex.SampleGrad(aniso, uv, gx, gy).rgb;\n"
-    "  }\n"
+    "  }}\n"
     "  if (v.mat > 4.5) {\n"                         /* metallic and pearl paint: flakes under a clear coat */
     "    float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
     "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos);\n"
