@@ -138,10 +138,26 @@ void gfx_circle(int cx, int cy, int r, u32 color);
 void gfx_shadow(int cx, int cy, int rx, int ry, int alpha);   /* darken an ellipse, alpha 0..256 */
 void gfx_ball(int cx, int cy, int r, u32 color);               /* lit sphere */
 void gfx_sprite(const Image *img, int x, int y);              /* alpha-blended unless img->opaque */
+void gfx_sprite_tint(const Image *img, int x, int y, u32 argb); /* its alpha only, in this colour (0xAARRGGBB; alpha 0 is opaque) */
 int  gfx_text(int x, int y, const char *s, int scale, u32 color);
 int  gfx_text_shadow(int x, int y, const char *s, int scale, u32 color);
 int  gfx_text_width(const char *s, int scale);
 int  gfx_save_bmp(const char *path);
+
+/* Text from real fonts (text.c): TrueType files, read at run time - on Windows from C:\Windows\Fonts - their
+ * variable weights and widths, kerning, any UTF-8 letter they have; drawn smooth at any size, in any colour. */
+typedef struct Font Font;
+Font *font_open(const char *path);                   /* a .ttf (or a .ttc's first font); 0 if it is not there */
+Font *font_style(Font *f, f32 weight, f32 width, f32 slant);   /* a variable font at a weight / width (0: its own); a slant */
+int   font_glyph(const Font *f, u32 codepoint);      /* 0: the font has no such letter */
+f32   font_cap(const Font *f, f32 px);               /* capitals' height at px pixels to the em */
+f32   font_ascent(const Font *f, f32 px);
+f32   font_descent(const Font *f, f32 px);
+enum { TEXT_SHADOW = 1, TEXT_OUTLINE = 2 };
+/* text with its capitals' top at y; fx: a soft shadow or an outline, in fx_color; track: pixels between letters */
+int   text_draw(Font *f, f32 px, int x, int y, const char *utf8, u32 color, int fx, u32 fx_color, f32 track);
+int   text_width(Font *f, f32 px, const char *utf8, f32 track);
+f32   text_widthf(Font *f, f32 px, const char *utf8, f32 track);
 
 Image *image_new(int w, int h);
 /* Give an image back, its GPU copy included; like mesh_free, only between frames. Not for sprites. */

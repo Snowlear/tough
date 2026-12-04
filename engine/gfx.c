@@ -324,6 +324,34 @@ static void exec_sprite(const Band *b, const void *p) {
         for (; i < n; i++) d[i] = blend(s[i], d[i]);
     }
 }
+typedef struct { const Image *img; i32 x, y; u32 color; } TintCmd;
+static void exec_sprite_tint(const Band *b, const void *p) {
+    const TintCmd *c = p;
+    const Image *img = c->img;
+    int x0 = (int)max64(c->x, 0), x1 = (int)min64(c->x + img->w - 1, b->w - 1);
+    if (x0 > x1) return;
+    u32 ca = c->color >> 24, col = c->color & 0xFFFFFF;
+    if (!ca) ca = 255;
+    ca += ca >> 7;
+    for (int y = row_lo(b, c->y), y1 = row_hi(b, c->y + img->h - 1); y <= y1; y++) {
+        const u32 *s = img->px + (y - c->y) * img->w + (x0 - c->x);
+        u32 *d = b->fb + y * b->w + x0;
+        for (int i = 0; i <= x1 - x0; i++) {
+            u32 a = (s[i] >> 24) * ca >> 8;
+            if (!a) continue;
+            a += a >> 7;
+            u32 ia = 256 - a, dv = d[i];
+            d[i] = 0xFF000000u | ((((col & 0xFF00FF) * a + (dv & 0xFF00FF) * ia) >> 8) & 0xFF00FF) |
+                   ((((col & 0xFF00) * a + (dv & 0xFF00) * ia) >> 8) & 0xFF00);
+        }
+    }
+}
+void gfx_sprite_tint(const Image *img, int x, int y, u32 argb) {
+    if (!img || x >= gfx_w || x + img->w <= 0) return;
+    TintCmd *c = gfx_cmd_push(exec_sprite_tint, y, y + img->h - 1, sizeof *c);
+    c->img = img; c->x = x; c->y = y; c->color = argb;
+}
+
 void gfx_sprite(const Image *img, int x, int y) {
     if (!img || x >= gfx_w || x + img->w <= 0) return;
     SpriteCmd *c = gfx_cmd_push(exec_sprite, y, y + img->h - 1, sizeof *c);
@@ -705,6 +733,15 @@ static void gpu_run(void) {
             if (gpu_image(img, &u0, &v0, &u1, &v1))
                 quad((f32)o->x, (f32)o->y, (f32)(o->x + img->w), (f32)(o->y + img->h), white, white, u0, v0, u1, v1,
                      0, 0, 1, 1, 1);
+        } else if (e == exec_sprite_tint) {                                    /* the image's alpha, coloured */
+            const TintCmd *o = a;
+            f32 u0, v0, u1, v1;
+            Image *img = (Image *)o->img;
+            u32 al = o->color >> 24;
+            u32 col = rgba8(o->color & 0xFFFFFF, al ? al : 255);
+            if (gpu_image(img, &u0, &v0, &u1, &v1))
+                quad((f32)o->x, (f32)o->y, (f32)(o->x + img->w), (f32)(o->y + img->h), col, col, u0, v0, u1, v1,
+                     0, 0, 1, 1, 6);
         } else if (e == exec_text) gpu_text(a);
         else if (e == g3d_exec_zclear) { qflush(); gpu_clear_depth(); }
         /* other commands (custom ones from gfx_cmd_push) only exist on the CPU renderer */

@@ -84,6 +84,7 @@ static const char shader_src[] =
     "float4 ps2d(QO v) : SV_Target {\n"
     "  if (v.mode == 1) { float4 t = atlas.Sample(pt, v.uv); return float4(t.rgb * t.a, t.a); }\n"
     "  if (v.mode == 5) return float4(screen.Sample(pt, v.uv).rgb, 1);\n"
+    "  if (v.mode == 6) { float a = atlas.Sample(pt, v.uv).a * v.col.a; return float4(v.col.rgb * a, a); }\n"
     "  if (v.mode >= 2) {\n"
     "    float2 q = v.p.xy / v.p.zw;\n"
     "    if (dot(q, q) > 1) discard;\n"
