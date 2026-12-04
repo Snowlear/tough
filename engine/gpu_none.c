@@ -4,7 +4,7 @@
 int tough_gpu, tough_gpu_ready;
 const char *tough_gpu_name = "CPU";
 int tough_msaa = 4;
-int tough_shadow_size = 2048;
+int tough_shadow_size = 2048, tough_wireframe, gpu_draw_calls;
 int gpu_msaa_max(void) { return 1; }
 int tough_gpu_profile;
 f32 tough_gpu_ms[GPU_MARKS];

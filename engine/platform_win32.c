@@ -102,6 +102,7 @@ static int map_key(u64 vk) {
     case 0xBB: case 0x6B: return KEY_PLUS;   case 0xBD: case 0x6D: return KEY_MINUS;
     case 0x7A: return KEY_F11;
     }
+    if (vk >= 0x60 && vk <= 0x69) return KEY_NUM0 + (int)(vk - 0x60);           /* VK_NUMPAD0..9 */
     return KEY_NONE;
 }
 
@@ -304,6 +305,14 @@ const char *plat_arg(const char *prefix) {
     const char *cmd = GetCommandLineA();
     int i = str_find(cmd, prefix);
     return i < 0 ? 0 : cmd + i + str_len(prefix);
+}
+
+typedef struct { u32 cb, faults; usize peak_ws, ws, peak_paged, paged, peak_nonpaged, nonpaged, private_bytes, peak_private; } PROCESS_MEMORY_COUNTERS;
+IMPORT i32    WINAPI K32GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS *, u32);
+IMPORT HANDLE WINAPI GetCurrentProcess(void);
+usize plat_memory(void) {
+    PROCESS_MEMORY_COUNTERS c = {sizeof c, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof c) ? c.private_bytes : 0;
 }
 
 const char *plat_beside_exe(const char *name) {

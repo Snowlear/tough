@@ -343,7 +343,9 @@ static void *vs2d, *ps2d, *vs3d, *ps3d, *vsblit, *psblit, *layout2d, *layout3d;
 static void *cbuf, *quad_vb, *inst_vb;
 static void *bound_vb, *bound_tex;                   /* what the mesh draws last bound (0: unknown) */
 static usize quad_cap, inst_cap;
-static void *blend_premul, *depth_on, *depth_off, *raster_2d, *raster_3d, *sampler, *sampler_aniso;
+static void *blend_premul, *depth_on, *depth_off, *raster_2d, *raster_3d, *raster_wire, *sampler, *sampler_aniso;
+int tough_wireframe, gpu_draw_calls;
+static int draws_now;                                /* this frame's draw calls, so far */
 static void *atlas_tex, *atlas_srv, *screen_tex, *screen_srv;
 static void *shadow_tex, *shadow_dsv, *shadow_srv, *shadow_vs[2], *shadow_raster, *shadow_depth, *shadow_cmp;
 static int shadow_casc = -1;                         /* the cascade being drawn, -1 for the frame itself */
@@ -572,6 +574,8 @@ int gpu_init(void *window) {
     M(dev, DEV_CreateRaster, HRESULT, const RasterDesc *, void **)(dev, &rd, &raster_2d);
     rd.cull = 3;                                     /* BACK; our front faces are clockwise on screen */
     M(dev, DEV_CreateRaster, HRESULT, const RasterDesc *, void **)(dev, &rd, &raster_3d);
+    RasterDesc wd = {2 /* WIREFRAME */, 1 /* NONE */, 0, 0, 0, 0, 1, 0, 1, 1};
+    M(dev, DEV_CreateRaster, HRESULT, const RasterDesc *, void **)(dev, &wd, &raster_wire);
     SamplerDesc smp = {0 /* POINT */, 3, 3, 3, 0, 1, 8, {0, 0, 0, 0}, 0, 3.4e38f};
     M(dev, DEV_CreateSampler, HRESULT, const SamplerDesc *, void **)(dev, &smp, &sampler);
     SamplerDesc an = {0x55 /* ANISOTROPIC */, 1, 1, 1, 0, 8, 8, {0, 0, 0, 0}, 0, 3.4e38f};   /* WRAP */
@@ -753,6 +757,8 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     if (last_msaa != tough_msaa) { last_msaa = tough_msaa; rt_w = -1; }      /* changed: the targets again */
     ensure_target(w, h);
     prof_begin();
+    gpu_draw_calls = draws_now;                      /* the frame before's */
+    draws_now = 0;
     ms_pending = ms_on;
     Mapped m;
     if (M(ctx, CTX_Map, HRESULT, void *, u32, u32, u32, Mapped *)(ctx, cbuf, 0, MAP_DISCARD, 0, &m) >= 0) {
@@ -792,7 +798,7 @@ static void bind_3d(void) {
     M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vs3d, 0, 0);
     M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, ps3d, 0, 0);
     M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, (water_pass || glass_pass) && depth_nowrite ? depth_nowrite : depth_on, 0);
-    M(ctx, CTX_RSSetState, void, void *)(ctx, raster_3d);
+    M(ctx, CTX_RSSetState, void, void *)(ctx, tough_wireframe && raster_wire ? raster_wire : raster_3d);
 }
 
 /* upload into a dynamic buffer that grows as needed */
@@ -816,6 +822,7 @@ void gpu_quads(const GpuQuadVertex *v, int n) {
     u32 stride = sizeof *v, offset = 0;
     M(ctx, CTX_IASetVB, void, u32, u32, void *const *, const u32 *, const u32 *)(ctx, 0, 1, &quad_vb, &stride, &offset);
     M(ctx, CTX_Draw, void, u32, u32)(ctx, (u32)n, 0);
+    draws_now++;
 }
 
 void gpu_clear_depth(void) {
@@ -1001,6 +1008,7 @@ static void mesh_draw(Mesh *m, u32 index0, u32 count, int first, int n) {
         bound_vb = g->vb;
     }
     M(ctx, CTX_DrawIndexedInstanced, void, u32, u32, u32, i32, u32)(ctx, count ? count : g->count, (u32)n, index0, 0, (u32)first);
+    draws_now++;
 }
 
 void gpu_screen_image(const u32 *pixels, int w, int h) {

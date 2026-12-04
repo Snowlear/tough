@@ -36,6 +36,7 @@ enum {
     KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z,
     KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9,
     KEY_PLUS, KEY_MINUS, KEY_F11,
+    KEY_NUM0, KEY_NUM1, KEY_NUM2, KEY_NUM3, KEY_NUM4, KEY_NUM5, KEY_NUM6, KEY_NUM7, KEY_NUM8, KEY_NUM9,   /* the number pad (Num Lock on) */
     KEY_COUNT
 };
 
@@ -58,6 +59,7 @@ void *plat_read_file(const char *path, usize *size);
 int   plat_has_arg(const char *flag);
 const char *plat_arg(const char *prefix);           /* text after "--name=" on the command line, or 0 */
 const char *plat_beside_exe(const char *name);      /* the full path of a file next to the program (static buffer) */
+usize plat_memory(void);                             /* bytes the program has in use (its own, private), 0 if unknown */
 const char *plat_language(void);                    /* the user's language, two small letters ("en", "tr"); "en" if unknown */
 void  plat_exit(int code);
 int   plat_cpu_count(void);
@@ -299,6 +301,8 @@ extern const char *tough_gpu_name;
 extern int tough_msaa;                               /* samples per pixel on the GPU: 1, 2, 4 (the default) or 8; may change any time */
 int  gpu_msaa_max(void);                             /* the most samples this GPU smooths edges with (1: none) */
 extern int tough_shadow_size;                        /* texels across each of the sun's two shadow cascades: 1024, 2048 (default), 4096 */
+extern int tough_wireframe;                          /* 1: the 3D drawn as its triangles' edges (GPU; a test) */
+extern int gpu_draw_calls;                           /* draw calls the GPU was given for the last frame */
 
 typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVertex;    /* color: RGBA8 */
 /* light.w: 0 untextured, else the texture's tiles_x; scale.w: its tiles_y */

@@ -145,6 +145,19 @@ static void *read_whole(const char *path, usize *size) {
     return p;
 }
 
+usize plat_memory(void) {                            /* resident pages, from /proc/self/statm */
+    char b[128];
+    i64 fd = sys6(SYS_openat, AT_FDCWD, (i64)"/proc/self/statm", 0, 0, 0, 0);
+    if (fd < 0) return 0;
+    i64 n = sys3(SYS_read, fd, b, sizeof b - 1);
+    sys3(SYS_close, fd, 0, 0);
+    if (n <= 0) return 0;
+    b[n] = 0;
+    const char *p = b;
+    while (*p && *p != ' ') p++;
+    return (usize)str_to_int(p + (*p == ' ')) * 4096;
+}
+
 const char *plat_beside_exe(const char *name) {
     static char full[1024];
     i64 n = sys6(SYS_readlinkat, AT_FDCWD, (i64)"/proc/self/exe", (i64)full, 700, 0, 0);
@@ -226,6 +239,9 @@ static int map_key(int code) {
     case 103: return KEY_UP;    case 108: return KEY_DOWN;  case 42: case 54: return KEY_SHIFT;
     case 29: case 97: return KEY_CTRL; case 15: return KEY_TAB; case 14: return KEY_BACKSPACE;
     case 13: case 78: return KEY_PLUS;  case 12: case 74: return KEY_MINUS;  case 87: return KEY_F11;
+    case 82: return KEY_NUM0;   case 79: return KEY_NUM1;   case 80: return KEY_NUM2;   case 81: return KEY_NUM3;
+    case 75: return KEY_NUM4;   case 76: return KEY_NUM5;   case 77: return KEY_NUM6;   case 71: return KEY_NUM7;
+    case 72: return KEY_NUM8;   case 73: return KEY_NUM9;
     }
     return KEY_NONE;
 }
