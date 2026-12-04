@@ -253,9 +253,15 @@ static const char shader_src[] =
     "  else if (v.tex > 0.5) {\n"
     "    float2 uv = v.uv;\n"
     "    if (v.rect.z < 1 || v.rect.w < 1) {\n"
-    "      uv = v.rect.xy + frac(v.uv) * v.rect.zw; gx *= v.rect.zw; gy *= v.rect.zw;\n"
+    "      gx *= v.rect.zw; gy *= v.rect.zw;\n"
     "      float m = max(length(gx), length(gy)), lim = min(v.rect.z, v.rect.w) / 8;\n"
     "      if (m > lim) { gx *= lim / m; gy *= lim / m; }\n"
+    /* a tile repeats inside the atlas: the filter must not reach over its edge into the next tile, or
+     * every repeat draws a line of the neighbour across the surface. Kept half the footprint inside. */
+    "      float tw, th; meshtex.GetDimensions(tw, th);\n"
+    "      float2 h = max(0.5 / float2(tw, th), 0.5 * max(abs(gx), abs(gy)));\n"
+    "      h = min(h, v.rect.zw * 0.25);\n"
+    "      uv = v.rect.xy + clamp(frac(v.uv) * v.rect.zw, h, v.rect.zw - h);\n"
     "    }\n"
     "    c *= meshtex.SampleGrad(aniso, uv, gx, gy).rgb;\n"
     "  }\n"
