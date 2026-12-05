@@ -427,6 +427,11 @@ void  snd_pan(int voice, f32 pan);
 void  snd_move(int voice, f32 x, f32 y, f32 z);      /* a placed voice follows what makes it */
 void  snd_stop(int voice, f32 fade_seconds);         /* 0: at once */
 int   snd_playing(int voice);
+/* A long piece played part by part: when the voice reaches the end of its sound it goes on with `next`,
+ * without a gap or a click (one may wait at a time; snd_queued: one still waits). A song's parts are made
+ * once and played in any order, a chorus as often as it comes, for the memory of the parts alone. */
+void  snd_queue(int voice, const Sound *next);
+int   snd_queued(int voice);
 void  snd_stop_all(void);
 void  audio_listener(f32 x, f32 y, f32 z, f32 fx, f32 fz);   /* where the ears are and which way they face (the ground plane) */
 void  audio_init(void);                              /* engine: tough_run calls these */

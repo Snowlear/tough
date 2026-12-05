@@ -19,7 +19,7 @@
 #define BLOCK 512                                    /* frames per mix block: 10.7 ms */
 
 typedef struct {
-    const Sound *snd;
+    const Sound *snd, *next;                         /* next: what it goes on with at the end of snd (snd_queue) */
     u32 gen;                                         /* bumped when the slot is reused: stale handles do nothing */
     int on, loop, placed;
     double pos;                                      /* in samples */
@@ -111,6 +111,8 @@ void sound_free(Sound *s) {
     lock();                                          /* no voice may go on reading it */
     for (int i = 0; i < VOICES; i++)
         if (voices[i].on && voices[i].snd == s) voices[i].on = 0;
+    for (int i = 0; i < VOICES; i++)
+        if (voices[i].next == s) voices[i].next = 0;
     unlock();
     plat_free(s->s, sizeof(f32) * (usize)s->n);
     plat_free(s, sizeof *s);
@@ -291,6 +293,9 @@ void snd_stop(int h, f32 fade_seconds) {
     unlock();
 }
 
+void snd_queue(int h, const Sound *next) { lock(); VoiceSlot *v = slot_of(h); if (v) v->next = next; unlock(); }
+int snd_queued(int h) { lock(); VoiceSlot *v = slot_of(h); int r = v && v->next; unlock(); return r; }
+
 int snd_playing(int h) { lock(); int r = slot_of(h) != 0; unlock(); return r; }
 
 void snd_stop_all(void) { lock(); for (int i = 0; i < VOICES; i++) voices[i].on = 0; unlock(); }
@@ -352,9 +357,16 @@ static void mix_block(i16 *out, int frames) {
         for (int i = 0; i < frames; i++) {
             int p = (int)v->pos;
             if (p >= n) {
-                if (!v->loop) { v->on = 0; break; }
-                v->pos -= n;
+                if (v->next) {                       /* on with the sound that waits, from the very sample this one ended at */
+                    v->snd = v->next;
+                    v->next = 0;
+                    s = v->snd->s;
+                    v->pos -= n;
+                    n = v->snd->n;
+                } else if (!v->loop) { v->on = 0; break; }
+                else v->pos -= n;
                 p = (int)v->pos;
+                if (p >= n) { v->on = 0; break; }
             }
             f32 t = (f32)(v->pos - p), a = s[p], b = s[p + 1 < n ? p + 1 : (v->loop ? 0 : p)];
             f32 x = a + (b - a) * t;
