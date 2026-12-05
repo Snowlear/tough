@@ -3,13 +3,15 @@
 #   .\build.ps1 examples\city.c -Run
 #   .\build.ps1 examples\city.c -Run -RunArgs "--threads=1"
 #   .\build.ps1 examples\bounce3d.c -Target linux-arm64     (Raspberry Pi 3/4/5, 64-bit OS)
+#   .\build.ps1 examples\bounce3d.c -Target macos-arm64     (a Mac's program, made here; on the Mac itself
+#                                                            build.sh also makes a .app)
 #   .\build.ps1 -All                             -> every example for every target
 #   -Cpu baseline                                -> x86-64 builds for CPUs older than 2013 (no AVX2)
 # A game that lives outside this repository passes its own main file and output folder:
 #   ..\tough\build.ps1 C:\games\mygame\src\main.c -OutDir C:\games\mygame\build -Name mygame
 # -WinExtra adds files to Windows builds only: a .rc whose ICON 1 becomes the exe's and the window's icon.
 param([string]$Source = "examples\bounce3d.c",
-      [ValidateSet("windows-x64", "windows-arm64", "linux-x64", "linux-arm64")][string]$Target = "windows-x64",
+      [ValidateSet("windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos-arm64", "macos-x64")][string]$Target = "windows-x64",
       [ValidateSet("modern", "baseline")][string]$Cpu = "modern",
       [string]$OutDir = "", [string]$Name = "", [string[]]$WinExtra = @(),
       [string[]]$RunArgs = @(), [switch]$Run, [switch]$All)
@@ -36,6 +38,11 @@ function Build-One($src, $target) {
         $extra = "-target", "$arch-windows-gnu", "-mno-stack-arg-probe", "-Wl,--subsystem,windows",
                  "-Wl,--entry,tough_entry", "-lkernel32", "-luser32", "-lgdi32", "-lwinmm",
                  "-lapi-ms-win-core-synch-l1-2-0"
+    } elseif ($target -like "macos-*") {
+        $arch = if ($target -eq "macos-x64") { "x86_64" } else { "aarch64" }
+        $out = Join-Path $dir $name
+        $plat = (Join-Path $root "engine\platform_macos.c"), (Join-Path $root "engine\gpu_metal.c")
+        $extra = "-target", "$arch-macos", "-lSystem"   # the rest (AppKit, Metal, ...) is loaded when it starts
     } else {
         $arch = if ($target -eq "linux-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $dir $name

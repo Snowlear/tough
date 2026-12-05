@@ -8,7 +8,8 @@ and the shaders are all written here. The only code that talks to the operating 
 `engine/platform_*.c` and `engine/gpu_*.c`.
 
 **Two renderers, one engine.** When there is a graphics card, the engine draws on it, through the door
-the operating system itself provides (Direct3D 11 on Windows, used only to run our own shaders). Without
+the operating system itself provides (Direct3D 11 on Windows, Metal on macOS, used only to run our own
+shaders). Without
 one, every CPU core draws, 8 pixels at a time. Games don't change between the two: both execute the same
 command queue, and **G** switches between them while the game runs.
 
@@ -25,10 +26,18 @@ command queue, and **G** switches between them while the game runs.
 | Windows x64 / ARM64 | **GPU (Direct3D 11)**, CPU fallback | DXGI flip swap chain, GDI without a GPU | window messages | `CreateThread`, `WaitOnAddress` | ✅ builds, x64 tested |
 | Linux x64 | CPU | `/dev/fb0` via raw system calls | `/dev/input/event*` | raw `clone` + `futex` | ✅ builds, not yet tested |
 | Raspberry Pi (Linux ARM64) | CPU | `/dev/fb0`, 16 or 32 bit | `/dev/input/event*` | raw `clone` + `futex` | ✅ builds, not yet tested |
-| macOS, Android | — | — | — | — | planned |
+| macOS (Apple silicon / Intel) | **GPU (Metal)**, CPU fallback | `CAMetalLayer`, Core Graphics without a GPU | AppKit events | `pthread`, `os_sync_wait_on_address` | ✅ builds, Apple silicon tested (Intel build under Rosetta) |
+| Android | — | — | — | — | planned |
 
 `d3d11.dll` and `d3dcompiler_47.dll` ship with Windows; they are loaded at run time, and if either is
 missing or the card is older than Direct3D 10 class, the engine quietly uses the CPU renderer.
+
+On macOS the program links only `libSystem` (the system's own interface, as `kernel32` is on Windows).
+AppKit, Metal, QuartzCore and AudioToolbox come with every Mac and are loaded at run time; Objective-C is
+called through `objc_msgSend` by hand, the way the D3D11 back end calls COM tables, and the shaders are
+our own Metal source, compiled by the system when the game starts. Without Metal (or with `--gdi`) the
+CPU's frames are shown through Core Graphics. A game's `C:\Windows\Fonts\...` paths work on the Mac too:
+the same faces from `/System/Library/Fonts/Supplemental`, Segoe UI as San Francisco, Consolas as SF Mono.
 
 The Linux build needs no X11 or Wayland. It runs from a plain text console and switches the console to
 graphics mode itself. It needs read access to `/dev/fb0` and `/dev/input` (the `video` and `input`
@@ -58,6 +67,26 @@ winget install zig.zig
 Output goes to `build\<target>\`. x86-64 builds target AVX2 CPUs (2013 and later) by default; add
 `-Cpu baseline` for older ones. ARM64 builds use NEON, which every 64-bit ARM CPU has.
 
+On a Mac, `build.sh` does the same with the system's own `clang` (`xcode-select --install`, used only
+as a compiler) or Zig's, and can wrap the game in a `.app`:
+
+```bash
+./build.sh examples/city.c --run
+```
+
+```bash
+./build.sh examples/glider.c --app
+```
+
+```bash
+./build.sh --all
+```
+
+Output goes to `build/macos-arm64/` (or `--target macos-x64`; `--target macos-universal` puts both in one
+program). `--app` makes a signed-for-this-Mac `.app`, with `--icon game.icns`, `--resources DIR` (the
+game's files, found by `plat_read_file`) and `--id com.you.game`. `build.ps1 -Target macos-arm64` (or
+`macos-x64`) makes the same program from Windows with Zig; that path is not yet tested.
+
 A game kept in its own folder or repository builds with the same script: give it the game's main
 file, an output folder and a name. The engine compiles one C file next to its own, so a bigger game
 includes its other files from there.
@@ -77,9 +106,9 @@ includes its other files from there.
 | `bounce.c` | 2D balls with collisions, pixel-art scaling | click new ball, Space jump, R reset |
 
 Keys every example has: **G** GPU / CPU renderer, **F** toggles the 60 FPS limit, **+ / -** render
-resolution, **F11** full screen, **Esc** quit. The window can be resized or maximized.
+resolution, **F11** full screen (on a Mac also ⌃⌘F), **Esc** quit. The window can be resized or maximized.
 
-Command line: `--window=1920x1080` window size, `--scale=N` screen pixels per rendered pixel,
+Command line: `--window=1920x1080` window size (in pixels, also on a Retina screen), `--scale=N` screen pixels per rendered pixel,
 `--threads=N` number of drawing threads, `--fps=N` frame limit, `--cpu` start on the CPU renderer,
 `--gdi` don't use the GPU at all. `--shot` plays 150 simulation steps,
 saves `tough_shot.bmp` and exits (also works on Linux without a display); `--shot --live` does it in real
@@ -202,7 +231,10 @@ engine/g3d.c              3D: culling, transforms, clipping, fog, SIMD z-buffer 
 engine/phys.c             physics in the ground plane: boxes with mass, their contacts, impulses
 engine/platform_win32.c   Windows
 engine/platform_linux.c   Linux / Raspberry Pi: system calls and thread start in x86-64 and ARM64 assembly
+engine/platform_macos.c   macOS: AppKit window and events, AudioQueue, threads; libSystem only, the rest dlopen'ed
 engine/gpu_d3d11.c        GPU back end: Direct3D 11 called through COM tables by hand, our HLSL shaders
+engine/gpu_metal.c        GPU back end: Metal called through objc_msgSend by hand, our Metal shaders
+engine/macos.h            what the two macOS files share: the Objective-C runtime, loaded at run time
 engine/gpu_none.c         stand-in for platforms without a GPU back end yet
 examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots)
@@ -213,11 +245,12 @@ lang/                     The Tough language: its own compiler (x86-64 machine c
 
 ## Roadmap
 
-* GPU on Linux / Raspberry Pi (the kernel's DRM interface), macOS (Metal) and Android (Vulkan)
+* GPU on Linux / Raspberry Pi (the kernel's DRM interface) and Android (Vulkan)
 * Faster sprite submission on the GPU (write quads directly instead of through commands)
 * Transform and cull meshes on every core too (today that part runs on the main thread)
 * Try the Linux and Raspberry Pi builds on real hardware
-* macOS (Cocoa through library-free Objective-C calls) and Android (NativeActivity)
+* Android (NativeActivity)
+* GPU timings (`tough_gpu_profile`) on Metal
 * Texture mapping, level of detail, occlusion culling for big scenes
 * Audio: our own mixer, with only a sound buffer from the platform layer
 * A C back end for the Tough language: write game logic in Tough and run it on every platform
