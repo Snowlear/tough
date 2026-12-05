@@ -1,0 +1,1051 @@
+/* Tough Launcher: the examples and the games made with Tough on this machine, in one window - built, run
+ * and stopped with a click, the compiler's and the game's output beside them as it comes, errors in red
+ * (a click opens the file at that line), warnings in yellow.
+ *
+ * It is a Tough program itself, drawn by the engine; what it needs from the system beyond that (other
+ * programs, folders, the clipboard) is in sys_*.c. Build it once:
+ *   ./build.sh tools/launcher/launcher.c --app --name "Tough Launcher"
+ * It finds the engine it was built from (the folder with build.sh above it), its examples, the games
+ * around it (a folder whose src/main.c calls tough_run, up to two folders away from the engine's), and
+ * the game folders added with its button.
+ * A game is built with the engine's build.sh into the game's own build/ folder and run from the game's
+ * folder, so its files (assets/...) are found. Settings: ~/Library/Application Support/Tough Launcher. */
+#include "tough.h"
+#include "sys.h"
+#if defined(__APPLE__)
+#include "sys_macos.c"
+#endif
+
+#define MAXP 256
+#define MAXADDED 64
+#define LOG_CAP (8u << 20)                           /* a log keeps its last few megabytes */
+
+/* ---------------------------------------------------------------- words */
+
+enum { T_EXAMPLES, T_GAMES, T_ADD, T_BUILD_RUN, T_BUILD, T_RUN, T_STOP, T_FINDER, T_TERMINAL, T_COPY,
+       T_CLEAR, T_REMOVE, T_REFRESH, T_READY, T_BUILDING, T_RUNNING, T_BUILD_OK, T_BUILD_FAIL, T_EXITED,
+       T_STOPPED, T_CRASHED, T_NO_MAIN, T_PICK_GAME, T_PICK_ENGINE, T_NO_ENGINE, T_KEYS, T_TARGET,
+       T_RENDER, T_APP, T_NO_GPU, T_SEC, T_ERRORS, T_WARNINGS, T_TO_END, T_EMPTY, T_COPIED, T_NOT_BUILT,
+       T_BUSY, T_NO_START, T_CODE, T_SIGNAL, T_NONE, T_BUILD_STOPPED, T_COUNT };
+
+static const char *const words_en[T_COUNT] = {
+    "EXAMPLES", "GAMES", "+  Add a game folder", "Build and run", "Build", "Run", "Stop", "Show in Finder",
+    "Terminal", "Copy log", "Clear", "Remove from list", "Refresh", "Ready", "Building", "Running",
+    "Build finished", "Build failed", "exited", "stopped", "crashed", "No src/main.c in that folder",
+    "Choose the folder of a game made with Tough", "Choose the Tough folder (the one with build.sh and engine/)",
+    "The Tough engine was not found", "Enter build and run    B build    R run    Esc stop", "Target",
+    "Renderer", ".app bundle", "No GPU", "s", "errors", "warnings", "Jump to the end",
+    "No output yet: build or run it.", "Log copied to the clipboard", "not built yet",
+    "A build is already running", "Could not start", "code", "signal", "Nothing here yet: add a game folder.",
+    "Build stopped"};
+
+static const char *const words_tr[T_COUNT] = {
+    "ÖRNEKLER", "OYUNLAR", "+  Oyun klasörü ekle", "Derle ve çalıştır", "Derle", "Çalıştır", "Durdur",
+    "Finder'da göster", "Terminal", "Günlüğü kopyala", "Temizle", "Listeden kaldır", "Yenile", "Hazır",
+    "Derleniyor", "Çalışıyor", "Derleme tamam", "Derleme başarısız", "kapandı", "durduruldu", "çöktü",
+    "Bu klasörde src/main.c yok", "Tough ile yapılmış bir oyunun klasörünü seç",
+    "Tough klasörünü seç (build.sh ve engine/ olan)", "Tough motoru bulunamadı",
+    "Enter derle ve çalıştır    B derle    R çalıştır    Esc durdur", "Hedef", "Çizim", ".app paketi",
+    "GPU'suz", "sn", "hata", "uyarı", "En alta in", "Henüz çıktı yok: derle ya da çalıştır.",
+    "Günlük panoya kopyalandı", "henüz derlenmedi", "Zaten bir derleme sürüyor", "Başlatılamadı", "kod",
+    "sinyal", "Burada henüz bir şey yok: bir oyun klasörü ekle.", "Derleme durduruldu"};
+
+static const char *const *words = words_en;
+#define W_(id) (words[id])
+
+/* ---------------------------------------------------------------- strings */
+
+static void scpy(char *d, usize cap, const char *s) {
+    usize n = str_len(s);
+    if (n >= cap) n = cap - 1;
+    mem_copy(d, s, n);
+    d[n] = 0;
+}
+static void scat(char *d, usize cap, const char *s) { usize k = str_len(d); if (k < cap) scpy(d + k, cap - k, s); }
+static int seq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+static int starts(const char *s, const char *p) { while (*p) if (*s++ != *p++) return 0; return 1; }
+static int ends(const char *s, const char *p) { usize a = str_len(s), b = str_len(p); return a >= b && seq(s + a - b, p); }
+static int has(const char *s, const char *needle) { return str_find(s, needle) >= 0; }
+static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+static int before(const char *a, const char *b) {    /* sorting: case ignored */
+    while (*a && lower(*a) == lower(*b)) { a++; b++; }
+    return lower((u8)*a) < lower((u8)*b);
+}
+static void join(char *d, usize cap, const char *a, const char *b) {
+    scpy(d, cap, a);
+    if (d[0] && !ends(d, "/")) scat(d, cap, "/");
+    scat(d, cap, b);
+}
+static const char *base_name(const char *p) {
+    const char *b = p;
+    for (; *p; p++) if (*p == '/' && p[1]) b = p + 1;
+    return b;
+}
+static void parent_of(char *d, usize cap, const char *p) {
+    scpy(d, cap, p);
+    usize n = str_len(d);
+    while (n > 1 && d[n - 1] == '/') d[--n] = 0;
+    while (n > 1 && d[n - 1] != '/') d[--n] = 0;
+    if (n > 1) d[--n] = 0;
+}
+static int rows_of(int n, int cols) { return n <= cols ? 1 : 1 + (n - cols + cols - 3) / (cols - 2); }
+static int cps(const char *s) { int n = 0; for (; *s; s++) n += ((u8)*s & 0xC0) != 0x80; return n; }   /* letters */
+static const char *skip_cps(const char *s, int k) {   /* k letters on */
+    while (*s && k > 0) { s++; while (((u8)*s & 0xC0) == 0x80) s++; k--; }
+    return s;
+}
+
+/* ---------------------------------------------------------------- logs */
+
+enum { K_TEXT, K_ERROR, K_WARN, K_NOTE, K_CARET, K_CMD, K_OK, K_FAIL, K_INFO };
+static const u32 kind_color[] = {0xC9D1D9, 0xFF7B72, 0xE3B341, 0x79C0FF, 0x56D364, 0x8FB8FF, 0x4CC38A, 0xFF7B72, 0x8B949E};
+
+typedef struct { u32 off, len; u8 kind; } Line;
+typedef struct {
+    char *text;                                      /* the lines, each with a 0 after it */
+    u32 used, cap;
+    Line *lines;
+    int n, lcap;
+    char part[2048];                                 /* the line still being written */
+    int npart, esc, cr;
+    int scroll;                                      /* lines up from the end; 0: following it */
+} Log;
+
+typedef struct {
+    char name[128], dir[1024], src[1024], out[1024];  /* dir: where it runs; out: its build folder */
+    int example, added, last, built, errors, warnings;
+    Log log;
+} Project;
+
+static Project *counting;                            /* whose errors and warnings the build's lines are */
+
+static int classify(const char *s) {
+    if (has(s, "error:") || has(s, "errors generated") || has(s, "error generated") || starts(s, "Undefined symbols"))
+        return K_ERROR;
+    if (has(s, "warning:") || has(s, "warnings generated") || has(s, "warning generated")) return K_WARN;
+    if (starts(s, "ld: ") || has(s, "linker command failed")) return K_ERROR;
+    if (has(s, "note:") || starts(s, "tough: ")) return K_NOTE;
+    int mark = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p == '^' || *p == '~') mark = 1;
+        else if (*p != ' ' && *p != '|') { mark = 0; break; }
+    }
+    if (mark) return K_CARET;
+    if (starts(s, "macos-arm64 ") || starts(s, "macos-x64 ") || starts(s, "macos-universal ")) return K_OK;
+    return K_TEXT;
+}
+
+static void log_free(Log *g) {
+    if (g->text) plat_free(g->text, g->cap);
+    if (g->lines) plat_free(g->lines, sizeof(Line) * (usize)g->lcap);
+    mem_set(g, 0, sizeof *g);
+}
+
+static void log_line(Log *g, const char *s, int kind) {
+    u32 n = (u32)str_len(s);
+    if (g->used + n + 1 > g->cap) {
+        if (g->cap >= LOG_CAP && g->n > 1) {         /* full: the older half goes */
+            int k = g->n / 2;
+            u32 from = g->lines[k].off;
+            char *t = plat_alloc(g->cap);
+            mem_copy(t, g->text + from, g->used - from);
+            plat_free(g->text, g->cap);
+            g->text = t;
+            g->used -= from;
+            for (int i = k; i < g->n; i++) { g->lines[i - k] = g->lines[i]; g->lines[i - k].off -= from; }
+            g->n -= k;
+            if (g->scroll > g->n - 1) g->scroll = g->n - 1;
+        }
+        if (g->used + n + 1 > g->cap) {
+            u32 cap = g->cap ? g->cap : 1u << 16;
+            while (cap < g->used + n + 1) cap *= 2;
+            char *t = plat_alloc(cap);
+            if (g->text) { mem_copy(t, g->text, g->used); plat_free(g->text, g->cap); }
+            g->text = t;
+            g->cap = cap;
+        }
+    }
+    if (g->n == g->lcap) {
+        int lcap = g->lcap ? g->lcap * 2 : 1024;
+        Line *l = plat_alloc(sizeof(Line) * (usize)lcap);
+        if (g->lines) { mem_copy(l, g->lines, sizeof(Line) * (usize)g->n); plat_free(g->lines, sizeof(Line) * (usize)g->lcap); }
+        g->lines = l;
+        g->lcap = lcap;
+    }
+    mem_copy(g->text + g->used, s, n + 1);
+    g->lines[g->n++] = (Line){g->used, n, (u8)kind};
+    g->used += n + 1;
+    if (g->scroll > 0) g->scroll++;                  /* scrolled back: what is on screen stays */
+    if (counting && kind == K_ERROR && has(s, "error:")) counting->errors++;
+    if (counting && kind == K_WARN && has(s, "warning:")) counting->warnings++;
+}
+
+static void log_end_part(Log *g) {
+    if (!g->npart) return;
+    g->part[g->npart] = 0;
+    log_line(g, g->part, classify(g->part));
+    g->npart = 0;
+}
+
+/* a program's output: lines, without the terminal's colour codes */
+static void log_write(Log *g, const char *b, int n) {
+    for (int i = 0; i < n; i++) {
+        u8 c = (u8)b[i];
+        if (g->esc) {
+            if (g->esc == 1) g->esc = c == '[' ? 2 : 0;
+            else if (c >= 0x40 && c <= 0x7E) g->esc = 0;
+            continue;
+        }
+        if (g->cr && c != '\n') g->npart = 0;        /* a line written over itself (a progress count) */
+        g->cr = 0;
+        if (c == 0x1B) { g->esc = 1; continue; }
+        if (c == '\r') { g->cr = 1; continue; }
+        if (c == '\n') {
+            g->part[g->npart] = 0;
+            log_line(g, g->part, classify(g->part));
+            g->npart = 0;
+            continue;
+        }
+        if (c == '\t') {
+            do g->part[g->npart++] = ' '; while (g->npart & 3);
+        } else if (c >= 32) g->part[g->npart++] = (char)c;
+        if (g->npart >= (int)sizeof g->part - 8) log_end_part(g);
+    }
+}
+
+static int clock_text(char *d) {                     /* [14:05:09] */
+    int t = sys_time_of_day();
+    int v[3] = {t / 3600, t / 60 % 60, t % 60};
+    int n = 0;
+    d[n++] = '[';
+    for (int i = 0; i < 3; i++) {
+        if (i) d[n++] = ':';
+        d[n++] = (char)('0' + v[i] / 10);
+        d[n++] = (char)('0' + v[i] % 10);
+    }
+    d[n++] = ']';
+    d[n++] = ' ';
+    d[n] = 0;
+    return n;
+}
+
+static void log_say(Log *g, int kind, const char *a, const char *b, const char *c) {
+    char s[2048];
+    clock_text(s);
+    scat(s, sizeof s, a);
+    if (b) scat(s, sizeof s, b);
+    if (c) scat(s, sizeof s, c);
+    log_end_part(g);
+    log_line(g, s, kind);
+}
+
+/* "/path/file.c:12:5: error: ..." -> the file, the line, the column */
+static int location(const char *s, char *file, usize cap, int *line, int *col) {
+    if (s[0] != '/') return 0;
+    for (int i = 1; s[i]; i++) {
+        if (s[i] != ':' || s[i + 1] < '0' || s[i + 1] > '9') continue;
+        int j = i + 1, l = 0, c = 0;
+        while (s[j] >= '0' && s[j] <= '9') l = l * 10 + (s[j++] - '0');
+        if (s[j] != ':') continue;
+        if (s[j + 1] >= '0' && s[j + 1] <= '9')
+            for (j++; s[j] >= '0' && s[j] <= '9'; j++) c = c * 10 + (s[j] - '0');
+        if ((usize)i >= cap) return 0;
+        mem_copy(file, s, (usize)i);
+        file[i] = 0;
+        *line = l;
+        *col = c;
+        return sys_exists(file);
+    }
+    return 0;
+}
+
+/* ---------------------------------------------------------------- projects */
+
+static Project *proj[MAXP];
+static int nproj, nexamples, sel;
+static char root[1024], cfg_dir[1024], cfg_path[1024];
+static char added[MAXADDED][1024];
+static int nadded, target_x64, renderer, make_app;
+static char want_sel[1024];
+
+static Proc *build_p, *run_p;
+static Project *build_of, *run_of;
+static int run_after, run_stopping, build_stopping;
+static i64 build_t0, run_t0;
+
+static char msg[256];
+static i64 msg_until;
+static void say(const char *s) { scpy(msg, sizeof msg, s); msg_until = plat_now_us() + 3000000; }
+
+static int is_root(const char *d) {
+    char a[1100], b[1100];
+    join(a, sizeof a, d, "build.sh");
+    join(b, sizeof b, d, "engine/tough.h");
+    return sys_exists(a) && sys_exists(b);
+}
+
+static int main_file(const char *dir, char *src, usize cap) {
+    join(src, cap, dir, "src/main.c");
+    if (sys_exists(src)) return 1;
+    join(src, cap, dir, "main.c");
+    return sys_exists(src);
+}
+
+static void save_config(void) {
+    if (!cfg_path[0]) return;
+    static char t[MAXADDED * 1100 + 8192];
+    t[0] = 0;
+    usize cap = sizeof t;
+    if (root[0]) { scat(t, cap, "engine "); scat(t, cap, root); scat(t, cap, "\n"); }
+    scat(t, cap, target_x64 ? "target x64\n" : "target arm64\n");
+    scat(t, cap, "renderer "); scat(t, cap, str_int(renderer)); scat(t, cap, "\n");
+    scat(t, cap, make_app ? "app 1\n" : "app 0\n");
+    if (sel >= 0 && sel < nproj) { scat(t, cap, "selected "); scat(t, cap, proj[sel]->src); scat(t, cap, "\n"); }
+    for (int i = 0; i < nadded; i++) { scat(t, cap, "game "); scat(t, cap, added[i]); scat(t, cap, "\n"); }
+    sys_mkdirs(cfg_dir);
+    plat_write_file(cfg_path, t, str_len(t));
+}
+
+static void load_config(char *engine, usize cap) {
+    usize size = 0;
+    char *t = plat_read_file(cfg_path, &size);
+    if (!t) return;
+    for (char *l = t; *l;) {
+        char *e = l;
+        while (*e && *e != '\n') e++;
+        char c = *e;
+        *e = 0;
+        if (starts(l, "engine ")) scpy(engine, cap, l + 7);
+        else if (starts(l, "target ")) target_x64 = seq(l + 7, "x64");
+        else if (starts(l, "renderer ")) renderer = (int)clamp64(str_to_int(l + 9), 0, 2);
+        else if (starts(l, "app ")) make_app = l[4] == '1';
+        else if (starts(l, "selected ")) scpy(want_sel, sizeof want_sel, l + 9);
+        else if (starts(l, "game ") && nadded < MAXADDED) scpy(added[nadded++], sizeof added[0], l + 5);
+        *e = c;
+        l = c ? e + 1 : e;
+    }
+    plat_free(t, size + 1);
+}
+
+/* the scan keeps the projects it already had (their logs, a build going on) */
+static Project *old[MAXP];
+static int nold;
+static Project *list[MAXP];
+static int nlist;
+
+static Project *take(const char *src) {
+    for (int i = 0; i < nold; i++)
+        if (old[i] && seq(old[i]->src, src)) { Project *p = old[i]; old[i] = 0; return p; }
+    return plat_alloc(sizeof(Project));
+}
+
+static void add_project(const char *name, const char *dir, const char *src, const char *out, int example, int user) {
+    if (nlist >= MAXP) return;
+    for (int i = 0; i < nlist; i++) if (seq(list[i]->src, src)) { list[i]->added |= user; return; }
+    Project *p = take(src);
+    scpy(p->name, sizeof p->name, name);
+    scpy(p->dir, sizeof p->dir, dir);
+    scpy(p->src, sizeof p->src, src);
+    scpy(p->out, sizeof p->out, out);
+    p->example = example;
+    p->added = user;
+    list[nlist++] = p;
+}
+
+static void on_example(void *ctx, const char *name, int is_dir) {
+    if (is_dir || !ends(name, ".c")) return;
+    char src[1100], out[1100], n[128];
+    join(src, sizeof src, root, "examples");
+    join(src, sizeof src, src, name);
+    join(out, sizeof out, root, "build");
+    scpy(n, sizeof n, name);
+    n[str_len(n) - 2] = 0;
+    add_project(n, root, src, out, 1, 0);
+}
+
+static void add_game(const char *dir, int user) {
+    char src[1100], out[1100];
+    if (!main_file(dir, src, sizeof src)) return;
+    join(out, sizeof out, dir, "build");
+    add_project(base_name(dir), dir, src, out, 0, user);
+}
+
+/* found on its own: a folder whose main file runs Tough */
+static int is_game(const char *dir) {
+    char src[1100];
+    if (seq(dir, root) || !main_file(dir, src, sizeof src)) return 0;
+    usize size = 0;
+    char *t = plat_read_file(src, &size);
+    if (!t) return 0;
+    int yes = has(t, "tough_run");
+    plat_free(t, size + 1);
+    return yes;
+}
+
+static int scan_depth;
+static void on_folder(void *ctx, const char *name, int is_dir) {
+    if (!is_dir || seq(name, "build") || seq(name, "node_modules") || seq(name, "Library")) return;
+    char dir[1100];
+    join(dir, sizeof dir, (const char *)ctx, name);
+    if (is_game(dir)) { add_game(dir, 0); return; }
+    if (scan_depth < 1) { scan_depth++; sys_list(dir, on_folder, dir); scan_depth--; }   /* one level further in */
+}
+
+static void sort(Project **a, int n) {
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && before(a[j]->name, a[j - 1]->name); j--) { Project *t = a[j]; a[j] = a[j - 1]; a[j - 1] = t; }
+}
+
+static void scan(void) {
+    char keep[1024] = "";
+    if (sel >= 0 && sel < nproj) scpy(keep, sizeof keep, proj[sel]->src);
+    else scpy(keep, sizeof keep, want_sel);
+    nold = nproj;
+    for (int i = 0; i < nproj; i++) old[i] = proj[i];
+    nlist = 0;
+    if (root[0]) {
+        char d[1100];
+        join(d, sizeof d, root, "examples");
+        sys_list(d, on_example, 0);
+        sort(list, nlist);
+        nexamples = nlist;
+        for (int i = 0; i < nadded; i++) add_game(added[i], 1);
+        parent_of(d, sizeof d, root);                /* the engine's neighbours and theirs: */
+        scan_depth = 0;                              /* ~/Documents/GitHub/tough finds */
+        if (!starts(sys_home(), d)) sys_list(d, on_folder, d);   /* ~/Documents/GitHub/game and */
+        parent_of(d, sizeof d, d);                   /* ~/Documents/game/game */
+        if (!starts(sys_home(), d)) { scan_depth = 0; sys_list(d, on_folder, d); }   /* never ~ or above it */
+        sort(list + nexamples, nlist - nexamples);
+    }
+    for (int i = 0; i < nold; i++)                   /* gone from the list: freed, unless still busy */
+        if (old[i] && old[i] != build_of && old[i] != run_of) { log_free(&old[i]->log); plat_free(old[i], sizeof(Project)); }
+    nproj = nlist;
+    for (int i = 0; i < nproj; i++) proj[i] = list[i];
+    sel = nproj ? 0 : -1;
+    for (int i = 0; i < nproj; i++) if (seq(proj[i]->src, keep)) sel = i;
+}
+
+static void exe_of(const Project *p, char *d, usize cap) {
+    join(d, cap, p->out, target_x64 ? "macos-x64" : "macos-arm64");
+    join(d, cap, d, p->name);
+    if (make_app) {
+        scat(d, cap, ".app/Contents/MacOS/");
+        scat(d, cap, p->name);
+    }
+}
+
+static const char *shown(const char *path) {        /* a path, shorter: from the engine's folder or ~ */
+    static char s[1100];
+    usize r = str_len(root), h = str_len(sys_home());
+    if (root[0] && starts(path, root) && path[r] == '/') return path + r + 1;
+    if (h > 1 && starts(path, sys_home()) && path[h] == '/') { s[0] = '~'; scpy(s + 1, sizeof s - 1, path + h); return s; }
+    return path;
+}
+
+static void start_run(Project *p);
+static void pump(Proc **pp, Project *p, int is_build);
+
+static void stop_running(void) {                     /* the program that runs: ended, and its end told */
+    if (!run_p) return;
+    run_stopping = 1;
+    proc_stop(run_p);
+    pump(&run_p, run_of, 0);
+}
+
+static void start_build(Project *p, int then_run) {
+    if (build_p) { say(W_(T_BUSY)); return; }
+    if (run_p && run_of == p) stop_running();      /* its program is about to be replaced */
+    char script[1100];
+    join(script, sizeof script, root, "build.sh");
+    const char *argv[] = {"/bin/bash", script, p->src, "--target", target_x64 ? "macos-x64" : "macos-arm64",
+                          "--out", p->out, "--name", p->name, make_app ? "--app" : 0, 0};
+    p->errors = p->warnings = 0;
+    char cmd[1200] = "$ ./build.sh ";
+    scat(cmd, sizeof cmd, shown(p->src));
+    if (target_x64) scat(cmd, sizeof cmd, " --target macos-x64");
+    if (!p->example) { scat(cmd, sizeof cmd, " --out "); scat(cmd, sizeof cmd, shown(p->out)); }
+    if (make_app) scat(cmd, sizeof cmd, " --app");
+    log_say(&p->log, K_CMD, cmd, 0, 0);
+    p->log.scroll = 0;
+    build_p = proc_start(argv, p->dir);
+    if (!build_p) { log_say(&p->log, K_FAIL, "-- ", W_(T_NO_START), 0); p->last = 2; return; }
+    build_of = p;
+    build_t0 = plat_now_us();
+    run_after = then_run;
+    build_stopping = 0;
+}
+
+static void start_run(Project *p) {
+    char exe[1200];
+    exe_of(p, exe, sizeof exe);
+    if (!sys_exists(exe)) { start_build(p, 1); return; }
+    stop_running();                                  /* one game at a time */
+    const char *flag = renderer == 1 ? "--cpu" : renderer == 2 ? "--gdi" : 0;
+    const char *argv[] = {exe, flag, 0};
+    char cmd[1300] = "$ ";
+    scat(cmd, sizeof cmd, shown(exe));
+    if (flag) { scat(cmd, sizeof cmd, " "); scat(cmd, sizeof cmd, flag); }
+    log_say(&p->log, K_CMD, cmd, 0, 0);
+    p->log.scroll = 0;
+    run_p = proc_start(argv, p->dir);
+    if (!run_p) { log_say(&p->log, K_FAIL, "-- ", W_(T_NO_START), 0); return; }
+    run_of = p;
+    run_t0 = plat_now_us();
+    run_stopping = 0;
+}
+
+static void stop(Project *p) {
+    if (run_p && (!p || run_of == p)) { run_stopping = 1; proc_stop(run_p); return; }
+    if (build_p && (!p || build_of == p)) { build_stopping = 1; run_after = 0; proc_stop(build_p); }
+}
+
+static void seconds(char *d, usize cap, i64 us) {
+    scat(d, cap, str_fixed(us / 1000, 1, 1000));
+    scat(d, cap, " ");
+    scat(d, cap, W_(T_SEC));
+}
+
+/* what a program wrote since the last step, and its end */
+static void pump(Proc **pp, Project *p, int is_build) {
+    static char buf[1 << 16];
+    int n, total = 0;
+    counting = is_build ? p : 0;
+    while (total < (1 << 20) && (n = proc_read(*pp, buf, sizeof buf)) > 0) { log_write(&p->log, buf, n); total += n; }
+    int code;
+    if (!proc_done(*pp, &code)) { counting = 0; return; }
+    for (int k = 0; k < 64 && (n = proc_read(*pp, buf, sizeof buf)) > 0; k++) log_write(&p->log, buf, n);
+    log_end_part(&p->log);
+    counting = 0;
+    char s[512] = "-- ";
+    i64 took = plat_now_us() - (is_build ? build_t0 : run_t0);
+    int kind;
+    if (is_build) {
+        int stopped = build_stopping && code != 0;
+        kind = code == 0 ? K_OK : stopped ? K_INFO : K_FAIL;
+        scat(s, sizeof s, code == 0 ? W_(T_BUILD_OK) : stopped ? W_(T_BUILD_STOPPED) : W_(T_BUILD_FAIL));
+        if (code != 0 && !stopped) { scat(s, sizeof s, " ("); scat(s, sizeof s, W_(T_CODE)); scat(s, sizeof s, " "); scat(s, sizeof s, str_int(code)); scat(s, sizeof s, ")"); }
+        scat(s, sizeof s, " · ");
+        seconds(s, sizeof s, took);
+        if (p->errors) { scat(s, sizeof s, " · "); scat(s, sizeof s, str_int(p->errors)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_ERRORS)); }
+        if (p->warnings) { scat(s, sizeof s, " · "); scat(s, sizeof s, str_int(p->warnings)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_WARNINGS)); }
+        p->last = code == 0 ? 1 : stopped ? p->last : 2;
+    } else {
+        scat(s, sizeof s, p->name);
+        scat(s, sizeof s, " ");
+        if (code < 0 && run_stopping) { kind = K_INFO; scat(s, sizeof s, W_(T_STOPPED)); }
+        else if (code < 0) {
+            kind = K_FAIL;
+            scat(s, sizeof s, W_(T_CRASHED));
+            scat(s, sizeof s, " ("); scat(s, sizeof s, W_(T_SIGNAL)); scat(s, sizeof s, " ");
+            scat(s, sizeof s, str_int(-code)); scat(s, sizeof s, ")");
+        } else {
+            kind = code == 0 ? K_INFO : K_FAIL;
+            scat(s, sizeof s, W_(T_EXITED));
+            scat(s, sizeof s, " ("); scat(s, sizeof s, W_(T_CODE)); scat(s, sizeof s, " ");
+            scat(s, sizeof s, str_int(code)); scat(s, sizeof s, ")");
+        }
+        scat(s, sizeof s, " · ");
+        seconds(s, sizeof s, took);
+    }
+    log_say(&p->log, kind, s, 0, 0);
+    proc_free(*pp);
+    *pp = 0;
+    if (is_build) {
+        build_of = 0;
+        if (code == 0 && run_after) start_run(p);
+        run_after = 0;
+    } else run_of = 0;
+}
+
+/* ---------------------------------------------------------------- drawing helpers */
+
+static Font *ui_font, *ui_bold, *mono;
+static f32 u = 1;                                    /* pixels per point */
+static int drawing, clicked, mx, my, wheel;
+
+static int R(f32 v) { return (int)(v * u + 0.5f); }
+
+static void rrect(int x, int y, int w, int h, int r, u32 c) {
+    if (w <= 0 || h <= 0) return;
+    if (r * 2 > h) r = h / 2;
+    if (r * 2 > w) r = w / 2;
+    if (r < 2) { gfx_rect(x, y, w, h, c); return; }
+    gfx_rect(x + r, y, w - 2 * r, h, c);
+    gfx_rect(x, y + r, r, h - 2 * r, c);
+    gfx_rect(x + w - r, y + r, r, h - 2 * r, c);
+    gfx_circle(x + r, y + r, r, c);
+    gfx_circle(x + w - r - 1, y + r, r, c);
+    gfx_circle(x + r, y + h - r - 1, r, c);
+    gfx_circle(x + w - r - 1, y + h - r - 1, r, c);
+}
+
+static int tw(Font *f, f32 pt, const char *s) {
+    if (!f) return gfx_text_width(s, (int)max64(R(1.5f), 1));
+    return text_width(f, pt * u, s, 0);
+}
+
+/* text in a box of height h at y, upright in its middle */
+static int text(Font *f, f32 pt, int x, int y, int h, const char *s, u32 color) {
+    if (!f) {
+        int sc = (int)max64(R(1.5f), 1);
+        gfx_text(x, y + (h - 5 * sc) / 2, s, sc, color);
+        return x + gfx_text_width(s, sc);
+    }
+    f32 px = pt * u;
+    int cap = (int)(font_cap(f, px) + 0.5f);
+    return text_draw(f, px, x, y + (h - cap) / 2, s, color, 0, 0, 0);
+}
+
+/* s cut to fit w pixels, with an ellipsis */
+static const char *fit(Font *f, f32 pt, const char *s, int w) {
+    static char b[1100];
+    if (tw(f, pt, s) <= w) return s;
+    int n = cps(s);
+    while (n > 1) {
+        n--;
+        const char *e = skip_cps(s, n);
+        usize k = (usize)(e - s);
+        if (k + 4 >= sizeof b) continue;
+        mem_copy(b, s, k);
+        mem_copy(b + k, "…", 4);
+        if (tw(f, pt, b) <= w) return b;
+    }
+    return "…";
+}
+
+static int in(int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
+
+static void play_icon(int x, int y, int s, u32 c) {
+    for (int i = 0; i < s; i++) {
+        int d = i < s / 2 ? i : s - 1 - i;
+        gfx_rect(x, y + i, d * 17 / 10 + 1, 1, c);      /* a triangle pointing right */
+    }
+}
+
+enum { B_PLAIN, B_PRIMARY, B_ON, B_DANGER };
+
+/* a button: drawn when drawing, else 1 if it was clicked */
+static int button(int x, int y, int w, int h, const char *label, int style, int enabled, int icon) {
+    int hover = enabled && in(x, y, w, h);
+    if (!drawing) return enabled && clicked && hover;
+    u32 bg = style == B_PRIMARY ? (hover ? 0x4C8DFF : 0x3A7BEA) : style == B_ON ? 0x34405A
+           : style == B_DANGER ? (hover ? 0x8E2F35 : 0x6E262B) : hover ? 0x363C49 : 0x2B303B;
+    u32 fg = !enabled ? 0x5D6575 : style == B_ON ? 0x9CC2FF : 0xE6E8EE;
+    if (!enabled) bg = 0x23262E;
+    rrect(x, y, w, h, R(6), bg);
+    int lw = tw(ui_font, 13, label), iw = icon ? R(10) + R(7) : 0;
+    int tx = x + (w - lw - iw) / 2;
+    if (icon == 1) play_icon(tx, y + (h - R(10)) / 2, R(10), fg);
+    if (icon == 2) gfx_rect(tx, y + (h - R(9)) / 2, R(9), R(9), fg);
+    text(ui_font, 13, tx + iw, y, h, label, fg);
+    return 0;
+}
+
+static int bw(const char *label, int icon) { return tw(ui_font, 13, label) + R(28) + (icon ? R(17) : 0); }
+
+/* a row of choices; returns the one clicked, or -1 */
+static int choice(int x, int y, int h, const char *const *labels, int n, int cur, int *end) {
+    int hit = -1;
+    for (int i = 0; i < n; i++) {
+        int w = tw(ui_font, 12.5f, labels[i]) + R(22);
+        int hover = in(x, y, w, h);
+        if (!drawing && clicked && hover) hit = i;
+        if (drawing) {
+            rrect(x, y, w, h, R(5), i == cur ? 0x34405A : hover ? 0x2F3441 : 0x252932);
+            text(ui_font, 12.5f, x + R(11), y, h, labels[i], i == cur ? 0x9CC2FF : 0xAEB6C4);
+        }
+        x += w + R(3);
+    }
+    *end = x;
+    return hit;
+}
+
+/* ---------------------------------------------------------------- the window */
+
+static int side_scroll, last_click_row = -1;
+static i64 last_click_t;
+static int hit_n, hit_y0[512], hit_y1[512], hit_i[512];   /* the log's lines as last drawn */
+
+static u32 dot_color(const Project *p) {
+    if (p == build_of) return (plat_now_us() / 400000) & 1 ? 0xE3B341 : 0x9A7A2A;
+    if (p == run_of) return 0x4CC38A;
+    if (p->last == 2) return 0xFF7B72;
+    return 0;
+}
+
+static void sidebar(int x, int y, int w, int h) {
+    if (drawing) gfx_rect(x, y, w, h, 0x1A1D24);
+    int row = R(30), head = R(30), cy = y + R(8) - side_scroll;
+    int total = R(16) + head * 2 + row * nproj + R(44);
+    if (!drawing && in(x, y, w, h) && wheel) side_scroll -= wheel * R(40);
+    side_scroll = (int)clamp64(side_scroll, 0, max64(total - h, 0));
+    for (int i = 0; i <= nproj; i++) {
+        if (i == 0 || i == nexamples) {              /* a section's title */
+            if (drawing && cy + head > y && cy < y + h)
+                text(ui_bold, 11, x + R(18), cy + R(6), head - R(6), W_(i == 0 && nexamples ? T_EXAMPLES : T_GAMES), 0x7D8697);
+            cy += head;
+            if (i == nexamples && nexamples == nproj && drawing && cy < y + h)
+                text(ui_font, 12, x + R(18), cy, row, fit(ui_font, 12, W_(T_NONE), w - R(30)), 0x5D6575);
+            if (i == nexamples && nexamples == nproj) cy += row;
+        }
+        if (i == nproj) break;
+        Project *p = proj[i];
+        int ry = cy;
+        cy += row;
+        if (ry + row <= y || ry >= y + h) continue;
+        int hover = in(x + R(8), ry, w - R(16), row) && my >= y && my < y + h;
+        if (!drawing && clicked && hover) {
+            i64 now = plat_now_us();
+            if (last_click_row == i && now - last_click_t < 400000) start_build(p, 1);   /* double click */
+            last_click_row = i;
+            last_click_t = now;
+            if (sel != i) { sel = i; save_config(); }
+        }
+        if (drawing) {
+            if (i == sel || hover) rrect(x + R(8), ry, w - R(16), row, R(6), i == sel ? 0x2D3546 : 0x232832);
+            u32 dc = dot_color(p);
+            int tx = x + R(20);
+            u32 fg = i == sel ? 0xFFFFFF : p->built ? 0xC9D1D9 : 0x8B949E;
+            text(i == sel ? ui_bold : ui_font, 13.5f, tx, ry, row, fit(ui_font, 13.5f, p->name, w - R(56)), fg);
+            if (dc) gfx_circle(x + w - R(24), ry + row / 2, R(3.5f), dc);
+        }
+    }
+    int ay = cy + R(10);
+    if (ay < y + h) {
+        int bx = x + R(12), bwid = w - R(24);
+        if (button(bx, ay, bwid, R(30), W_(T_ADD), B_PLAIN, root[0] != 0, 0)) {
+            char dir[1024], src[1100];
+            if (sys_pick_folder(W_(T_PICK_GAME), dir, sizeof dir)) {
+                if (!main_file(dir, src, sizeof src)) say(W_(T_NO_MAIN));
+                else {
+                    int dup = 0;
+                    for (int k = 0; k < nadded; k++) dup |= seq(added[k], dir);
+                    if (!dup && nadded < MAXADDED) scpy(added[nadded++], sizeof added[0], dir);
+                    scpy(want_sel, sizeof want_sel, src);
+                    sel = -1;
+                    scan();
+                    save_config();
+                }
+            }
+            input_release_all();
+        }
+    }
+}
+
+static void remove_added(Project *p) {
+    for (int k = 0; k < nadded; k++)
+        if (seq(added[k], p->dir)) {
+            for (int j = k + 1; j < nadded; j++) scpy(added[j - 1], sizeof added[0], added[j]);
+            nadded--;
+            break;
+        }
+    sel = -1;
+    want_sel[0] = 0;
+    scan();
+    save_config();
+}
+
+static void copy_log(const Log *g) {
+    usize size = g->used + 2;
+    char *t = plat_alloc(size), *o = t;
+    for (int i = 0; i < g->n; i++) {
+        mem_copy(o, g->text + g->lines[i].off, g->lines[i].len);
+        o += g->lines[i].len;
+        *o++ = '\n';
+    }
+    *o = 0;
+    sys_copy(t);
+    plat_free(t, size);
+    say(W_(T_COPIED));
+}
+
+static void log_view(Project *p, int x, int y, int w, int h) {
+    Log *g = &p->log;
+    if (drawing) rrect(x, y, w, h, R(8), 0x0F1116);
+    f32 px = 12.5f * u;
+    Font *f = mono;
+    int cw = f ? (int)(text_widthf(f, px, "0", 0) + 0.5f) : R(5);
+    if (cw < 1) cw = 1;
+    int lh = (int)(px * 1.55f), pad = R(12);
+    int cols = (int)max64((w - 2 * pad) / cw, 10);
+    int top = y + R(8), bottom = y + h - R(8);
+    if (!drawing && in(x, y, w, h) && wheel) {
+        g->scroll += wheel * 3;
+        g->scroll = (int)clamp64(g->scroll, 0, max64(g->n - 1, 0));
+    }
+    if (!drawing) {                                  /* a click on an error: the file, at that line */
+        if (clicked && in(x, y, w, h))
+            for (int k = 0; k < hit_n; k++)
+                if (my >= hit_y0[k] && my < hit_y1[k] && hit_i[k] < g->n) {
+                    char file[1100];
+                    int line, col;
+                    if (location(g->text + g->lines[hit_i[k]].off, file, sizeof file, &line, &col)) sys_edit(file, line, col);
+                }
+    }
+    if (!drawing && g->scroll > 0 && clicked && in(x + w - R(130), y + h - R(40), R(120), R(28))) g->scroll = 0;
+    if (!drawing) return;
+    if (g->n == 0 && g->npart == 0) {
+        const char *e = W_(T_EMPTY);
+        text(ui_font, 13, x + (w - tw(ui_font, 13, e)) / 2, y, h, e, 0x5D6575);
+        hit_n = 0;
+        return;
+    }
+    static char seg[4096];
+    int cy = bottom;
+    hit_n = 0;
+    int i = g->n - 1 - g->scroll;
+    if (g->scroll == 0 && g->npart > 0) {            /* the line still being written */
+        g->part[g->npart] = 0;
+        int r = rows_of(cps(g->part), cols);
+        cy -= r * lh;
+        const char *s = g->part;
+        for (int k = 0; k < r && *s; k++) {
+            const char *e = skip_cps(s, k ? cols - 2 : cols);
+            usize n = (usize)(e - s);
+            mem_copy(seg, s, n);
+            seg[n] = 0;
+            if (cy + k * lh >= top) text(f, 12.5f, x + pad + (k ? 2 * cw : 0), cy + k * lh, lh, seg, kind_color[K_TEXT]);
+            s = e;
+        }
+    }
+    for (; i >= 0 && cy > top; i--) {
+        const char *s = g->text + g->lines[i].off;
+        int kind = g->lines[i].kind;
+        int r = rows_of(cps(s), cols);
+        cy -= r * lh;
+        int loc = kind == K_ERROR || kind == K_WARN || kind == K_NOTE;
+        if (loc && my >= cy && my < cy + r * lh && in(x, y, w, h) && s[0] == '/')
+            rrect(x + R(4), (int)max64(cy, top), w - R(8), (int)min64(r * lh, cy + r * lh - top), R(4), 0x1B2232);
+        if (hit_n < 512) { hit_y0[hit_n] = cy; hit_y1[hit_n] = cy + r * lh; hit_i[hit_n] = i; hit_n++; }
+        u32 c = kind_color[kind];
+        for (int k = 0; k < r; k++) {
+            const char *e = skip_cps(s, k ? cols - 2 : cols);
+            usize n = (usize)(e - s);
+            if (n >= sizeof seg) n = sizeof seg - 1;
+            mem_copy(seg, s, n);
+            seg[n] = 0;
+            if (cy + k * lh >= top && seg[0]) text(f, 12.5f, x + pad + (k ? 2 * cw : 0), cy + k * lh, lh, seg, c);
+            s = e;                                   /* what wraps is indented */
+        }
+    }
+    if (g->scroll > 0) {                             /* back in the log: the way to its end */
+        int bx = x + w - R(130), by = y + h - R(40);
+        rrect(bx, by, R(120), R(28), R(14), in(bx, by, R(120), R(28)) ? 0x4C8DFF : 0x3A7BEA);
+        const char *t = W_(T_TO_END);
+        text(ui_font, 12, bx + (R(120) - tw(ui_font, 12, t)) / 2, by, R(28), t, 0xFFFFFF);
+    }
+}
+
+static void main_panel(int x, int y, int w, int h) {
+    if (drawing) gfx_rect(x, y, w, h, 0x14161B);
+    if (sel < 0 || sel >= nproj) return;
+    Project *p = proj[sel];
+    int pad = R(22);
+    int cx = x + pad, cw = w - 2 * pad;
+    if (drawing) {
+        int e = text(ui_bold, 21, cx, y + R(14), R(30), fit(ui_bold, 21, p->name, cw - R(160)), 0xFFFFFF);
+        if (!p->built) text(ui_font, 12, e + R(12), y + R(16), R(30), W_(T_NOT_BUILT), 0x7D8697);
+        text(ui_font, 12, cx, y + R(44), R(18), fit(ui_font, 12, shown(p->src), cw), 0x7D8697);
+    }
+    int by = y + R(76), bh = R(34), bx = cx;
+    int busy_build = build_p != 0, mine = build_of == p || run_of == p;
+    const char *l;
+    l = W_(T_BUILD_RUN);
+    if (button(bx, by, bw(l, 1), bh, l, B_PRIMARY, !busy_build, 1)) start_build(p, 1);
+    bx += bw(l, 1) + R(8);
+    l = W_(T_BUILD);
+    if (button(bx, by, bw(l, 0), bh, l, B_PLAIN, !busy_build, 0)) start_build(p, 0);
+    bx += bw(l, 0) + R(8);
+    l = W_(T_RUN);
+    if (button(bx, by, bw(l, 0), bh, l, B_PLAIN, !(busy_build && build_of == p), 0)) start_run(p);
+    bx += bw(l, 0) + R(8);
+    l = W_(T_STOP);
+    if (button(bx, by, bw(l, 2), bh, l, B_DANGER, mine, 2)) stop(p);
+
+    int oy = by + bh + R(12), oh = R(28), ox = cx, end;
+    if (drawing) ox = text(ui_font, 12.5f, ox, oy, oh, W_(T_TARGET), 0x7D8697) + R(8);
+    else ox += tw(ui_font, 12.5f, W_(T_TARGET)) + R(8);
+    static const char *const tl[] = {"arm64", "x64"};
+    int c = choice(ox, oy, oh, tl, 2, target_x64, &end);
+    if (c >= 0 && c != target_x64) { target_x64 = c; save_config(); }
+    ox = end + R(18);
+    if (drawing) ox = text(ui_font, 12.5f, ox, oy, oh, W_(T_RENDER), 0x7D8697) + R(8);
+    else ox += tw(ui_font, 12.5f, W_(T_RENDER)) + R(8);
+    const char *rl[] = {"GPU", "CPU", W_(T_NO_GPU)};
+    c = choice(ox, oy, oh, rl, 3, renderer, &end);
+    if (c >= 0 && c != renderer) { renderer = c; save_config(); }
+    ox = end + R(18);
+    const char *al[] = {W_(T_APP)};
+    c = choice(ox, oy, oh, al, 1, make_app ? 0 : -1, &end);
+    if (c == 0) { make_app = !make_app; save_config(); }
+
+    int ty = oy + oh + R(14), th = R(26), tx = cx + cw;   /* the tools, from the right */
+    const char *tools[5] = {W_(T_CLEAR), W_(T_COPY), W_(T_TERMINAL), W_(T_FINDER), p->added ? W_(T_REMOVE) : 0};
+    for (int i = 0; i < 5; i++) {
+        if (!tools[i]) continue;
+        int wdt = tw(ui_font, 13, tools[i]) + R(22);
+        tx -= wdt;
+        if (button(tx, ty, wdt, th, tools[i], B_PLAIN, 1, 0)) {
+            if (i == 0) { log_free(&p->log); }
+            if (i == 1) copy_log(&p->log);
+            if (i == 2) sys_terminal(p->dir);
+            if (i == 3) { char exe[1200]; exe_of(p, exe, sizeof exe); sys_reveal(sys_exists(exe) ? exe : p->src); }
+            if (i == 4) { if (run_of != p && build_of != p) { remove_added(p); return; } }
+        }
+        tx -= R(6);
+    }
+    if (drawing && p->errors + p->warnings > 0 && build_of != p) {
+        char s[128] = "";
+        if (p->errors) { scat(s, sizeof s, str_int(p->errors)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_ERRORS)); }
+        if (p->errors && p->warnings) scat(s, sizeof s, "   ");
+        if (p->warnings) { scat(s, sizeof s, str_int(p->warnings)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_WARNINGS)); }
+        text(ui_font, 12.5f, cx, ty, th, s, p->errors ? 0xFF7B72 : 0xE3B341);
+    }
+    int ly = ty + th + R(10);
+    log_view(p, cx, ly, cw, y + h - ly - R(14));
+}
+
+static void top_bar(int w, int h) {
+    if (drawing) {
+        gfx_rect(0, 0, w, h, 0x1F232B);
+        gfx_rect(0, h - 1, w, 1, 0x2A2F3A);
+        int e = text(ui_bold, 15, R(18), 0, h, "Tough Launcher", 0xFFFFFF);
+        if (root[0]) text(ui_font, 12, e + R(14), 0, h, fit(ui_font, 12, shown(root), w / 2), 0x6E7787);
+    }
+    const char *l = W_(T_REFRESH);
+    int wdt = tw(ui_font, 13, l) + R(24);
+    if (button(w - wdt - R(14), (h - R(28)) / 2, wdt, R(28), l, B_PLAIN, 1, 0)) scan();
+}
+
+static void status_bar(int y, int w, int h) {
+    if (!drawing) return;
+    gfx_rect(0, y, w, h, 0x1A1D24);
+    gfx_rect(0, y, w, 1, 0x2A2F3A);
+    char s[512] = "";
+    u32 c = 0x8B949E, dc = 0;
+    i64 now = plat_now_us();
+    if (msg_until > now) { scpy(s, sizeof s, msg); c = 0xE6E8EE; }
+    else if (build_p) {
+        scpy(s, sizeof s, W_(T_BUILDING)); scat(s, sizeof s, ": "); scat(s, sizeof s, build_of->name);
+        scat(s, sizeof s, " · "); seconds(s, sizeof s, now - build_t0);
+        dc = 0xE3B341;
+    }
+    if (!s[0] && run_p) {
+        scpy(s, sizeof s, W_(T_RUNNING)); scat(s, sizeof s, ": "); scat(s, sizeof s, run_of->name);
+        scat(s, sizeof s, " · pid "); scat(s, sizeof s, str_int(proc_pid(run_p)));
+        dc = 0x4CC38A;
+    }
+    if (!s[0]) scpy(s, sizeof s, W_(T_READY));
+    int x = R(14);
+    if (dc) { gfx_circle(x + R(4), y + h / 2, R(4), dc); x += R(16); }
+    int e = text(ui_font, 12, x, y, h, s, c);
+    if (build_p && run_p && msg_until <= now) {
+        char r[256] = " · ";
+        scat(r, sizeof r, W_(T_RUNNING)); scat(r, sizeof r, ": "); scat(r, sizeof r, run_of->name);
+        text(ui_font, 12, e, y, h, r, 0x8B949E);
+    }
+    const char *k = W_(T_KEYS);
+    int kw = tw(ui_font, 11.5f, k);
+    if (kw < w / 2) text(ui_font, 11.5f, w - kw - R(14), y, h, k, 0x5D6575);
+}
+
+static void no_engine(int w, int h) {
+    const char *t = W_(T_NO_ENGINE), *b = W_(T_PICK_ENGINE);
+    if (drawing) {
+        gfx_clear(0x14161B);
+        text(ui_bold, 18, (w - tw(ui_bold, 18, t)) / 2, h / 2 - R(60), R(30), t, 0xFFFFFF);
+    }
+    int wdt = bw(b, 0);
+    if (button((w - wdt) / 2, h / 2, wdt, R(34), b, B_PRIMARY, 1, 0)) {
+        char dir[1024];
+        if (sys_pick_folder(b, dir, sizeof dir) && is_root(dir)) { scpy(root, sizeof root, dir); scan(); save_config(); }
+        input_release_all();
+    }
+}
+
+static void ui(void) {
+    int w = gfx_w, h = gfx_h;
+    if (!root[0]) { no_engine(w, h); return; }
+    int top = R(48), stat = R(28), side = (int)min64(R(250), w * 36 / 100);
+    if (drawing) gfx_clear(0x14161B);
+    main_panel(side, top, w - side, h - top - stat);
+    sidebar(0, top, side, h - top - stat);
+    if (drawing) gfx_rect(side - 1, top, 1, h - top - stat, 0x2A2F3A);
+    top_bar(w, top);
+    status_bar(h - stat, w, stat);
+}
+
+/* ---------------------------------------------------------------- the program */
+
+static void init(void) {
+    words = seq(plat_language(), "tr") ? words_tr : words_en;
+    tough_esc_quits = 0;                             /* Esc stops the game, not the launcher */
+    tough_gpu_key = 0;
+    tough_vsync = 1;
+    tough_set_fps_limit(60);
+    ui_font = font_open("/System/Library/Fonts/SFNS.ttf");
+    if (!ui_font) ui_font = font_open("/System/Library/Fonts/Supplemental/Arial.ttf");
+    ui_bold = ui_font ? font_style(ui_font, 640, 0, 0) : 0;
+    if (!ui_bold) ui_bold = ui_font;
+    mono = font_open("/System/Library/Fonts/SFNSMono.ttf");
+    if (!mono) mono = font_open("/System/Library/Fonts/Menlo.ttc");
+    if (!mono) mono = ui_font;
+    u = sys_ui_scale();
+
+    join(cfg_dir, sizeof cfg_dir, sys_home(), "Library/Application Support/Tough Launcher");
+    join(cfg_path, sizeof cfg_path, cfg_dir, "launcher.txt");
+    char engine[1024] = "";
+    load_config(engine, sizeof engine);
+    char d[1024];                                    /* the engine this program was built from: above it */
+    scpy(d, sizeof d, sys_exe_path());
+    for (int i = 0; i < 10 && d[0] && !seq(d, "/"); i++) {
+        parent_of(d, sizeof d, d);
+        if (is_root(d)) { scpy(root, sizeof root, d); break; }
+    }
+    if (!root[0] && engine[0] && is_root(engine)) scpy(root, sizeof root, engine);
+    sel = -1;
+    scan();
+    save_config();
+}
+
+static i64 tick;
+
+static void update(void) {
+    tick++;
+    if (tick % 60 == 1) {                            /* now and then: the screen's scale, what is built */
+        f32 s = sys_ui_scale() / (f32)max64(tough_pixel_scale, 1);
+        if (s > 0) u = s;
+        for (int i = 0; i < nproj; i++) { char exe[1200]; exe_of(proj[i], exe, sizeof exe); proj[i]->built = sys_exists(exe); }
+    }
+    if (build_p) pump(&build_p, build_of, 1);
+    if (run_p) pump(&run_p, run_of, 0);
+    mx = mouse_x();
+    my = mouse_y();
+    clicked = mouse_hit();
+    wheel = mouse_wheel();
+    drawing = 0;
+    ui();
+    if (!root[0] || sel < 0 || sel >= nproj) return;
+    Project *p = proj[sel];
+    if (key_hit(KEY_UP) && sel > 0) { sel--; save_config(); }
+    if (key_hit(KEY_DOWN) && sel < nproj - 1) { sel++; save_config(); }
+    p = proj[sel];
+    if (key_hit(KEY_ENTER)) start_build(p, 1);
+    if (key_hit(KEY_B)) start_build(p, 0);
+    if (key_hit(KEY_R)) start_run(p);
+    if (key_hit(KEY_ESC)) stop(0);
+}
+
+static void draw(void) {
+    mx = mouse_x();
+    my = mouse_y();
+    drawing = 1;
+    ui();
+}
+
+int tough_main(void) {
+    int r = tough_run("Tough Launcher", 600, 390, init, update, draw);
+    if (run_p) proc_stop(run_p);                     /* nothing of ours left behind */
+    if (build_p) proc_stop(build_p);
+    return r;
+}

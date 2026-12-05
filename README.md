@@ -95,6 +95,28 @@ includes its other files from there.
 ..\tough\build.ps1 C:\games\mygame\src\main.c -OutDir C:\games\mygame\build -Name mygame -Run
 ```
 
+### Tough Launcher (macOS)
+
+A window for the examples and the games on this machine: build, run and stop them with a click (or
+Enter / B / R / Esc), the compiler's and the game's output live beside them, errors in red, warnings
+in yellow. A click on an error opens the file at that line in VS Code (or Cursor; otherwise the default
+text editor). It is a Tough program itself, built once:
+
+```bash
+./build.sh tools/launcher/launcher.c --app --name "Tough Launcher"
+```
+
+```bash
+open "build/macos-arm64/Tough Launcher.app"
+```
+
+It finds the engine it was built from, its examples, and the games around it: a folder whose
+`src/main.c` calls `tough_run`, up to two folders away from the engine's (`~/Documents/GitHub/mygame`,
+`~/Documents/mygame/mygame`). Others are added with its **+** button. A game is built with this
+engine's `build.sh` into its own `build/` folder and runs from its own folder, so its files (`assets/...`)
+are found. The target (arm64 / x64 through Rosetta), the renderer (GPU, CPU, no GPU) and a `.app` bundle
+are chosen in the window. macOS asks once for access to the Documents folder, which it lists.
+
 ## Examples
 
 | Example | What it shows | Keys |
@@ -237,7 +259,8 @@ engine/gpu_metal.c        GPU back end: Metal called through objc_msgSend by han
 engine/macos.h            what the two macOS files share: the Objective-C runtime, loaded at run time
 engine/gpu_none.c         stand-in for platforms without a GPU back end yet
 examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c
-tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots)
+tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots),
+                          launcher/ (Tough Launcher: launcher.c, its system side in sys_macos.c)
 lang/                     The Tough language: its own compiler (x86-64 machine code + PE writer) and the
                           first version of the engine written in it. See lang/build.ps1,
                           lang/tests/run_tests.py
