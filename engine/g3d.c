@@ -120,6 +120,8 @@ static u32 sky_sun = 0xFFFFFF, sky_zen = 0, sky_hor = 0;
 void g3d_sky(u32 sun_color, u32 zenith, u32 horizon) { sky_sun = sun_color; sky_zen = zenith; sky_hor = horizon; }
 static int shadows_on;
 f32 tough_shadow_far = 420;
+int tough_prefetch_us = 2000;
+static i64 prefetch_spent;                                   /* this frame's, of tough_prefetch_us */
 static f32 sh_r[2][3], sh_u[2][3], sh_w[2][3], sh_half[2];   /* the cascades, in the world */
 void g3d_shadows(int on) { shadows_on = on; }
 
@@ -369,6 +371,7 @@ void g3d_begin(void) {
         zbuf_h = gfx_h;
     }
     g3d_focal = focal_for(gfx_h);                            /* ~58 degree vertical field of view, unless set */
+    prefetch_spent = 0;
     gfx_cmd_push(g3d_exec_zclear, 0, gfx_h - 1, sizeof(ZClearCmd));
     g3d_tris = g3d_objects = g3d_culled = 0;
 }
@@ -848,6 +851,11 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
     if (cz + r < NEAR_Z || cz - r > fog_end || cx - r * kx > cz * tx || -cx - r * kx > cz * tx ||
         cy - r * ky > cz * ty || -cy - r * ky > cz * ty) {
         g3d_culled++;
+        if (tough_gpu && !m->gpu && cz - r <= fog_end && prefetch_spent < tough_prefetch_us) {
+            i64 t = plat_now_us();                         /* out of view, within reach: its GPU copy made now, */
+            gpu_mesh_prepare(m);                           /* so turning round does not make hundreds at once */
+            prefetch_spent += plat_now_us() - t;
+        }
         return 0;
     }
     g3d_objects++;

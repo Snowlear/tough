@@ -333,7 +333,8 @@ static void *dev, *ctx, *swap, *back_rtv;
 static int back_w, back_h, tearing;
 static void *rt_tex, *rt_rtv, *rt_srv, *depth_tex, *depth_dsv, *stage_tex;
 static void *depth_srv, *depth_ro, *scene_tex, *scene_srv, *depth_nowrite;   /* the sea's look back into the frame */
-static int water_pass, glass_pass;
+static int water_pass, glass_pass, water_depth, water_once;
+static void *depth_water;   /* the sea's colour where its depth (written just before) is the nearest */
 /* Multisampling: the frame is drawn into a 4x target (edges smooth, thin lines whole), resolved into
  * rt_tex for the sea's look back, for the window and for a readback. cur_*: the targets drawn into now. */
 int tough_msaa = 4;
@@ -570,6 +571,9 @@ int gpu_init(void *window) {
     M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &dd, &depth_on);
     dd.write = 0;
     M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &dd, &depth_nowrite);
+    dd.func = 7;                                     /* GREATER_EQUAL */
+    M(dev, DEV_CreateDepth, HRESULT, const DepthDesc *, void **)(dev, &dd, &depth_water);
+    dd.func = 5;
     dd.write = 1;
     dd.depth = 0;
     dd.write = 0;
@@ -800,8 +804,10 @@ static void bind_3d(void) {
     mode = 3;
     M(ctx, CTX_IASetLayout, void, void *)(ctx, layout3d);
     M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vs3d, 0, 0);
-    M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, ps3d, 0, 0);
-    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, (water_pass || glass_pass) && depth_nowrite ? depth_nowrite : depth_on, 0);
+    M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, water_depth ? 0 : ps3d, 0, 0);   /* the water's depth: no colour */
+    void *ds = water_depth ? depth_on : water_pass && water_once && depth_water ? depth_water
+             : (water_pass || glass_pass) && depth_nowrite ? depth_nowrite : depth_on;
+    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, ds, 0);
     M(ctx, CTX_RSSetState, void, void *)(ctx, tough_wireframe && raster_wire ? raster_wire : raster_3d);
 }
 
@@ -895,6 +901,10 @@ static GpuMesh *upload_mesh(const Mesh *m) {
     return g;
 }
 
+void gpu_mesh_prepare(Mesh *m) {
+    if (!m->gpu && m->ntris > 0 && dev) m->gpu = upload_mesh(m);
+}
+
 void gpu_texture_free(void *tex) { RELEASE(tex); }
 
 void gpu_mesh_free(void *gpu) {
@@ -946,6 +956,19 @@ int gpu_water_begin(void) {
         M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 6, 1, &none);
         M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
     } else M(ctx, CTX_CopyResource, void, void *, void *)(ctx, scene_tex, rt_tex);
+    if (ms_on && depth_water) {                      /* the rays read the resolved copy: the water's own depth can */
+        M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &cur_rtv, cur_dsv);   /* go in first, alone, */
+        water_depth = 1;                             /* so each pixel is coloured once, by the nearest water */
+        mode = 0;
+        return 2;
+    }
+    gpu_water_shade();
+    return 1;
+}
+
+int gpu_water_shade(void) {
+    water_once = water_depth;
+    water_depth = 0;
     M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &cur_rtv, cur_ro);
     void *srv[2] = {scene_srv, cur_dsrv};
     M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 4, 2, srv);
@@ -958,7 +981,7 @@ void gpu_water_end(void) {
     void *none[2] = {0, 0};
     M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 4, 2, none);
     M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &cur_rtv, cur_dsv);
-    water_pass = 0;
+    water_pass = water_once = water_depth = 0;
     mode = 0;
 }
 

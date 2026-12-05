@@ -326,6 +326,8 @@ extern int tough_msaa;                               /* samples per pixel on the
 int  gpu_msaa_max(void);                             /* the most samples this GPU smooths edges with (1: none) */
 extern f32 tough_shadow_far;                         /* the far shadow cascade reaches this far round the camera, metres (420;
                                                         more up high): nearer, fewer things cast shadows into it */
+extern int tough_prefetch_us;                        /* each frame up to this long (2000) goes to making GPU copies of meshes
+                                                        out of view but within reach, so turning round finds them ready */
 extern int tough_shadow_size;                        /* texels across each of the sun's two shadow cascades: 1024, 2048 (default), 4096 */
 extern int tough_wireframe;                          /* 1: the 3D drawn as its triangles' edges (GPU; a test) */
 extern int gpu_draw_calls;                           /* draw calls the GPU was given for the last frame */
@@ -374,10 +376,12 @@ int  gpu_shadows_ready(void);
 void gpu_shadow_begin(int cascade);                  /* draw meshes into the sun's depth map */
 void gpu_shadow_end(void);
 int  gpu_water_begin(void);                          /* the sea, last: a copy of the frame and its depth to read */
+int  gpu_water_shade(void);                          /* after the water's depth alone (if begin gave 2): now its colour */
 void gpu_water_end(void);
 void gpu_glass_begin(void);                          /* see-through glass, after everything else: blended, no depth written */
 void gpu_glass_end(void);
 void gpu_mesh_free(void *gpu);
+void gpu_mesh_prepare(Mesh *m);                      /* its GPU copy made now, if it has none (g3d: ahead of need) */
 void gpu_texture_free(void *tex);                    /* an Image's GPU copy */                       /* a Mesh's GPU copy */
 void gpu_screen_image(const u32 *pixels, int w, int h);
 int  gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1);
