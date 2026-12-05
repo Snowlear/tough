@@ -3,7 +3,8 @@
     python3 tools/launcher/make_icon.py
 
 writes tools/launcher/launcher.icns (16 to 1024 px, PNG inside), which build.sh puts in the .app because
-it has the main file's name, and tools/launcher/launcher.png (256 px) to look at.
+it has the main file's name, tools/launcher/logo.h (128 px, which the launcher draws in its window) and
+tools/launcher/launcher.png (256 px) to look at.
 
 The look - a machine, made with care:
     behind      a vortex of light turning into the depth, blue and violet threads, a few sparks
@@ -15,6 +16,7 @@ The look - a machine, made with care:
 Every shape is drawn from its distance to the pixel, so the edges are smooth. 1024 px is drawn and the
 big sizes are averaged down from it; 32 and 16 px get the glow and the cube alone, as small icons do.
 """
+import base64
 import math
 import os
 import struct
@@ -395,6 +397,16 @@ def png(img):
             + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
 
 
+def logo_h(img):
+    """The picture as C: premultiplied RGBA bytes in base64, a line of 76 letters each."""
+    raw = bytes(int(clamp(v) * 255 + 0.5) for row in img for p in row for v in p)
+    text = base64.b64encode(raw).decode()
+    lines = "".join('    "%s"\n' % text[i:i + 76] for i in range(0, len(text), 76))
+    return ("/* Tough Launcher's icon, %d x %d, premultiplied RGBA in base64. Written by make_icon.py. */\n"
+            "#define LOGO_N %d\n"
+            "static const char logo_b64[] =\n%s    ;\n" % (len(img), len(img), len(img), lines))
+
+
 def main():
     big = render(1024, True)
     small = render(256, False)
@@ -410,7 +422,9 @@ def main():
         f.write(b"icns" + struct.pack(">I", 8 + len(body)) + body)
     with open(os.path.join(HERE, "launcher.png"), "wb") as f:
         f.write(pngs[256])
-    print("launcher.icns, launcher.png")
+    with open(os.path.join(HERE, "logo.h"), "w") as f:
+        f.write(logo_h(sizes[128]))
+    print("launcher.icns, launcher.png, logo.h")
 
 
 if __name__ == "__main__":

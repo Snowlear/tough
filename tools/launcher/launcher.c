@@ -596,6 +596,79 @@ static int text(Font *f, f32 pt, int x, int y, int h, const char *s, u32 color) 
     return text_draw(f, px, x, y + (h - cap) / 2, s, color, 0, 0, 0);
 }
 
+/* ---------------------------------------------------------------- the logo: the app's icon, from logo.h */
+
+#include "logo.h"
+
+static u8 logo_src[LOGO_N * LOGO_N * 4];             /* premultiplied RGBA */
+static struct { int n; Image *img; } logos[6];       /* the sizes made so far (one per screen scale and use) */
+static int logos_made;
+
+static int b64(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    return c == '+' ? 62 : c == '/' ? 63 : -1;
+}
+
+/* the picture n pixels wide, each pixel the average of what it covers of the 128 (any n, up or down) */
+static Image *logo_image(int n) {
+    if (n < 4 || n > 4 * LOGO_N) return 0;
+    for (int i = 0; i < 6; i++)
+        if (logos[i].img && logos[i].n == n) return logos[i].img;
+    if (!logos_made) {
+        u32 acc = 0;
+        int bits = 0, k = 0;
+        for (const char *s = logo_b64; *s && k < (int)sizeof logo_src; s++) {
+            int v = b64(*s);
+            if (v < 0) continue;
+            acc = acc << 6 | (u32)v;
+            bits += 6;
+            if (bits >= 8) { bits -= 8; logo_src[k++] = (u8)(acc >> bits); }
+        }
+    }
+    Image *img = image_new(n, n);
+    f32 s = (f32)LOGO_N / n;
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++) {
+            f32 x0 = x * s, x1 = x0 + s, y0 = y * s, y1 = y0 + s, sum[4] = {0}, wsum = 0;
+            for (int sy = (int)y0; sy < LOGO_N && sy < y1; sy++) {
+                f32 wy = (sy + 1 < y1 ? sy + 1 : y1) - (sy > y0 ? sy : y0);
+                for (int sx = (int)x0; sx < LOGO_N && sx < x1; sx++) {
+                    f32 w = wy * ((sx + 1 < x1 ? sx + 1 : x1) - (sx > x0 ? sx : x0));
+                    const u8 *p = logo_src + (sy * LOGO_N + sx) * 4;
+                    for (int c = 0; c < 4; c++) sum[c] += p[c] * w;
+                    wsum += w;
+                }
+            }
+            f32 a = wsum > 0 ? sum[3] / wsum : 0;
+            u32 px = 0;
+            if (a >= 0.5f) {                             /* back to straight alpha, as sprites take it */
+                u32 rgb[3];
+                for (int c = 0; c < 3; c++) { f32 v = sum[c] / sum[3] * 255 + 0.5f; rgb[c] = v > 255 ? 255 : (u32)v; }
+                px = (u32)(a + 0.5f) << 24 | rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+            }
+            img->px[y * n + x] = px;
+        }
+    /* a sprite stays on the GPU for good, so a size is kept once made; past six, the oldest slot is
+     * reused (its picture left as it is: only a change of screen scale makes a new one) */
+    logos[logos_made % 6].n = n;
+    logos[logos_made % 6].img = img;
+    logos_made++;
+    return img;
+}
+
+/* the icon with its body (the rounded square, not the margin round it) `body` pixels wide, its left edge at
+ * x and its middle at cy; returns where the body ends */
+static int logo(int x, int cy, int body) {
+    int n = body * 1024 / 824;                       /* the whole picture: macOS's icon grid */
+    if (drawing) {
+        Image *img = logo_image(n);
+        if (img) gfx_sprite(img, x - (n - body) / 2, cy - n / 2);
+    }
+    return x + body;
+}
+
 /* s cut to fit w pixels, with an ellipsis */
 static const char *fit(Font *f, f32 pt, const char *s, int w) {
     static char b[1100];
@@ -909,7 +982,8 @@ static void top_bar(int w, int h) {
     if (drawing) {
         gfx_rect(0, 0, w, h, 0x1F232B);
         gfx_rect(0, h - 1, w, 1, 0x2A2F3A);
-        int e = text(ui_bold, 15, R(18), 0, h, "Tough Launcher", 0xFFFFFF);
+        int e = logo(R(14), h / 2, R(30));
+        e = text(ui_bold, 15, e + R(10), 0, h, "Tough Launcher", 0xFFFFFF);
         if (root[0]) text(ui_font, 12, e + R(14), 0, h, fit(ui_font, 12, shown(root), w / 2), 0x6E7787);
     }
     const char *l = W_(T_REFRESH);
@@ -953,6 +1027,7 @@ static void no_engine(int w, int h) {
     const char *t = W_(T_NO_ENGINE), *b = W_(T_PICK_ENGINE);
     if (drawing) {
         gfx_clear(0x14161B);
+        logo((w - R(56)) / 2, h / 2 - R(112), R(56));
         text(ui_bold, 18, (w - tw(ui_bold, 18, t)) / 2, h / 2 - R(60), R(30), t, 0xFFFFFF);
     }
     int wdt = bw(b, 0);
