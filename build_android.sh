@@ -1,0 +1,232 @@
+#!/bin/bash
+# Build a Tough game for Android: an APK to install, and an app bundle (.aab) for Google Play.
+# build.sh hands over to this script for --target android, so a game's own build script works as it is:
+#   ./build.sh examples/bounce.c --target android               -> build/android/bounce.apk (signed with a debug key)
+#   ./build.sh examples/bounce.c --target android --install     ... and put it on the phone that is plugged in
+#   ../tough/build.sh src/main.c --target android --out build --name mygame --id com.you.mygame \
+#       --title "My Game" --resources assets --android-res android/res --version 1.2 --version-code 3 \
+#       --aab --keystore ~/keys/upload.jks --key-alias upload   -> build/android/mygame.aab, for Google Play
+#
+#   --id com.you.game        the app's id (Google Play knows the game by it, for ever)
+#   --title "My Game"        the name under the icon (default: --name)
+#   --version 1.0            what players see;  --version-code N  a whole number, higher with each upload
+#   --resources DIR          the game's files, packed in the APK (plat_read_file finds them)
+#   --android-res DIR        Android resources; a mipmap named ic_launcher in it is the icon, and a drawable
+#                            named banner (320 x 180 dp) makes it a Google TV / Android TV app as well
+#   --orientation fullUser   or portrait, landscape, sensorLandscape, ... (the manifest's screenOrientation)
+#   --abis arm64-v8a,x86_64  the CPUs (default: both; phones are arm64-v8a, x86_64 is Chromebooks and emulators)
+#   --apk / --aab            what to make (default: the APK; both may be given)
+#   --keystore FILE --key-alias NAME    the key that signs it. The passwords are asked for, or read from
+#                            $TOUGH_KS_PASS (and $TOUGH_KEY_PASS if the key has its own). Without a keystore the
+#                            APK gets a debug key (fine for your own phone, refused by Google Play) and the
+#                            bundle is left unsigned.
+#   --min-sdk N              the oldest Android (default and lowest: 26, Android 8.0)
+#
+# Used only as tools, nothing of theirs ends up in the game but the packaging: the NDK's clang and linker
+# (no headers, no libraries of its: the game links the system's libc and libandroid), and the SDK's aapt2,
+# zipalign and apksigner; for a bundle, bundletool and a JDK's jarsigner. They are looked for in
+# $ANDROID_NDK_HOME, $ANDROID_HOME, ~/Library/Android/sdk and a Unity editor's Android module; $BUNDLETOOL
+# names bundletool's jar, $JAVA_HOME the JDK.
+set -e
+root="$(cd "$(dirname "$0")" && pwd)"
+src=""; out=""; name=""; app_id=""; title=""; version="1.0"; vcode="1"; res=""; ares=""; orient="fullUser"
+abis="arm64-v8a,x86_64"; want_apk=0; want_aab=0; keystore=""; alias=""; min_sdk=26; install=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --target) shift 2 ;;
+        --out) out="$2"; shift 2 ;;
+        --name) name="$2"; shift 2 ;;
+        --id) app_id="$2"; shift 2 ;;
+        --title) title="$2"; shift 2 ;;
+        --version) version="$2"; shift 2 ;;
+        --version-code) vcode="$2"; shift 2 ;;
+        --resources) res="$2"; shift 2 ;;
+        --android-res) ares="$2"; shift 2 ;;
+        --orientation) orient="$2"; shift 2 ;;
+        --abis) abis="$2"; shift 2 ;;
+        --keystore) keystore="$2"; shift 2 ;;
+        --key-alias) alias="$2"; shift 2 ;;
+        --min-sdk) min_sdk="$2"; shift 2 ;;
+        --apk) want_apk=1; shift ;;
+        --aab) want_aab=1; shift ;;
+        --install) install=1; want_apk=1; shift ;;
+        --icon|--cpu|--cc) shift 2 ;;                 # the Mac build's
+        --app|--run|--all) shift ;;
+        --) break ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        -*) echo "unknown option: $1" >&2; exit 1 ;;
+        *) src="$1"; shift ;;
+    esac
+done
+[ -z "$src" ] && src="$root/examples/bounce.c"
+case "$src" in /*) ;; *) src="$(pwd)/$src" ;; esac
+[ -z "$name" ] && name="$(basename "$src" .c)"
+[ -z "$title" ] && title="$name"
+lib="$(echo "$name" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_\n' '_')"            # the library's name: libNAME.so
+[ -z "$app_id" ] && app_id="org.tough.$lib"
+[ "$want_apk" = 0 ] && [ "$want_aab" = 0 ] && want_apk=1
+[ "$min_sdk" -lt 26 ] && { echo "--min-sdk: 26 is the lowest (sound is AAudio)" >&2; exit 1; }
+case "$vcode" in ''|*[!0-9]*) echo "--version-code must be a whole number" >&2; exit 1 ;; esac
+case "$app_id" in *.*) ;; *) echo "--id must look like com.you.game" >&2; exit 1 ;; esac
+dir="${out:-$root/build}/android"
+work="$dir/$name.work"
+
+# ---------------------------------------------------------------- the tools
+newest() { ls -d "$@" 2>/dev/null | sort -V | tail -1; }
+unity="$(newest /Applications/Unity/Hub/Editor/*/PlaybackEngines/AndroidPlayer)"
+sdk=""
+for d in "$ANDROID_HOME" "$ANDROID_SDK_ROOT" "$HOME/Library/Android/sdk" "$unity/SDK"; do
+    [ -n "$d" ] && [ -d "$d/build-tools" ] && { sdk="$d"; break; }
+done
+ndk=""
+for d in "$ANDROID_NDK_HOME" "$ANDROID_NDK_ROOT" "$(newest "$sdk"/ndk/*)" "$unity/NDK"; do
+    [ -n "$d" ] && [ -d "$d/toolchains/llvm/prebuilt" ] && { ndk="$d"; break; }
+done
+[ -z "$sdk" ] && { echo "no Android SDK: install its command line tools and set ANDROID_HOME" >&2; exit 1; }
+[ -z "$ndk" ] && { echo "no Android NDK: install one and set ANDROID_NDK_HOME" >&2; exit 1; }
+bt="$(newest "$sdk"/build-tools/*)"
+platform="$(newest "$sdk"/platforms/android-*)"
+target_sdk="${platform##*android-}"
+llvm="$(newest "$ndk"/toolchains/llvm/prebuilt/*)/bin"
+[ -f "$platform/android.jar" ] || { echo "no Android platform in $sdk/platforms" >&2; exit 1; }
+java_home="$JAVA_HOME"
+[ -z "$java_home" ] && [ -x "$unity/OpenJDK/bin/java" ] && java_home="$unity/OpenJDK"
+[ -z "$java_home" ] && java_home="$(/usr/libexec/java_home 2>/dev/null || true)"
+[ -x "$java_home/bin/java" ] || { echo "no JDK: install one and set JAVA_HOME" >&2; exit 1; }
+export JAVA_HOME="$java_home" PATH="$java_home/bin:$PATH"
+
+# ---------------------------------------------------------------- the game: one library for each CPU
+rm -rf "$work"
+mkdir -p "$work/res/values"
+for abi in $(echo "$abis" | tr ',' ' '); do
+    case "$abi" in
+        arm64-v8a) flags=(--target=aarch64-linux-android$min_sdk -mno-outline-atomics) ;;
+        x86_64) flags=(--target=x86_64-linux-android$min_sdk -march=x86-64-v2) ;;     # what every Android x86-64 has
+        *) echo "unknown ABI: $abi (arm64-v8a, x86_64)" >&2; exit 1 ;;
+    esac
+    mkdir -p "$work/lib/$abi" "$work/symbols/$abi"
+    # 16 KB pages: what Android 15's new phones use, and Google Play asks for
+    "$llvm/clang" -O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden \
+        -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" -shared \
+        "$root/engine/base.c" "$root/engine/core.c" "$root/engine/gfx.c" "$root/engine/g3d.c" \
+        "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" \
+        "$root/engine/platform_android.c" "$root/engine/gpu_none.c" "$src" \
+        -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
+        -Wl,-soname,"lib$lib.so" -landroid -lc -ldl -o "$work/symbols/$abi/lib$lib.so"
+    "$llvm/llvm-strip" --strip-unneeded -o "$work/lib/$abi/lib$lib.so" "$work/symbols/$abi/lib$lib.so"
+    printf '%-16s %s  (%s bytes)\n' "android $abi" "lib$lib.so" "$(stat -f %z "$work/lib/$abi/lib$lib.so" 2>/dev/null || stat -c %s "$work/lib/$abi/lib$lib.so")" >&2
+done
+
+# ---------------------------------------------------------------- the manifest and the resources
+[ -n "$ares" ] && cp -R "$ares"/. "$work/res/"
+icon=""
+ls "$work"/res/mipmap*/ic_launcher.* >/dev/null 2>&1 && icon='android:icon="@mipmap/ic_launcher"'
+ls "$work"/res/mipmap*/ic_launcher_round.* >/dev/null 2>&1 && icon="$icon android:roundIcon=\"@mipmap/ic_launcher_round\""
+# a drawable named banner (320 x 180 dp) makes it a television app too: Google TV shows it on its home screen
+tv_app=""; tv_feature=""; tv_launcher=""
+if ls "$work"/res/drawable*/banner.* >/dev/null 2>&1; then
+    tv_app='android:banner="@drawable/banner"'
+    tv_feature='<uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />'
+    tv_launcher='<intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>'
+fi
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\\\\'/g"; }
+# black behind the first frame; the system's bars are hidden by the engine once it runs
+cat > "$work/res/values/tough.xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tough_title">$(xml "$title")</string>
+    <style name="Tough" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>
+EOF
+# No Java of ours (hasCode false): the system's NativeActivity loads the library. It keeps the activity
+# through every change (turning, folding, a keyboard plugged in): the engine follows the window itself.
+# The back key comes to the game as Esc (enableOnBackInvokedCallback false: the old way, as a key).
+cat > "$work/AndroidManifest.xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="$app_id" android:versionCode="$vcode" android:versionName="$(xml "$version")">
+    <uses-sdk android:minSdkVersion="$min_sdk" android:targetSdkVersion="$target_sdk" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    $tv_feature
+    <application android:label="@string/tough_title" $icon $tv_app android:hasCode="false" android:isGame="true"
+        android:appCategory="game" android:allowBackup="true" android:extractNativeLibs="false"
+        android:enableOnBackInvokedCallback="false" android:theme="@style/Tough">
+        <activity android:name="android.app.NativeActivity" android:exported="true" android:launchMode="singleTask"
+            android:screenOrientation="$orient" android:resizeableActivity="true"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|fontScale|colorMode|fontWeightAdjustment|grammaticalGender">
+            <meta-data android:name="android.app.lib_name" android:value="$lib" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            $tv_launcher
+        </activity>
+    </application>
+</manifest>
+EOF
+[ -n "$res" ] && { mkdir -p "$work/assets"; cp -R "$res"/. "$work/assets/"; find "$work/assets" -name .DS_Store -delete; }
+find "$work/res" -name .DS_Store -delete
+"$bt/aapt2" compile --dir "$work/res" -o "$work/res.zip"
+
+# ---------------------------------------------------------------- the APK
+if [ "$want_apk" = 1 ]; then
+    "$bt/aapt2" link -o "$work/base.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip"
+    # libraries stored as they are, each at a 16 KB boundary: the system maps them straight from the APK
+    (cd "$work" && zip -q -r -0 base.apk lib && { [ ! -d assets ] || zip -q -r base.apk assets; })
+    "$bt/zipalign" -f -P 16 4 "$work/base.apk" "$work/aligned.apk"
+    if [ -n "$keystore" ]; then
+        sign=(--ks "$keystore")
+        [ -n "$alias" ] && sign+=(--ks-key-alias "$alias")
+        [ -n "$TOUGH_KS_PASS" ] && sign+=(--ks-pass env:TOUGH_KS_PASS)
+        [ -n "$TOUGH_KEY_PASS" ] && sign+=(--key-pass env:TOUGH_KEY_PASS)
+        signed="your key"
+    else                                              # Android's usual debug key: made once, the same on every build
+        dbg="$HOME/.android/debug.keystore"
+        if [ ! -f "$dbg" ]; then
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -keystore "$dbg" -storepass android -keypass android -alias androiddebugkey \
+                -keyalg RSA -keysize 2048 -validity 10950 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+        fi
+        sign=(--ks "$dbg" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey)
+        signed="a debug key: for your own phone, not for Google Play"
+    fi
+    "$bt/apksigner" sign "${sign[@]}" --out "$dir/$name.apk" "$work/aligned.apk"
+    rm -f "$dir/$name.apk.idsig"
+    printf '%-16s %s  (%s bytes, signed with %s)\n' "android" "$dir/$name.apk" "$(wc -c < "$dir/$name.apk" | tr -d ' ')" "$signed" >&2
+    if [ "$install" = 1 ]; then
+        "$sdk/platform-tools/adb" install -r "$dir/$name.apk"
+        "$sdk/platform-tools/adb" shell am start -n "$app_id/android.app.NativeActivity"
+    fi
+fi
+
+# ---------------------------------------------------------------- the bundle, for Google Play
+if [ "$want_aab" = 1 ]; then
+    bundletool="$BUNDLETOOL"
+    [ -z "$bundletool" ] && bundletool="$(newest "$unity"/Tools/bundletool-all-*.jar "$sdk"/bundletool*.jar)"
+    [ -f "$bundletool" ] || { echo "no bundletool: download bundletool-all.jar (github.com/google/bundletool) and set BUNDLETOOL to it" >&2; exit 1; }
+    "$bt/aapt2" link --proto-format -o "$work/proto.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip"
+    rm -rf "$work/module"
+    mkdir -p "$work/module/manifest"
+    (cd "$work/module" && unzip -q ../proto.apk && mv AndroidManifest.xml manifest/ && cp -R ../lib lib && { [ ! -d ../assets ] || cp -R ../assets assets; } && zip -q -r ../base.zip .)
+    rm -f "$dir/$name.aab"
+    java -jar "$bundletool" build-bundle --modules="$work/base.zip" --output="$dir/$name.aab"
+    if [ -n "$keystore" ]; then
+        sign=(-keystore "$keystore")
+        [ -n "$TOUGH_KS_PASS" ] && sign+=(-storepass:env TOUGH_KS_PASS)
+        [ -n "$TOUGH_KEY_PASS" ] && sign+=(-keypass:env TOUGH_KEY_PASS)
+        [ -z "$alias" ] && { echo "--key-alias is needed to sign the bundle" >&2; exit 1; }
+        jarsigner "${sign[@]}" -sigalg SHA256withRSA -digestalg SHA-256 "$dir/$name.aab" "$alias" >/dev/null
+        signed="signed with your key"
+    else
+        signed="NOT signed: Google Play needs --keystore and --key-alias"
+    fi
+    # the libraries with their symbols, for Google Play's crash reports (App bundle explorer > Downloads > upload)
+    (cd "$work/symbols" && rm -f "$dir/$name-symbols.zip" && zip -q -r "$dir/$name-symbols.zip" .)
+    printf '%-16s %s  (%s bytes, version %s, code %s, %s)\n' "android" "$dir/$name.aab" "$(wc -c < "$dir/$name.aab" | tr -d ' ')" "$version" "$vcode" "$signed" >&2
+fi

@@ -27,7 +27,7 @@ command queue, and **G** switches between them while the game runs.
 | Linux x64 | CPU | `/dev/fb0` via raw system calls | `/dev/input/event*` | raw `clone` + `futex` | ✅ builds, not yet tested |
 | Raspberry Pi (Linux ARM64) | CPU | `/dev/fb0`, 16 or 32 bit | `/dev/input/event*` | raw `clone` + `futex` | ✅ builds, not yet tested |
 | macOS (Apple silicon / Intel) | **GPU (Metal)**, CPU fallback | `CAMetalLayer`, Core Graphics without a GPU | AppKit events | `pthread`, `os_sync_wait_on_address` | ✅ builds, Apple silicon tested (Intel build under Rosetta) |
-| Android | — | — | — | — | planned |
+| Android 8.0+, phones, tablets, Google TV (ARM64 / x86-64) | CPU | the window's own buffer (`ANativeWindow`) | fingers (multi-touch), keys, a remote, a gamepad | bionic `pthread`, `futex` | ✅ builds an APK and a Google Play bundle; ARM64 tested on the Android 16 emulator, not yet on a real phone |
 
 `d3d11.dll` and `d3dcompiler_47.dll` ship with Windows; they are loaded at run time, and if either is
 missing or the card is older than Direct3D 10 class, the engine quietly uses the CPU renderer.
@@ -38,6 +38,16 @@ called through `objc_msgSend` by hand, the way the D3D11 back end calls COM tabl
 our own Metal source, compiled by the system when the game starts. Without Metal (or with `--gdi`) the
 CPU's frames are shown through Core Graphics. A game's `C:\Windows\Fonts\...` paths work on the Mac too:
 the same faces from `/System/Library/Fonts/Supplemental`, Segoe UI as San Francisco, Consolas as SF Mono.
+
+On Android the game is a library the system's own `NativeActivity` loads: no Java of ours, no SDK headers.
+It links only `libc` and `libandroid`, which every Android has; sound is AAudio, loaded at run time, and the
+few things only Java can do (hiding the system's bars, asking where the notch is) are called through the
+JNI table by hand. The frame goes straight into the window's buffer, each game pixel a whole number of
+screen pixels, clear of the notch. On a television (`tough_tv`) the remote's d-pad and a gamepad's stick are
+the arrow keys, the centre button Enter, A Space; a 320 x 180 dp drawable named `banner` among the Android
+resources makes the APK a Google TV app as well. The back key is Esc; put aside (home, a call) the game waits, silent,
+and is told when it is back (`tough_interrupted`). `plat_read_file` finds the game's files in the APK, and
+`plat_beside_exe` names a file in the app's own folder, for a save.
 
 The Linux build needs no X11 or Wayland. It runs from a plain text console and switches the console to
 graphics mode itself. It needs read access to `/dev/fb0` and `/dev/input` (the `video` and `input`
@@ -87,6 +97,20 @@ program). `--app` makes a signed-for-this-Mac `.app`, with `--icon game.icns` (o
 file's name next to it, `main.c` → `main.icns`), `--resources DIR` (the
 game's files, found by `plat_read_file`) and `--id com.you.game`. `build.ps1 -Target macos-arm64` (or
 `macos-x64`) makes the same program from Windows with Zig; that path is not yet tested.
+
+For Android, `--target android` makes an APK, and `--aab` the bundle Google Play takes. The tools are the
+Android NDK's clang (as a compiler only) and the SDK's packers; a Unity editor's Android module has them all:
+
+```bash
+./build.sh examples/bounce.c --target android --install
+```
+
+```bash
+./build.sh src/main.c --target android --name mygame --id com.you.mygame --title "My Game" --aab --keystore upload.jks --key-alias upload
+```
+
+The libraries are built for 16 KB pages, the APK targets the newest Android the SDK has, and
+`./build_android.sh --help` lists the rest (version, icon, files, orientation, CPUs).
 
 A game kept in its own folder or repository builds with the same script: give it the game's main
 file, an output folder and a name. The engine compiles one C file next to its own, so a bigger game
@@ -232,7 +256,9 @@ in one draw. `mesh_free` gives a mesh back, GPU copy included, for worlds that b
 camera moves. `plat_read_file` reads a whole file, looking next to the program first.
 
 Input: `key_down`, `key_hit`, `mouse_x`, `mouse_y`, `mouse_down` / `mouse_hit` (left button),
-`mouse_right_down` / `mouse_right_hit` and `mouse_wheel` (notches since the last update). A drag keeps
+`mouse_right_down` / `mouse_right_hit` and `mouse_wheel` (notches since the last update). On a touch screen
+`touch_count`, `touch_x`, `touch_y`, `touch_down` and `touch_hit` give every finger; the first finger is
+the mouse too, so a game made for the mouse plays as it is. A drag keeps
 reporting outside the window, and every key is let go when the window loses the focus.
 `tough_parallel(fn, ctx, count)` runs your own work on every core; `tough_background(fn)` runs a slow
 start (building a world) on a thread of its own while `update` and `draw` go on, so a game can show a
@@ -259,11 +285,13 @@ engine/phys.c             physics in the ground plane: boxes with mass, their co
 engine/platform_win32.c   Windows
 engine/platform_linux.c   Linux / Raspberry Pi: system calls and thread start in x86-64 and ARM64 assembly
 engine/platform_macos.c   macOS: AppKit window and events, AudioQueue, threads; libSystem only, the rest dlopen'ed
+engine/platform_android.c Android: a NativeActivity's library; libc and libandroid only, AAudio dlopen'ed, JNI by its table
 engine/gpu_d3d11.c        GPU back end: Direct3D 11 called through COM tables by hand, our HLSL shaders
 engine/gpu_metal.c        GPU back end: Metal called through objc_msgSend by hand, our Metal shaders
 engine/macos.h            what the two macOS files share: the Objective-C runtime, loaded at run time
 engine/gpu_none.c         stand-in for platforms without a GPU back end yet
 examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c
+build_android.sh          the Android build: the libraries, the manifest, the APK and the bundle
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots),
                           launcher/ (Tough Launcher: launcher.c, its system side in sys_macos.c, its backdrop
                           in backdrop.c, its icon drawn by make_icon.py into launcher.icns and logo.h;
@@ -276,10 +304,10 @@ lang/                     The Tough language: its own compiler (x86-64 machine c
 ## Roadmap
 
 * GPU on Linux / Raspberry Pi (the kernel's DRM interface) and Android (Vulkan)
+* Try the Android build on real phones, tablets and televisions
 * Faster sprite submission on the GPU (write quads directly instead of through commands)
 * Transform and cull meshes on every core too (today that part runs on the main thread)
 * Try the Linux and Raspberry Pi builds on real hardware
-* Android (NativeActivity)
 * GPU timings (`tough_gpu_profile`) on Metal
 * Texture mapping, level of detail, occlusion culling for big scenes
 * Audio: our own mixer, with only a sound buffer from the platform layer

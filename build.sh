@@ -14,9 +14,17 @@
 # --app makes a .app bundle: --icon file.icns gives it an icon (without it, a .icns named as the main file:
 # main.c -> main.icns), --resources DIR copies the game's files into it (plat_read_file finds them there),
 # --id com.you.game names it.
+#   ./build.sh examples/bounce.c --target android     -> build/android/bounce.apk (see build_android.sh)
 # The compiler: the system's clang (xcode-select --install), else zig cc (brew install zig); --cc picks one.
 set -e
 root="$(cd "$(dirname "$0")" && pwd)"
+# --target android: an APK or a Google Play bundle, made by build_android.sh (its --help says how)
+prev=""
+for a in "$@"; do
+    [ "$a" = "--" ] && break
+    if [ "$prev" = "--target" ] && [ "$a" = "android" ]; then exec "$root/build_android.sh" "$@"; fi
+    prev="$a"
+done
 src="$root/examples/bounce3d.c"
 target=""; cpu="modern"; out=""; name=""; app=0; run=0; all=0; cc=""; icon=""; res=""; bundle_id=""
 run_args=()
@@ -34,7 +42,7 @@ while [ $# -gt 0 ]; do
         --run) run=1; shift ;;
         --all) all=1; shift ;;
         --) shift; run_args=("$@"); break ;;
-        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
         -*) echo "unknown option: $1" >&2; exit 1 ;;
         *) src="$1"; shift ;;
     esac

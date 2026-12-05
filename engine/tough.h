@@ -83,6 +83,23 @@ extern f32 tough_mouse_sens;                         /* mouse_dx / mouse_dy are 
 void input_clear_hits(void);
 void input_release_all(void);                        /* the window lost focus: nothing stays held down */
 
+/* Fingers on a touch screen (a desktop has none: there the mouse is the only pointer). Finger i of
+ * touch_count() is down, or was let go since the last update step (touch_down 0), so a quick tap is still
+ * seen once. The first finger down also moves and presses the mouse: a game made for the mouse plays with
+ * one finger as it is. */
+#define TOUCH_MAX 10
+int  touch_count(void);
+int  touch_x(int i);                                 /* framebuffer coordinates */
+int  touch_y(int i);
+int  touch_down(int i);
+int  touch_hit(int i);                               /* went down since the last update step */
+/* 1 for one update step after the program was put aside (the home button, a call, another window on top
+ * of a phone's): the moment to pause. Never on a desktop, where a game goes on behind other windows. */
+extern int tough_interrupted;
+/* 1 on a television (Android TV / Google TV): no touch screen; the remote's d-pad is the arrow keys, its
+ * centre Enter, its back key Esc, and a gamepad's stick and d-pad are the arrow keys too, A Space, B Esc. */
+extern int tough_tv;
+
 /* used by platform layers to feed input */
 void input_key(int key, int down);
 void input_mouse_move(int x, int y);
@@ -90,6 +107,8 @@ void input_mouse_button(int down);
 void input_mouse_right(int down);
 void input_mouse_wheel(int notches);
 void input_mouse_delta(int dx, int dy);
+void input_touch(int id, int x, int y, int down);    /* a finger, by the system's number for it: down or moved (1), let go (0) */
+void input_interrupt(void);                          /* the program was put aside: sets tough_interrupted for a step */
 
 /* ---------------------------------------------------------------- base (base.c) */
 void *mem_set(void *dst, int value, usize n);

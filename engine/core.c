@@ -48,8 +48,49 @@ void input_mouse_right(int down) {
 }
 void input_mouse_wheel(int notches) { if (!tough_shot) wheel += notches; }
 void input_mouse_delta(int dx, int dy) { if (!tough_shot) { m_dx += dx; m_dy += dy; } }
+/* fingers: the ones down, and the ones let go since the last step (kept until it has seen them) */
+static struct { int id, x, y; u8 down, hit; } touches[TOUCH_MAX];
+static int ntouch, mouse_finger = -1;                /* the finger that is the mouse too */
+int tough_interrupted, tough_tv;
+
+void input_touch(int id, int x, int y, int down) {
+    if (tough_shot) return;
+    int t = -1;
+    for (int i = 0; i < ntouch; i++)
+        if (touches[i].down && touches[i].id == id) t = i;
+    if (t < 0) {
+        if (!down || ntouch >= TOUCH_MAX) return;
+        t = ntouch++;
+        touches[t].id = id;
+        touches[t].down = touches[t].hit = 1;
+        if (mouse_finger < 0) mouse_finger = id;
+    }
+    touches[t].x = x;
+    touches[t].y = y;
+    if (!down) touches[t].down = 0;
+    if (id == mouse_finger) {
+        input_mouse_move(x, y);
+        input_mouse_button(down);
+        if (!down) mouse_finger = -1;
+    }
+}
+void input_interrupt(void) { tough_interrupted = 1; }
+int touch_count(void) { return ntouch; }
+int touch_x(int i) { return i >= 0 && i < ntouch ? touches[i].x : 0; }
+int touch_y(int i) { return i >= 0 && i < ntouch ? touches[i].y : 0; }
+int touch_down(int i) { return i >= 0 && i < ntouch && touches[i].down; }
+int touch_hit(int i) { return i >= 0 && i < ntouch && touches[i].hit; }
+
 void input_clear_hits(void) {
     mem_set(hits, 0, sizeof hits);
+    int n = 0;
+    for (int i = 0; i < ntouch; i++) {                  /* the step has seen them: fingers let go leave the list */
+        if (!touches[i].down) continue;
+        touches[n] = touches[i];
+        touches[n++].hit = 0;
+    }
+    ntouch = n;
+    tough_interrupted = 0;
     f32 vx = (f32)m_dx * tough_mouse_sens + sens_x, vy = (f32)m_dy * tough_mouse_sens + sens_y;
     sens_x = vx - (f32)(int)vx;
     sens_y = vy - (f32)(int)vy;
@@ -59,6 +100,8 @@ void input_clear_hits(void) {
 void input_release_all(void) {
     mem_set(keys, 0, sizeof keys);
     m_down = r_down = 0;
+    for (int i = 0; i < ntouch; i++) touches[i].down = 0;
+    mouse_finger = -1;
 }
 
 int key_down(int key) { return key > 0 && key < KEY_COUNT && keys[key]; }
