@@ -11,8 +11,9 @@
 #   --cpu baseline                                    -> x86-64 builds for CPUs without AVX2
 # A game that lives outside this repository passes its own main file and output folder:
 #   ../tough/build.sh ~/games/mygame/src/main.c --out ~/games/mygame/build --name mygame --app
-# --app makes a .app bundle: --icon file.icns gives it an icon, --resources DIR copies the game's files into it
-# (plat_read_file finds them there), --id com.you.game names it.
+# --app makes a .app bundle: --icon file.icns gives it an icon (without it, a .icns named as the main file:
+# main.c -> main.icns), --resources DIR copies the game's files into it (plat_read_file finds them there),
+# --id com.you.game names it.
 # The compiler: the system's clang (xcode-select --install), else zig cc (brew install zig); --cc picks one.
 set -e
 root="$(cd "$(dirname "$0")" && pwd)"
@@ -33,7 +34,7 @@ while [ $# -gt 0 ]; do
         --run) run=1; shift ;;
         --all) all=1; shift ;;
         --) shift; run_args=("$@"); break ;;
-        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
         -*) echo "unknown option: $1" >&2; exit 1 ;;
         *) src="$1"; shift ;;
     esac
@@ -86,14 +87,14 @@ build_target() {   # $1 source, $2 target, $3 output file
 }
 
 # a .app: the program in Contents/MacOS, the game's files in Contents/Resources
-make_app() {   # $1 the program, $2 its name, $3 the .app
-    local exe="$1" n="$2" a="$3" ident="$bundle_id" icon_key=""
+make_app() {   # $1 the program, $2 its name, $3 the .app, $4 its icon (or nothing)
+    local exe="$1" n="$2" a="$3" ic="$4" ident="$bundle_id" icon_key=""
     [ -z "$ident" ] && ident="org.tough.$(echo "$n" | tr -c 'A-Za-z0-9.\n' '-')"
     rm -rf "$a"
     mkdir -p "$a/Contents/MacOS" "$a/Contents/Resources"
     mv "$exe" "$a/Contents/MacOS/$n"
-    if [ -n "$icon" ]; then
-        cp "$icon" "$a/Contents/Resources/icon.icns"
+    if [ -n "$ic" ]; then
+        cp "$ic" "$a/Contents/Resources/icon.icns"
         icon_key="<key>CFBundleIconFile</key><string>icon</string>"
     fi
     [ -n "$res" ] && cp -R "$res"/. "$a/Contents/Resources/"
@@ -116,6 +117,7 @@ make_app() {   # $1 the program, $2 its name, $3 the .app
 </plist>
 EOF
     if command -v codesign >/dev/null 2>&1; then codesign --force --sign - "$a" >/dev/null 2>&1 || true; fi   # ad hoc: runs on this Mac
+    touch "$a"                                       # the Finder and the Dock look at its icon again
 }
 
 build() {   # $1 source, $2 target; prints what it made
@@ -125,7 +127,12 @@ build() {   # $1 source, $2 target; prints what it made
     dir="${out:-$root/build}/$t"
     o="$dir/$n"
     build_target "$s" "$t" "$o"
-    if [ "$app" = 1 ]; then make_app "$o" "$n" "$dir/$n.app"; o="$dir/$n.app/Contents/MacOS/$n"; fi
+    if [ "$app" = 1 ]; then
+        local ic="$icon"
+        [ -z "$ic" ] && [ -f "${s%.c}.icns" ] && ic="${s%.c}.icns"
+        make_app "$o" "$n" "$dir/$n.app" "$ic"
+        o="$dir/$n.app/Contents/MacOS/$n"
+    fi
     printf '%-16s %s  (%s bytes)\n' "$t" "${o%/Contents/MacOS/*}" "$(stat -f %z "$o")" >&2
     built="$o"
 }

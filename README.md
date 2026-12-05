@@ -83,7 +83,8 @@ as a compiler) or Zig's, and can wrap the game in a `.app`:
 ```
 
 Output goes to `build/macos-arm64/` (or `--target macos-x64`; `--target macos-universal` puts both in one
-program). `--app` makes a signed-for-this-Mac `.app`, with `--icon game.icns`, `--resources DIR` (the
+program). `--app` makes a signed-for-this-Mac `.app`, with `--icon game.icns` (or a `.icns` with the main
+file's name next to it, `main.c` → `main.icns`), `--resources DIR` (the
 game's files, found by `plat_read_file`) and `--id com.you.game`. `build.ps1 -Target macos-arm64` (or
 `macos-x64`) makes the same program from Windows with Zig; that path is not yet tested.
 
@@ -115,7 +116,8 @@ It finds the engine it was built from, its examples, and the games around it: a 
 `~/Documents/mygame/mygame`). Others are added with its **+** button. A game is built with this
 engine's `build.sh` into its own `build/` folder and runs from its own folder, so its files (`assets/...`)
 are found. The target (arm64 / x64 through Rosetta), the renderer (GPU, CPU, no GPU) and a `.app` bundle
-are chosen in the window. macOS asks once for access to the Documents folder, which it lists.
+are chosen in the window. macOS asks once for access to the Documents folder, which it lists. Its icon is
+drawn in code by `tools/launcher/make_icon.py` (standard library only) into `launcher.icns`.
 
 ## Examples
 
@@ -260,7 +262,8 @@ engine/macos.h            what the two macOS files share: the Objective-C runtim
 engine/gpu_none.c         stand-in for platforms without a GPU back end yet
 examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots),
-                          launcher/ (Tough Launcher: launcher.c, its system side in sys_macos.c)
+                          launcher/ (Tough Launcher: launcher.c, its system side in sys_macos.c, its icon
+                          drawn by make_icon.py)
 lang/                     The Tough language: its own compiler (x86-64 machine code + PE writer) and the
                           first version of the engine written in it. See lang/build.ps1,
                           lang/tests/run_tests.py
