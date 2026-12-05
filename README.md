@@ -118,7 +118,9 @@ engine's `build.sh` into its own `build/` folder and runs from its own folder, s
 are found. The target (arm64 / x64 through Rosetta), the renderer (GPU, CPU, no GPU) and a `.app` bundle
 are chosen in the window. macOS asks once for access to the Documents folder, which it lists. Its icon is
 drawn in code by `tools/launcher/make_icon.py` (standard library only) into `launcher.icns`, and into
-`logo.h`, from which the window draws it too.
+`logo.h`, from which the window draws it too. Behind the window's panes of dark glass, `backdrop.c` draws
+the icon's machine big: smoke, a vortex of light, brass gears meshing. The whole look, for any launcher
+on any system, is described in `tools/launcher/DESIGN.md`.
 
 ## Examples
 
@@ -263,8 +265,9 @@ engine/macos.h            what the two macOS files share: the Objective-C runtim
 engine/gpu_none.c         stand-in for platforms without a GPU back end yet
 examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots),
-                          launcher/ (Tough Launcher: launcher.c, its system side in sys_macos.c, its icon
-                          drawn by make_icon.py into launcher.icns and logo.h)
+                          launcher/ (Tough Launcher: launcher.c, its system side in sys_macos.c, its backdrop
+                          in backdrop.c, its icon drawn by make_icon.py into launcher.icns and logo.h;
+                          DESIGN.md describes the look)
 lang/                     The Tough language: its own compiler (x86-64 machine code + PE writer) and the
                           first version of the engine written in it. See lang/build.ps1,
                           lang/tests/run_tests.py

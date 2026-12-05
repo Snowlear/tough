@@ -669,6 +669,97 @@ static int logo(int x, int cy, int body) {
     return x + body;
 }
 
+/* ---------------------------------------------------------------- the backdrop, under panes of glass */
+
+#include "backdrop.c"
+
+static u32 *bd_px;                                   /* the backdrop as last drawn */
+static int bd_w, bd_h;
+static u32 *bd_new;                                  /* the one being drawn, on threads */
+static int bd_nw, bd_nh, bd_busy, bd_left;          /* bd_left: its bands still drawing */
+static int win_w, win_h, win_same;                   /* the window's size, and for how many steps it has kept it */
+static u32 *gl_px;                                   /* the backdrop with the panes over it: what is blitted */
+static int gl_w, gl_h, gl_stale = 1;
+static Pane panes[16], laid[16];                     /* the panes the last layout asked for, those in gl_px */
+static int npanes, nlaid;
+
+typedef struct { u32 *px; int w, h, y0, y1; } BdBand;
+static BdBand bd_bands[16];
+
+static void bd_band(void *arg) {
+    BdBand *b = arg;
+    backdrop_rows(b->px, b->w, b->h, b->y0, b->y1);
+    __atomic_sub_fetch(&bd_left, 1, __ATOMIC_RELEASE);
+}
+
+/* a pane of glass over the backdrop: the window's parts are laid out on it (in the layout pass) */
+static void pane(int x, int y, int w, int h, int r, u32 color, int alpha) {
+    if (drawing || npanes >= 16) return;
+    Pane p = {x, y, w, h, r, color, alpha};
+    panes[npanes++] = p;
+}
+
+static void backdrop_take(void) {
+    if (!bd_busy || __atomic_load_n(&bd_left, __ATOMIC_ACQUIRE)) return;
+    if (bd_px) plat_free(bd_px, (usize)bd_w * bd_h * 4);
+    bd_px = bd_new;
+    bd_w = bd_nw;
+    bd_h = bd_nh;
+    bd_busy = 0;
+    gl_stale = 1;
+}
+
+/* the backdrop is drawn anew once the window has kept its size a moment, on every core (a band each);
+ * the first one, and any under --shot, is waited for */
+static void backdrop_update(void) {
+    int w = gfx_w, h = gfx_h;
+    if (w == win_w && h == win_h) win_same++;
+    else { win_w = w; win_h = h; win_same = 0; }
+    backdrop_take();
+    if (bd_busy || (w == bd_w && h == bd_h) || w <= 0 || h <= 0) return;
+    int wait = !bd_px || tough_shot;
+    if (!wait && win_same < 8) return;
+    bd_new = plat_alloc((usize)w * h * 4);
+    if (!bd_new) return;
+    bd_nw = w;
+    bd_nh = h;
+    int n = (int)clamp64(plat_cpu_count(), 1, 16);
+    bd_left = n;
+    bd_busy = 1;
+    for (int i = 0; i < n; i++) {
+        BdBand b = {bd_new, w, h, h * i / n, h * (i + 1) / n};
+        bd_bands[i] = b;
+        if (i == n - 1 || !plat_thread_start(bd_band, &bd_bands[i], 0)) bd_band(&bd_bands[i]);   /* the last one here */
+    }
+    if (!wait) return;
+    while (__atomic_load_n(&bd_left, __ATOMIC_ACQUIRE)) plat_sleep_ms(1);
+    backdrop_take();
+}
+
+/* the window's bottom layer: the backdrop with its panes, laid again when they or it changed */
+static void backdrop_draw(void) {
+    int w = gfx_w, h = gfx_h, same = npanes == nlaid && w == gl_w && h == gl_h && !gl_stale;
+    for (int i = 0; same && i < npanes; i++) {
+        const Pane *a = &panes[i], *b = &laid[i];
+        same = a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h && a->r == b->r &&
+               a->color == b->color && a->alpha == b->alpha;
+    }
+    if (!same) {
+        if (w != gl_w || h != gl_h) {
+            if (gl_px) plat_free(gl_px, (usize)gl_w * gl_h * 4);
+            gl_px = plat_alloc((usize)w * h * 4);
+            gl_w = gl_px ? w : 0;
+            gl_h = gl_px ? h : 0;
+        }
+        if (gl_px) backdrop_glass(gl_px, w, h, bd_px, bd_w, bd_h, panes, npanes);
+        mem_copy(laid, panes, sizeof panes);
+        nlaid = npanes;
+        gl_stale = 0;
+    }
+    if (gl_px) gfx_blit(gl_px, gl_w, gl_h, 0, 0);
+    else gfx_clear(0x070A12);
+}
+
 /* s cut to fit w pixels, with an ellipsis */
 static const char *fit(Font *f, f32 pt, const char *s, int w) {
     static char b[1100];
@@ -747,7 +838,7 @@ static u32 dot_color(const Project *p) {
 }
 
 static void sidebar(int x, int y, int w, int h) {
-    if (drawing) gfx_rect(x, y, w, h, 0x1A1D24);
+    pane(x, y, w, h, 0, 0x0C0F17, 205);
     int row = R(30), head = R(30), cy = y + R(8) - side_scroll;
     int total = R(16) + head * 2 + row * nproj + R(44);
     if (!drawing && in(x, y, w, h) && wheel) side_scroll -= wheel * R(40);
@@ -834,7 +925,7 @@ static void copy_log(const Log *g) {
 
 static void log_view(Project *p, int x, int y, int w, int h) {
     Log *g = &p->log;
-    if (drawing) rrect(x, y, w, h, R(8), 0x0F1116);
+    pane(x, y, w, h, R(8), 0x07090F, 215);
     f32 px = 12.5f * u;
     Font *f = mono;
     int cw = f ? (int)(text_widthf(f, px, "0", 0) + 0.5f) : R(5);
@@ -910,7 +1001,7 @@ static void log_view(Project *p, int x, int y, int w, int h) {
 }
 
 static void main_panel(int x, int y, int w, int h) {
-    if (drawing) gfx_rect(x, y, w, h, 0x14161B);
+    pane(x, y, w, h, 0, 0x080B12, 110);
     if (sel < 0 || sel >= nproj) return;
     Project *p = proj[sel];
     int pad = R(22);
@@ -979,8 +1070,8 @@ static void main_panel(int x, int y, int w, int h) {
 }
 
 static void top_bar(int w, int h) {
+    pane(0, 0, w, h, 0, 0x0E121B, 215);
     if (drawing) {
-        gfx_rect(0, 0, w, h, 0x1F232B);
         gfx_rect(0, h - 1, w, 1, 0x2A2F3A);
         int e = logo(R(14), h / 2, R(30));
         e = text(ui_bold, 15, e + R(10), 0, h, "Tough Launcher", 0xFFFFFF);
@@ -992,8 +1083,8 @@ static void top_bar(int w, int h) {
 }
 
 static void status_bar(int y, int w, int h) {
+    pane(0, y, w, h, 0, 0x0C0F17, 225);
     if (!drawing) return;
-    gfx_rect(0, y, w, h, 0x1A1D24);
     gfx_rect(0, y, w, 1, 0x2A2F3A);
     char s[512] = "";
     u32 c = 0x8B949E, dc = 0;
@@ -1025,8 +1116,10 @@ static void status_bar(int y, int w, int h) {
 
 static void no_engine(int w, int h) {
     const char *t = W_(T_NO_ENGINE), *b = W_(T_PICK_ENGINE);
+    int cw = (int)max64(bw(b, 0), tw(ui_bold, 18, t)) + R(96);
+    pane((w - cw) / 2, h / 2 - R(166), cw, R(226), R(16), 0x0A0D15, 205);   /* a card over the machine */
     if (drawing) {
-        gfx_clear(0x14161B);
+        backdrop_draw();
         logo((w - R(56)) / 2, h / 2 - R(112), R(56));
         text(ui_bold, 18, (w - tw(ui_bold, 18, t)) / 2, h / 2 - R(60), R(30), t, 0xFFFFFF);
     }
@@ -1040,9 +1133,10 @@ static void no_engine(int w, int h) {
 
 static void ui(void) {
     int w = gfx_w, h = gfx_h;
+    if (!drawing) npanes = 0;                        /* laid out again in this pass */
     if (!root[0]) { no_engine(w, h); return; }
     int top = R(48), stat = R(28), side = (int)min64(R(250), w * 36 / 100);
-    if (drawing) gfx_clear(0x14161B);
+    if (drawing) backdrop_draw();
     main_panel(side, top, w - side, h - top - stat);
     sidebar(0, top, side, h - top - stat);
     if (drawing) gfx_rect(side - 1, top, 1, h - top - stat, 0x2A2F3A);
@@ -1066,6 +1160,7 @@ static void init(void) {
     if (!mono) mono = font_open("/System/Library/Fonts/Menlo.ttc");
     if (!mono) mono = ui_font;
     u = sys_ui_scale();
+    backdrop_init();
 
     join(cfg_dir, sizeof cfg_dir, sys_home(), "Library/Application Support/Tough Launcher");
     join(cfg_path, sizeof cfg_path, cfg_dir, "launcher.txt");
@@ -1087,6 +1182,7 @@ static i64 tick;
 
 static void update(void) {
     tick++;
+    backdrop_update();
     if (tick % 60 == 1) {                            /* now and then: the screen's scale, what is built */
         f32 s = sys_ui_scale() / (f32)max64(tough_pixel_scale, 1);
         if (s > 0) u = s;
