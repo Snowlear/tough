@@ -119,6 +119,7 @@ void g3d_sun(i64 strength) { sun_k = clamp64(strength, 0, FX); }
 static u32 sky_sun = 0xFFFFFF, sky_zen = 0, sky_hor = 0;
 void g3d_sky(u32 sun_color, u32 zenith, u32 horizon) { sky_sun = sun_color; sky_zen = zenith; sky_hor = horizon; }
 static int shadows_on;
+f32 tough_shadow_far = 420;
 static f32 sh_r[2][3], sh_u[2][3], sh_w[2][3], sh_half[2];   /* the cascades, in the world */
 void g3d_shadows(int on) { shadows_on = on; }
 
@@ -339,8 +340,8 @@ void g3d_gpu_params(GpuParams *p) {
     f32 u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]};
     f32 cam[3] = {(f32)cam_x / FX, (f32)cam_y / FX, (f32)cam_z / FX};
     f32 alt = cam[1] > 0 ? cam[1] : 0;
-    f32 half[2] = {60, 420 + alt * 1.2f}, range[2] = {700, 2500};
-    if (half[1] > 2000) half[1] = 2000;
+    f32 half[2] = {60, tough_shadow_far + alt * 1.2f}, range[2] = {700, 2500};
+    if (half[1] > 2000 * tough_shadow_far / 420) half[1] = 2000 * tough_shadow_far / 420;
     for (int c = 0; c < 2; c++) {
         f32 ctr[3] = {cam[0] + fw[0] * half[c] * 0.7f, cam[1], cam[2] + fw[2] * half[c] * 0.7f};
         f32 texel = 2 * half[c] / (f32)tough_shadow_size;

@@ -305,6 +305,8 @@ extern int tough_gpu_ready;                          /* a GPU device exists; it 
 extern const char *tough_gpu_name;
 extern int tough_msaa;                               /* samples per pixel on the GPU: 1, 2, 4 (the default) or 8; may change any time */
 int  gpu_msaa_max(void);                             /* the most samples this GPU smooths edges with (1: none) */
+extern f32 tough_shadow_far;                         /* the far shadow cascade reaches this far round the camera, metres (420;
+                                                        more up high): nearer, fewer things cast shadows into it */
 extern int tough_shadow_size;                        /* texels across each of the sun's two shadow cascades: 1024, 2048 (default), 4096 */
 extern int tough_wireframe;                          /* 1: the 3D drawn as its triangles' edges (GPU; a test) */
 extern int gpu_draw_calls;                           /* draw calls the GPU was given for the last frame */
