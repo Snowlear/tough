@@ -357,6 +357,7 @@ int  gpu_shadows_ready(void);
 void gpu_shadow_begin(int cascade);                  /* draw meshes into the sun's depth map */
 void gpu_shadow_end(void);
 int  gpu_water_begin(void);                          /* the sea, last: a copy of the frame and its depth to read */
+int  gpu_water_shade(void);                          /* after the water's depth alone (if begin gave 2): now its colour */
 void gpu_water_end(void);
 void gpu_glass_begin(void);                          /* see-through glass, after everything else: blended, no depth written */
 void gpu_glass_end(void);

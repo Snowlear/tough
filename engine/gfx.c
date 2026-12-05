@@ -712,6 +712,10 @@ static void gpu_run(void) {
             if (run == nruns) gpu_mark(GPU_SCENE);
             if (run == nruns && nlate_water) {                           /* the 3D is done: now the sea */
                 int ok = gpu_water_begin();
+                if (ok == 2) {                                           /* its depth alone first: */
+                    for (int i = 0; i < nlate_water; i++) draw_group(late_water[i], 0);
+                    gpu_water_shade();                                   /* then coloured once a pixel */
+                }
                 for (int i = 0; i < nlate_water; i++) draw_group(late_water[i], 0);
                 if (ok) gpu_water_end();
                 nlate_water = 0;
