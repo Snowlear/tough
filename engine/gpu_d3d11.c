@@ -895,6 +895,10 @@ static GpuMesh *upload_mesh(const Mesh *m) {
     return g;
 }
 
+void gpu_mesh_prepare(Mesh *m) {
+    if (!m->gpu && m->ntris > 0 && dev) m->gpu = upload_mesh(m);
+}
+
 void gpu_texture_free(void *tex) { RELEASE(tex); }
 
 void gpu_mesh_free(void *gpu) {

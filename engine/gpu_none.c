@@ -18,6 +18,7 @@ void gpu_instances(const GpuInstance *inst, int n) { (void)inst; (void)n; }
 void gpu_mesh_draw(Mesh *m, int first, int n) { (void)m; (void)first; (void)n; }
 void gpu_mesh_draw_part(Mesh *m, u32 index0, u32 count, int inst) { (void)m; (void)index0; (void)count; (void)inst; }
 void gpu_mesh_free(void *gpu) { (void)gpu; }
+void gpu_mesh_prepare(Mesh *m) { (void)m; }
 void gpu_texture_free(void *tex) { (void)tex; }
 int gpu_shadows_ready(void) { return 0; }
 void gpu_shadow_begin(int cascade) { (void)cascade; }
