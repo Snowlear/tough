@@ -16,6 +16,7 @@ void  proc_stop(Proc *p);                            /* ends it and what it star
 void  proc_free(Proc *p);                            /* after proc_done or proc_stop */
 
 int   sys_exists(const char *path);
+i64   sys_mtime(const char *path);                   /* when it was last written, in seconds (0: not there) */
 int   sys_list(const char *dir, void (*fn)(void *ctx, const char *name, int is_dir), void *ctx);
 int   sys_mkdirs(const char *path);                  /* the folder and those above it */
 const char *sys_home(void);

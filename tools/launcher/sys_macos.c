@@ -35,6 +35,11 @@ void *opendir(const char *path);
 void *readdir(void *d);
 #endif
 int   closedir(void *d);
+#if defined(__x86_64__)
+int   stat_(const char *path, void *st) __asm__("_stat$INODE64");
+#else
+int   stat_(const char *path, void *st) __asm__("_stat");
+#endif
 
 enum { F_SETFL = 4, O_NONBLOCK = 4, WNOHANG = 1, SIGTERM = 15, SIGKILL = 9,
        SPAWN_SETPGROUP = 2, SPAWN_CLOEXEC_DEFAULT = 0x4000 };
@@ -149,6 +154,12 @@ static void detach(const char *const *argv) {
 /* ---------------------------------------------------------------- files and folders */
 
 int sys_exists(const char *path) { return path && path[0] && access(path, 0) == 0; }
+
+i64 sys_mtime(const char *path) {
+    i64 st[24];                                      /* struct stat: st_mtimespec.tv_sec at byte 48 */
+    if (!path || !path[0] || stat_(path, st) != 0) return 0;
+    return st[6];
+}
 
 int sys_list(const char *dir, void (*fn)(void *ctx, const char *name, int is_dir), void *ctx) {
     void *d = opendir(dir);

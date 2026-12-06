@@ -7,10 +7,12 @@
  *   ./build.sh tools/launcher/launcher.c --app --name "Tough Launcher"      (macOS)
  *   .\tools\launcher\build.ps1                                            (Windows: ToughLauncher.exe)
  * It finds the engine it was built from (the folder with build.sh above it), its examples, the games
- * around it (a folder whose src/main.c calls tough_run, up to two folders away from the engine's), and
- * the game folders added with its button.
- * A game is built with the engine's build.sh (on Windows build.ps1) into the game's own build/ folder and run
- * from the game's folder, so its files (assets/...) are found. Settings: sys_config_dir() - on macOS
+ * around it (a folder whose src/main.c calls tough_run, up to two folders away from the engine's; one copy
+ * of each, the nearest), and the game folders added with its button. On opening, a game is selected.
+ * A game with a build script of its own (build.sh; on Windows build.ps1) is built with it, and what it made in
+ * its build/<target>/ (the newest program there) is run; any other with the engine's build.sh (build.ps1)
+ * into the game's own build/ folder. Either runs from the game's folder, so its files (assets/...) are found;
+ * Run builds first when the program is older than the sources. Settings: sys_config_dir() - on macOS
  * ~/Library/Application Support/Tough Launcher, on Windows %APPDATA%\Tough Launcher - in launcher.txt. */
 #include "tough.h"
 #include "sys.h"
@@ -129,6 +131,7 @@ typedef struct {
 
 typedef struct {
     char name[128], dir[1024], src[1024], out[1024];  /* dir: where it runs; out: its build folder */
+    char own[1024];                                  /* its own build script, if it has one */
     int example, added, last, built, errors, warnings;
     Log log;
 } Project;
@@ -355,9 +358,9 @@ static Project *take(const char *src) {
     return plat_alloc(sizeof(Project));
 }
 
-static void add_project(const char *name, const char *dir, const char *src, const char *out, int example, int user) {
-    if (nlist >= MAXP) return;
-    for (int i = 0; i < nlist; i++) if (seq(list[i]->src, src)) { list[i]->added |= user; return; }
+static Project *add_project(const char *name, const char *dir, const char *src, const char *out, int example, int user) {
+    if (nlist >= MAXP) return 0;
+    for (int i = 0; i < nlist; i++) if (seq(list[i]->src, src)) { list[i]->added |= user; return list[i]; }
     Project *p = take(src);
     scpy(p->name, sizeof p->name, name);
     scpy(p->dir, sizeof p->dir, dir);
@@ -365,7 +368,9 @@ static void add_project(const char *name, const char *dir, const char *src, cons
     scpy(p->out, sizeof p->out, out);
     p->example = example;
     p->added = user;
+    p->own[0] = 0;
     list[nlist++] = p;
+    return p;
 }
 
 static void on_example(void *ctx, const char *name, int is_dir) {
@@ -380,10 +385,19 @@ static void on_example(void *ctx, const char *name, int is_dir) {
 }
 
 static void add_game(const char *dir, int user) {
-    char src[1100], out[1100];
+    char src[1100], out[1100], own[1100];
     if (!main_file(dir, src, sizeof src)) return;
+    if (!user)                                       /* a copy of a game found nearer the engine: that one only */
+        for (int i = 0; i < nlist; i++)
+            if (!list[i]->example && seq(list[i]->name, base_name(dir)) && !seq(list[i]->dir, dir)) return;
     join(out, sizeof out, dir, "build");
-    add_project(base_name(dir), dir, src, out, 0, user);
+#if defined(_WIN32)
+    join(own, sizeof own, dir, "build.ps1");
+#else
+    join(own, sizeof own, dir, "build.sh");
+#endif
+    Project *p = add_project(base_name(dir), dir, src, out, 0, user);
+    if (p && sys_exists(own)) scpy(p->own, sizeof p->own, own);
 }
 
 /* found on its own: a folder whose main file runs Tough */
@@ -441,7 +455,49 @@ static void scan(void) {
     for (int i = 0; i < nproj; i++) if (seq(proj[i]->src, keep)) sel = i;
 }
 
+/* the program a game's own script made in its build folder: on Windows an .exe, on the Mac a file without a
+ * dot or a .app; one the script names ("the-crime") before any other there, then the newest */
+static char newest_in[1100], newest_exe[1200];
+static const char *newest_script;
+static i64 newest_t;
+static void on_built(void *ctx, const char *name, int is_dir) {
+    (void)ctx;
+    char path[1200];
+#if defined(_WIN32)
+    if (is_dir || !ends(name, ".exe")) return;
+    join(path, sizeof path, newest_in, name);
+#else
+    if (is_dir && ends(name, ".app")) {
+        join(path, sizeof path, newest_in, name);
+        scat(path, sizeof path, "/Contents/MacOS/");
+        usize n = str_len(path), k = str_len(name) - 4;
+        if (n + k < sizeof path) { mem_copy(path + n, name, k); path[n + k] = 0; }
+    } else if (!is_dir && str_find(name, ".") < 0) join(path, sizeof path, newest_in, name);
+    else return;
+#endif
+    char quoted[200] = "\"";
+    scat(quoted, sizeof quoted, name);
+    usize q = str_len(quoted);
+    if (q > 5 && ends(quoted, ".exe")) quoted[q - 4] = 0;
+    else if (q > 5 && ends(quoted, ".app")) quoted[q - 4] = 0;
+    scat(quoted, sizeof quoted, "\"");
+    i64 t = sys_mtime(path) + (newest_script && has(newest_script, quoted) ? ((i64)1 << 40) : 0);
+    if (t > newest_t) { newest_t = t; scpy(newest_exe, sizeof newest_exe, path); }
+}
+
 static void exe_of(const Project *p, char *d, usize cap) {
+    if (p->own[0]) {                                 /* made by its own script: whatever it made there */
+        join(newest_in, sizeof newest_in, p->out, SYS_TARGET(target_x64));
+        newest_t = 0;
+        newest_exe[0] = 0;
+        usize size = 0;
+        char *body = plat_read_file(p->own, &size);
+        newest_script = body;
+        sys_list(newest_in, on_built, 0);
+        newest_script = 0;
+        if (body) plat_free(body, size + 1);
+        if (newest_exe[0]) { scpy(d, cap, newest_exe); return; }
+    }
     join(d, cap, p->out, SYS_TARGET(target_x64));
     join(d, cap, d, p->name);
 #if defined(_WIN32)
@@ -464,6 +520,24 @@ static const char *shown(const char *path) {        /* a path, shorter: from the
 static void start_run(Project *p);
 static void pump(Proc **pp, Project *p, int is_build);
 
+/* the newest of the main file's folder's .c and .h files and the build script */
+static i64 src_t;
+static char src_in[1100];
+static void on_source(void *ctx, const char *name, int is_dir) {
+    (void)ctx;
+    if (is_dir || !(ends(name, ".c") || ends(name, ".h"))) return;
+    char path[1200];
+    join(path, sizeof path, src_in, name);
+    i64 t = sys_mtime(path);
+    if (t > src_t) src_t = t;
+}
+static int stale(const Project *p, const char *exe) {
+    parent_of(src_in, sizeof src_in, p->src);
+    src_t = p->own[0] ? sys_mtime(p->own) : 0;
+    sys_list(src_in, on_source, 0);
+    return sys_mtime(exe) < src_t;
+}
+
 static void stop_running(void) {                     /* the program that runs: ended, and its end told */
     if (!run_p) return;
     run_stopping = 1;
@@ -475,6 +549,36 @@ static void start_build(Project *p, int then_run) {
     if (build_p) { say(W_(T_BUSY)); return; }
     if (run_p && run_of == p) stop_running();      /* its program is about to be replaced */
     char script[1100];
+    if (p->own[0]) {                                 /* its own script, with what it says it takes */
+        usize size = 0;
+        char *body = plat_read_file(p->own, &size);
+        int takes_target = body && (has(body, "$Target") || has(body, "--target")), takes_engine = body && has(body, "$Engine");
+        if (body) plat_free(body, size + 1);
+#if defined(_WIN32)
+        const char *argv[16] = {"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", p->own};
+        int n = 6;
+        char cmd[1200] = "> .\\build.ps1";
+        if (takes_target) { argv[n++] = "-Target"; argv[n++] = SYS_TARGET(target_x64); scat(cmd, sizeof cmd, " -Target "); scat(cmd, sizeof cmd, SYS_TARGET(target_x64)); }
+        if (takes_engine) { argv[n++] = "-Engine"; argv[n++] = root; scat(cmd, sizeof cmd, " -Engine "); scat(cmd, sizeof cmd, shown(root)); }
+#else
+        const char *argv[16] = {"/bin/bash", p->own};
+        int n = 2;
+        char cmd[1200] = "$ ./build.sh";
+        if (takes_target) { argv[n++] = "--target"; argv[n++] = SYS_TARGET(target_x64); scat(cmd, sizeof cmd, " --target "); scat(cmd, sizeof cmd, SYS_TARGET(target_x64)); }
+        (void)takes_engine;
+#endif
+        argv[n] = 0;
+        p->errors = p->warnings = 0;
+        log_say(&p->log, K_CMD, cmd, 0, 0);
+        p->log.scroll = 0;
+        build_p = proc_start(argv, p->dir);
+        if (!build_p) { log_say(&p->log, K_FAIL, "-- ", W_(T_NO_START), 0); p->last = 2; return; }
+        build_of = p;
+        build_t0 = plat_now_us();
+        run_after = then_run;
+        build_stopping = 0;
+        return;
+    }
 #if defined(_WIN32)
     join(script, sizeof script, root, "build.ps1");
     const char *argv[] = {"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, p->src,
@@ -507,7 +611,7 @@ static void start_build(Project *p, int then_run) {
 static void start_run(Project *p) {
     char exe[1200];
     exe_of(p, exe, sizeof exe);
-    if (!sys_exists(exe)) { start_build(p, 1); return; }
+    if (!sys_exists(exe) || stale(p, exe)) { start_build(p, 1); return; }   /* older than its sources: built first */
     stop_running();                                  /* one game at a time */
     const char *flag = renderer == 1 ? "--cpu" : renderer == 2 ? "--gdi" : 0;
     const char *argv[] = {exe, flag, 0};
@@ -1216,6 +1320,7 @@ static void init(void) {
     if (!root[0] && engine[0] && is_root(engine)) scpy(root, sizeof root, engine);
     sel = -1;
     scan();
+    if (nproj > nexamples && sel < nexamples) sel = nexamples;   /* opening on a game, not an example */
     save_config();
 }
 

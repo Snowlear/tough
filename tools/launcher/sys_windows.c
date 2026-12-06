@@ -33,6 +33,7 @@ IMPORT i32  WINAPI TerminateJobObject(WH job, u32 code);
 IMPORT u32  WINAPI ResumeThread(WH thread);
 IMPORT WH   WINAPI CreateFileW(const WC *path, u32 access, u32 share, SecAttr *sa, u32 disp, u32 flags, WH tmpl);
 IMPORT u32  WINAPI GetFileAttributesW(const WC *path);
+IMPORT i32  WINAPI GetFileAttributesExW(const WC *path, i32 level, void *info);
 IMPORT WH   WINAPI FindFirstFileW(const WC *pattern, FindData *fd);
 IMPORT i32  WINAPI FindNextFileW(WH h, FindData *fd);
 IMPORT i32  WINAPI FindClose(WH h);
@@ -211,6 +212,14 @@ static void detach(const char *const *argv, u32 flags) {
 int sys_exists(const char *path) {
     WC w[1024];
     return path && path[0] && wide(path, w, 1024, 1) && GetFileAttributesW(w) != INVALID_ATTRS_;
+}
+
+i64 sys_mtime(const char *path) {
+    WC w[1024];
+    u32 a[9];                                         /* attributes, created, accessed, written, size */
+    if (!path || !path[0] || !wide(path, w, 1024, 1) || !GetFileAttributesExW(w, 0, a)) return 0;
+    u64 ft = (u64)a[6] << 32 | a[5];                  /* 100 ns since 1601 */
+    return (i64)(ft / 10000000u);
 }
 
 int sys_list(const char *dir, void (*fn)(void *ctx, const char *name, int is_dir), void *ctx) {
