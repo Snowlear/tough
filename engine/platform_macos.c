@@ -65,6 +65,7 @@ int main(int argc, char **argv, char **envp) {
     return 0;
 }
 
+void tough_crash_note(const char *s) { (void)s; }      /* a crash record: Windows only, so far */
 void plat_exit(int code) { exit(code); }
 
 void mac_log(const char *a, const char *b) {

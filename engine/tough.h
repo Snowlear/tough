@@ -62,6 +62,7 @@ const char *plat_beside_exe(const char *name);      /* the full path of a file n
 usize plat_memory(void);                             /* bytes the program has in use (its own, private), 0 if unknown */
 const char *plat_language(void);                    /* the user's language, two small letters ("en", "tr"); "en" if unknown */
 void  plat_exit(int code);
+void  tough_crash_note(const char *s);               /* a line (the build, say) for crash.txt, if the game dies of a fault */
 int   plat_cpu_count(void);
 int   plat_thread_start(void (*fn)(void *), void *arg, usize stack);   /* 1 on success; stack 0: the usual */
 void  plat_wait(volatile i32 *addr, i32 seen);       /* sleep while *addr == seen (may wake spuriously) */

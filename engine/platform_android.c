@@ -212,6 +212,7 @@ static void on_nothing(Activity *a) { (void)a; }
 static void on_destroy(Activity *a) { (void)a; _exit(0); }
 
 /* ---------------------------------------------------------------- memory, time, files */
+void tough_crash_note(const char *s) { (void)s; }      /* a crash record: Windows only, so far */
 void plat_exit(int code) { _exit(code); }
 int plat_has_arg(const char *flag) { (void)flag; return 0; }                /* an app has no command line */
 const char *plat_arg(const char *prefix) { (void)prefix; return 0; }

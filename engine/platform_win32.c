@@ -466,4 +466,112 @@ int plat_audio_open(int rate, int frames, void (*fill)(i16 *out, int frames)) {
 }
 
 /* process entry point: there is no C runtime, so we start here */
-void tough_entry(void) { plat_exit(tough_main()); }
+/* ---------------------------------------------------------------- a crash's record
+ * A fault nobody handles (a bad pointer, say) ends the game as before, but first appends to crash.txt beside the
+ * exe: when, the game's note (tough_crash_note), the command line, the fault's code and address, and the stack -
+ * each return address as its module and offset, walked with the unwind tables every x64 module carries. The
+ * engine's tools/crashaddr.py turns those into functions and lines with the exe's .pdb. */
+typedef struct { u32 code, flags; void *next; u64 addr; u32 nparams, pad; u64 info[15]; } CrashRecord;
+typedef struct { CrashRecord *rec; u8 *ctx; } CrashPointers;
+IMPORT void  *WINAPI SetUnhandledExceptionFilter(i32 (WINAPI *)(CrashPointers *));
+IMPORT void  *WINAPI RtlLookupFunctionEntry(u64, u64 *, void *);
+IMPORT void  *WINAPI RtlVirtualUnwind(u32, u64, u64, void *, void *, void **, u64 *, void *);
+IMPORT u32    WINAPI GetModuleFileNameA(HANDLE, char *, u32);
+IMPORT void   WINAPI GetLocalTime(u16 *);
+static char crash_note[256];
+static HANDLE crash_file;
+void tough_crash_note(const char *s) {
+    usize n = 0;
+    while (s && s[n] && n < sizeof crash_note - 1) { crash_note[n] = s[n]; n++; }
+    crash_note[n] = 0;
+}
+static void crash_put(const char *t) {                 /* a line at once: what is written stays if the walk faults */
+    usize n = 0;
+    while (t[n]) n++;
+    u32 w;
+    if (crash_file != (HANDLE)-1) WriteFile(crash_file, t, (u32)n, &w, 0);
+}
+static char *crash_hex(char *o, u64 v) {
+    *o++ = '0'; *o++ = 'x';
+    int k = 60;
+    while (k > 0 && !(v >> k & 15)) k -= 4;
+    for (; k >= 0; k -= 4) { int d = (int)(v >> k & 15); *o++ = (char)(d < 10 ? '0' + d : 'a' + d - 10); }
+    return o;
+}
+static char *crash_cat(char *o, const char *t) { while (*t) *o++ = *t++; return o; }
+static char *crash_mod(char *o, u64 addr, u64 base) {    /* name+0xoffset, or the bare address */
+    char path[260];
+    u32 n = base ? GetModuleFileNameA((HANDLE)base, path, sizeof path) : 0;
+    if (!n) return crash_hex(o, addr);
+    u32 b = n;
+    while (b > 0 && path[b - 1] != '\\' && path[b - 1] != '/') b--;
+    for (u32 i = b; i < n; i++) *o++ = path[i];
+    *o++ = '+';
+    return crash_hex(o, addr - base);
+}
+static i32 WINAPI crash_filter(CrashPointers *ep) {
+    static volatile i32 once;
+    if (once++) return 1;
+    char path[300], line[700], *o;
+    u32 n = GetModuleFileNameA(0, path, 260);
+    while (n > 0 && path[n - 1] != '\\' && path[n - 1] != '/') n--;
+    const char *nm = "crash.txt";
+    for (int i = 0; nm[i]; i++) path[n++] = nm[i];
+    path[n] = 0;
+    crash_file = CreateFileA(path, 4 /* FILE_APPEND_DATA */, 1, 0, 4 /* OPEN_ALWAYS */, 0x80, 0);
+    u16 st[8];
+    GetLocalTime(st);
+    o = crash_cat(line, "---- crash ");
+    int t[6] = {st[0], st[1], st[3], st[4], st[5], st[6]};
+    for (int i = 0; i < 6; i++) {
+        if (i) *o++ = i < 3 ? '-' : i == 3 ? ' ' : ':';
+        if (i == 0) { *o++ = (char)('0' + t[0] / 1000); *o++ = (char)('0' + t[0] / 100 % 10); }
+        *o++ = (char)('0' + t[i] / 10 % 10); *o++ = (char)('0' + t[i] % 10);
+    }
+    *o++ = 10; *o = 0;
+    crash_put(line);
+    if (crash_note[0]) { crash_put("note "); crash_put(crash_note); crash_put("\n"); }
+    crash_put("command ");
+    crash_put(GetCommandLineA());
+    crash_put("\n");
+    const CrashRecord *r = ep->rec;
+    u64 exe = (u64)GetModuleHandleA(0), base = 0;
+    o = crash_cat(line, "fault ");
+    o = crash_hex(o, r->code);
+    o = crash_cat(o, " at ");
+    RtlLookupFunctionEntry(r->addr, &base, 0);
+    o = crash_mod(o, r->addr, base);
+    if (r->code == 0xC0000005u && r->nparams >= 2) { o = crash_cat(o, r->info[0] ? " writing " : " reading "); o = crash_hex(o, r->info[1]); }
+    o = crash_cat(o, "  exe base ");
+    o = crash_hex(o, exe);
+    *o++ = 10; *o = 0;
+    crash_put(line);
+    static u8 ctx[1232 + 16];                           /* the thread's registers, walked back frame by frame */
+    u8 *c = (u8 *)(((usize)ctx + 15) & ~(usize)15);
+    for (int i = 0; i < 1232; i++) c[i] = ep->ctx[i];
+    for (int f = 0; f < 32; f++) {
+        u64 rip = *(u64 *)(c + 0xF8), img = 0;
+        if (!rip) break;
+        void *fn = RtlLookupFunctionEntry(rip, &img, 0);
+        o = crash_cat(line, "  ");
+        o = crash_mod(o, rip, img);
+        *o++ = 10; *o = 0;
+        crash_put(line);
+        if (fn) {
+            void *hd = 0;
+            u64 frame = 0;
+            RtlVirtualUnwind(0, img, rip, fn, c, &hd, &frame, 0);
+        } else {                                         /* a leaf: its return address on top of the stack */
+            u64 rsp = *(u64 *)(c + 0x98);
+            *(u64 *)(c + 0xF8) = *(u64 *)rsp;
+            *(u64 *)(c + 0x98) = rsp + 8;
+        }
+    }
+    if (crash_file != (HANDLE)-1) CloseHandle(crash_file);
+    return 1;                                            /* and the game ends, as before */
+}
+
+void tough_entry(void) {
+    SetUnhandledExceptionFilter(crash_filter);
+    plat_exit(tough_main());
+}

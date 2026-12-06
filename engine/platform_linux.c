@@ -70,6 +70,7 @@ static int mx, my;
 
 static int open_path(const char *p, int flags) { return (int)sys6(SYS_openat, AT_FDCWD, (i64)p, flags, 0644, 0, 0); }
 
+void tough_crash_note(const char *s) { (void)s; }      /* a crash record: Windows only, so far */
 void plat_exit(int code) {
     if (tty_fd >= 0) sys3(SYS_ioctl, tty_fd, 0x4B3A, 0);                         /* KDSETMODE text */
     sys3(SYS_exit_group, code, 0, 0);
