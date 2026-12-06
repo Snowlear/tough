@@ -50,7 +50,8 @@ int   plat_pump(void);                               /* process OS events; 0 = q
 void  plat_present(void);                            /* show the framebuffer */
 i64   plat_now_us(void);
 void  plat_sleep_ms(int ms);
-void *plat_alloc(usize size);                        /* zeroed memory */
+void *plat_alloc(usize size);                        /* zeroed memory; none left on the machine (Windows): it waits
+                                                     * 10 s for some, then the game ends with a record in crash.txt */
 void  plat_free(void *p, usize size);
 int   plat_write_file(const char *path, const void *data, usize size);
 /* Whole file, with a 0 byte after it; 0 if it cannot be read. A relative path is looked for next to

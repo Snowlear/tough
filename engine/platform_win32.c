@@ -296,7 +296,16 @@ i64 plat_now_us(void) {
 }
 
 void plat_sleep_ms(int ms) { Sleep((u32)ms); }
-void *plat_alloc(usize size) { return VirtualAlloc(0, size, 0x3000, 4); }
+static void crash_no_memory(usize size);
+void *plat_alloc(usize size) {
+    void *p = VirtualAlloc(0, size, 0x3000, 4);
+    for (int i = 0; !p && size && i < 100; i++) {      /* the machine's memory all taken (RAM and page file): */
+        Sleep(100);                                     /* another program may give some back */
+        p = VirtualAlloc(0, size, 0x3000, 4);
+    }
+    if (!p && size) crash_no_memory(size);              /* not back in 10 s: the game ends, saying why */
+    return p;
+}
 void plat_free(void *p, usize size) { (void)size; if (p) VirtualFree(p, 0, 0x8000); }
 void plat_exit(int code) { ExitProcess((u32)code); }
 int plat_has_arg(const char *flag) { return str_find(GetCommandLineA(), flag) >= 0; }
@@ -470,7 +479,8 @@ int plat_audio_open(int rate, int frames, void (*fill)(i16 *out, int frames)) {
  * A fault nobody handles (a bad pointer, say) ends the game as before, but first appends to crash.txt beside the
  * exe: when, the game's note (tough_crash_note), the command line, the fault's code and address, and the stack -
  * each return address as its module and offset, walked with the unwind tables every x64 module carries. The
- * engine's tools/crashaddr.py turns those into functions and lines with the exe's .pdb. */
+ * engine's tools/crashaddr.py turns those into functions and lines with the exe's .pdb. The same record when the
+ * machine has no memory left to give (plat_alloc), then the game ends. */
 typedef struct { u32 code, flags; void *next; u64 addr; u32 nparams, pad; u64 info[15]; } CrashRecord;
 typedef struct { CrashRecord *rec; u8 *ctx; } CrashPointers;
 IMPORT void  *WINAPI SetUnhandledExceptionFilter(i32 (WINAPI *)(CrashPointers *));
@@ -478,6 +488,7 @@ IMPORT void  *WINAPI RtlLookupFunctionEntry(u64, u64 *, void *);
 IMPORT void  *WINAPI RtlVirtualUnwind(u32, u64, u64, void *, void *, void **, u64 *, void *);
 IMPORT u32    WINAPI GetModuleFileNameA(HANDLE, char *, u32);
 IMPORT void   WINAPI GetLocalTime(u16 *);
+IMPORT void   WINAPI RtlCaptureContext(void *);
 static char crash_note[256];
 static HANDLE crash_file;
 void tough_crash_note(const char *s) {
@@ -509,9 +520,9 @@ static char *crash_mod(char *o, u64 addr, u64 base) {    /* name+0xoffset, or th
     *o++ = '+';
     return crash_hex(o, addr - base);
 }
-static i32 WINAPI crash_filter(CrashPointers *ep) {
-    static volatile i32 once;
-    if (once++) return 1;
+static void crash_begin(void) {                        /* the first thread here writes; any other waits for the end */
+    static i32 once;
+    if (__atomic_fetch_add(&once, 1, __ATOMIC_ACQ_REL)) for (;;) Sleep(1000);
     char path[300], line[700], *o;
     u32 n = GetModuleFileNameA(0, path, 260);
     while (n > 0 && path[n - 1] != '\\' && path[n - 1] != '/') n--;
@@ -534,21 +545,12 @@ static i32 WINAPI crash_filter(CrashPointers *ep) {
     crash_put("command ");
     crash_put(GetCommandLineA());
     crash_put("\n");
-    const CrashRecord *r = ep->rec;
-    u64 exe = (u64)GetModuleHandleA(0), base = 0;
-    o = crash_cat(line, "fault ");
-    o = crash_hex(o, r->code);
-    o = crash_cat(o, " at ");
-    RtlLookupFunctionEntry(r->addr, &base, 0);
-    o = crash_mod(o, r->addr, base);
-    if (r->code == 0xC0000005u && r->nparams >= 2) { o = crash_cat(o, r->info[0] ? " writing " : " reading "); o = crash_hex(o, r->info[1]); }
-    o = crash_cat(o, "  exe base ");
-    o = crash_hex(o, exe);
-    *o++ = 10; *o = 0;
-    crash_put(line);
-    static u8 ctx[1232 + 16];                           /* the thread's registers, walked back frame by frame */
+}
+static void crash_stack(const u8 *regs) {              /* a thread's registers, walked back frame by frame */
+    char line[400], *o;
+    static u8 ctx[1232 + 16];
     u8 *c = (u8 *)(((usize)ctx + 15) & ~(usize)15);
-    for (int i = 0; i < 1232; i++) c[i] = ep->ctx[i];
+    for (int i = 0; i < 1232; i++) c[i] = regs[i];
     for (int f = 0; f < 32; f++) {
         u64 rip = *(u64 *)(c + 0xF8), img = 0;
         if (!rip) break;
@@ -568,6 +570,45 @@ static i32 WINAPI crash_filter(CrashPointers *ep) {
         }
     }
     if (crash_file != (HANDLE)-1) CloseHandle(crash_file);
+}
+static char *crash_dec(char *o, u64 v) {
+    char t[24];
+    int n = 0;
+    do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (n) *o++ = t[--n];
+    return o;
+}
+static void crash_no_memory(usize size) {
+    u8 regs[1232 + 16];                                  /* this thread's: another may come here too */
+    u8 *c = (u8 *)(((usize)regs + 15) & ~(usize)15);
+    RtlCaptureContext(c);
+    crash_begin();
+    char line[200], *o = crash_cat(line, "out of memory: ");
+    o = crash_dec(o, size);
+    o = crash_cat(o, " bytes asked, none in 10 s; the game had ");
+    o = crash_dec(o, plat_memory() >> 20);
+    o = crash_cat(o, " MB");
+    *o++ = 10; *o = 0;
+    crash_put(line);
+    crash_stack(c);
+    ExitProcess(3);
+}
+static i32 WINAPI crash_filter(CrashPointers *ep) {
+    crash_begin();
+    char line[700], *o;
+    const CrashRecord *r = ep->rec;
+    u64 exe = (u64)GetModuleHandleA(0), base = 0;
+    o = crash_cat(line, "fault ");
+    o = crash_hex(o, r->code);
+    o = crash_cat(o, " at ");
+    RtlLookupFunctionEntry(r->addr, &base, 0);
+    o = crash_mod(o, r->addr, base);
+    if (r->code == 0xC0000005u && r->nparams >= 2) { o = crash_cat(o, r->info[0] ? " writing " : " reading "); o = crash_hex(o, r->info[1]); }
+    o = crash_cat(o, "  exe base ");
+    o = crash_hex(o, exe);
+    *o++ = 10; *o = 0;
+    crash_put(line);
+    crash_stack(ep->ctx);
     return 1;                                            /* and the game ends, as before */
 }
 
