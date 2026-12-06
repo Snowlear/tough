@@ -289,7 +289,9 @@ Sizes are in points. `R(v)` turns points into pixels by the screen's scale.
     last build's time, never past 97%; a light running back and forth when there is none), the log's
     last line in the monospace font. The whole log is one click away (Log).
   - **when the build failed**, the picture darkened and a card on `#160B0D`: "Build failed" in red,
-    a plain sentence on what to do, and the first error's line, which opens the file at that line.
+    a plain sentence on what to do, and the first error in the monospace font: where (`main.c:5:28`, red)
+    and under it what (the compiler's words after `error:`), so a long path cuts neither; a click opens
+    the file at that line.
 - **The last frame** is the game's own: the launcher starts it with `--lastframe=<file>` and the
   engine writes a 960-pixel-wide copy of its frame there every 10 s and on the way out (see
   `engine/core.c`). The file lives in the launcher's own folder (`shots/`), never in a game's. It is

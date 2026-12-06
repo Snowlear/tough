@@ -36,7 +36,7 @@ enum { T_EXAMPLES, T_GAMES, T_ADD, T_BUILD_RUN, T_BUILD, T_RUN, T_STOP, T_FINDER
        T_RENDER, T_APP, T_NO_GPU, T_SEC, T_ERRORS, T_WARNINGS, T_TO_END, T_EMPTY, T_COPIED, T_NOT_BUILT,
        T_BUSY, T_NO_START, T_CODE, T_SIGNAL, T_NONE, T_BUILD_STOPPED, T_PLAY, T_BUILD_PLAY, T_LOG, T_HIDE_LOG,
        T_NOT_PLAYED, T_JUST_NOW, T_MIN_AGO, T_H_AGO, T_DAYS_AGO, T_MIN, T_SECS, T_FAILED_HELP, T_ABOUT, T_LAST_PLAYED,
-       T_PLAY_HINT, T_COUNT };
+       T_PLAY_HINT, T_ERROR, T_WARNING, T_COUNT };
 
 static const char *const words_en[T_COUNT] = {
     "EXAMPLES", "GAMES", "+  Add a game folder", "Build and run", "Build", "Run", "Stop",
@@ -54,7 +54,7 @@ static const char *const words_en[T_COUNT] = {
     "A build is already running", "Could not start", "code", "signal", "Nothing here yet: add a game folder.",
     "Build stopped", "Play", "Build and play", "Log", "Hide log", "Not played yet", "just now", "min ago", "h ago",
     "days ago", "min", "s", "The build failed. The first error is below: a click opens the file at that line.", "of about",
-    "Last played", "Enter plays it"};
+    "Last played", "Enter plays it", "error", "warning"};
 
 static const char *const words_tr[T_COUNT] = {
     "ÖRNEKLER", "OYUNLAR", "+  Oyun klasörü ekle", "Derle ve çalıştır", "Derle", "Çalıştır", "Durdur",
@@ -73,7 +73,7 @@ static const char *const words_tr[T_COUNT] = {
     "sinyal", "Burada henüz bir şey yok: bir oyun klasörü ekle.", "Derleme durduruldu", "Oyna", "Derle ve oyna", "Günlük", "Günlüğü gizle",
     "Henüz oynanmadı", "az önce", "dk önce", "sa önce", "gün önce", "dk", "sn",
     "Derleme başarısız. İlk hata aşağıda: tıklayınca dosya o satırda açılır.", "yaklaşık", "Son oynanış",
-    "Enter ile oynanır"};
+    "Enter ile oynanır", "hata", "uyarı"};
 
 static const char *const *words = words_en;
 #define W_(id) (words[id])
@@ -87,6 +87,12 @@ static void scpy(char *d, usize cap, const char *s) {
     d[n] = 0;
 }
 static void scat(char *d, usize cap, const char *s) { usize k = str_len(d); if (k < cap) scpy(d + k, cap - k, s); }
+/* "1 error", "3 errors" */
+static void count_text(char *d, usize cap, int n, int one, int many) {
+    scat(d, cap, str_int(n));
+    scat(d, cap, " ");
+    scat(d, cap, words[n == 1 ? one : many]);
+}
 static int seq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 static int starts(const char *s, const char *p) { while (*p) if (*s++ != *p++) return 0; return 1; }
 static int ends(const char *s, const char *p) { usize a = str_len(s), b = str_len(p); return a >= b && seq(s + a - b, p); }
@@ -708,8 +714,8 @@ static void pump(Proc **pp, Project *p, int is_build) {
         if (code != 0 && !stopped) { scat(s, sizeof s, " ("); scat(s, sizeof s, W_(T_CODE)); scat(s, sizeof s, " "); scat(s, sizeof s, str_int(code)); scat(s, sizeof s, ")"); }
         scat(s, sizeof s, " · ");
         seconds(s, sizeof s, took);
-        if (p->errors) { scat(s, sizeof s, " · "); scat(s, sizeof s, str_int(p->errors)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_ERRORS)); }
-        if (p->warnings) { scat(s, sizeof s, " · "); scat(s, sizeof s, str_int(p->warnings)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_WARNINGS)); }
+        if (p->errors) { scat(s, sizeof s, " · "); count_text(s, sizeof s, p->errors, T_ERROR, T_ERRORS); }
+        if (p->warnings) { scat(s, sizeof s, " · "); count_text(s, sizeof s, p->warnings, T_WARNING, T_WARNINGS); }
         p->last = code == 0 ? 1 : stopped ? p->last : 2;
         if (code == 0) { p->build_secs = took / 1000000; p->fresh = 1; save_config(); }
     } else {
@@ -1378,9 +1384,9 @@ static void main_panel(int x, int y, int w, int h) {
     }
     if (drawing && p->errors + p->warnings > 0 && build_of != p) {
         char s[128] = "";
-        if (p->errors) { scat(s, sizeof s, str_int(p->errors)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_ERRORS)); }
+        if (p->errors) count_text(s, sizeof s, p->errors, T_ERROR, T_ERRORS);
         if (p->errors && p->warnings) scat(s, sizeof s, "   ");
-        if (p->warnings) { scat(s, sizeof s, str_int(p->warnings)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_WARNINGS)); }
+        if (p->warnings) count_text(s, sizeof s, p->warnings, T_WARNING, T_WARNINGS);
         text(ui_font, 12.5f, cx, ty, th, s, p->errors ? 0xFF7B72 : 0xE3B341);
     }
     int ly = ty + th + R(10), lh = y + h - ly - R(14);
@@ -1415,19 +1421,28 @@ static void main_panel(int x, int y, int w, int h) {
             const char *last = p->log.n ? p->log.text + p->log.lines[p->log.n - 1].off : "";
             text(mono ? mono : ui_font, 11.5f, kx + R(18), ky + R(60), R(22), fit(mono ? mono : ui_font, 11.5f, last, kw - R(36)), 0x8B949E);
         }
-    } else if (failed) {                             /* plain words, and the first error to click */
-        int kw = (int)min64(pw - R(40), R(560)), kh = R(104), kx = px + (pw - kw) / 2, ky = py + (ph - kh) / 2;
-        const char *e = first_error(&p->log);
+    } else if (failed) {                             /* plain words, and the first error to click: where, then what */
+        int kw = (int)min64(pw - R(40), R(560)), kh = R(126), kx = px + (pw - kw) / 2, ky = py + (ph - kh) / 2;
+        const char *e = first_error(&p->log), *what = e;
+        char file[1100], where[160] = "";
+        int line = 0, col = 0, at = e && location(e, file, sizeof file, &line, &col);
+        if (at) {                                    /* "main.c:5:28", and the words after "error:" */
+            scpy(where, sizeof where, base_name(file));
+            scat(where, sizeof where, ":");
+            scat(where, sizeof where, str_int(line));
+            if (col) { scat(where, sizeof where, ":"); scat(where, sizeof where, str_int(col)); }
+            int k = str_find(e, "error:");
+            what = k >= 0 ? e + k + 6 : e;
+            while (*what == ' ') what++;
+        }
         if (drawing) {
+            Font *m = mono ? mono : ui_font;
             rrect(kx, ky, kw, kh, R(10), 0x160B0D);
             text(ui_bold, 14, kx + R(18), ky + R(12), R(24), W_(T_BUILD_FAIL), 0xFF7B72);
             text(ui_font, 12.5f, kx + R(18), ky + R(38), R(22), fit(ui_font, 12.5f, W_(T_FAILED_HELP), kw - R(36)), 0xC9D1D9);
-            if (e) text(mono ? mono : ui_font, 11.5f, kx + R(18), ky + R(66), R(24), fit(mono ? mono : ui_font, 11.5f, e, kw - R(36)), 0xFF7B72);
-        } else if (e && clicked && in(kx, ky + R(62), kw, R(32))) {
-            char file[1100];
-            int line, col;
-            if (location(e, file, sizeof file, &line, &col)) sys_edit(file, line, col);
-        }
+            if (at) text(m, 11.5f, kx + R(18), ky + R(66), R(24), fit(m, 11.5f, where, kw - R(36)), 0xFF7B72);
+            if (e) text(m, 11.5f, kx + R(18), ky + R(at ? 88 : 66), R(24), fit(m, 11.5f, what, kw - R(36)), at ? 0xE6EDF3 : 0xFF7B72);
+        } else if (at && clicked && in(kx, ky + R(62), kw, R(54))) sys_edit(file, line, col);
     }
     if (drawing) {                                   /* under it: when it was played, and for how long */
         char s[160];
