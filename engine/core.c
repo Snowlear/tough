@@ -267,6 +267,44 @@ int tough_esc_quits = 1, tough_paused, tough_gpu_key = 1;
 static int quit_asked;
 void tough_quit(void) { quit_asked = 1; }
 
+/* --lastframe=PATH: every 20 seconds and on the way out, a small copy of the frame - at most 480 pixels wide,
+ * each pixel the mean of those under it, a 24-bit BMP - written to PATH, so that a launcher can show what was
+ * played last (a crash still leaves the one before). Nothing at all when it is not asked for. */
+static char lastframe[1024];
+static void lastframe_save(void) {
+    static u8 *b;
+    static usize cap;
+    if (!lastframe[0] || gfx_w <= 0 || gfx_h <= 0) return;
+    if (tough_gpu) gpu_readback(gfx_fb, gfx_w, gfx_h);
+    int w = gfx_w < 480 ? gfx_w : 480, h = (int)max64((i64)gfx_h * w / gfx_w, 1);
+    usize row = ((usize)w * 3 + 3) & ~(usize)3, size = 54 + row * (usize)h;
+    if (size > cap) {
+        if (b) plat_free(b, cap);
+        b = plat_alloc(size);
+        cap = b ? size : 0;
+        if (!b) return;
+    }
+    u32 hdr[13] = {(u32)size, 0, 54, 40, (u32)w, (u32)h, 1 | 24 << 16, 0, (u32)(row * (usize)h), 2835, 2835, 0, 0};
+    b[0] = 'B';
+    b[1] = 'M';
+    mem_copy(b + 2, hdr, sizeof hdr);
+    for (int y = 0; y < h; y++) {
+        int y0 = (int)((i64)y * gfx_h / h), y1 = (int)max64((i64)(y + 1) * gfx_h / h, y0 + 1);
+        u8 *o = b + 54 + (usize)(h - 1 - y) * row;           /* bottom-up */
+        for (int x = 0; x < w; x++) {
+            int x0 = (int)((i64)x * gfx_w / w), x1 = (int)max64((i64)(x + 1) * gfx_w / w, x0 + 1);
+            u32 r = 0, g = 0, bl = 0, n = 0;
+            for (int yy = y0; yy < y1; yy++)
+                for (int xx = x0; xx < x1; xx++) {
+                    u32 c = gfx_fb[yy * gfx_w + xx];
+                    r += c >> 16 & 255; g += c >> 8 & 255; bl += c & 255; n++;
+                }
+            o[x * 3] = (u8)(bl / n); o[x * 3 + 1] = (u8)(g / n); o[x * 3 + 2] = (u8)(r / n);
+        }
+    }
+    plat_write_file(lastframe, b, size);
+}
+
 int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, tough_fn draw) {
     tough_shot = plat_has_arg("--shot");
     const char *fps_arg = plat_arg("--fps=");
@@ -290,11 +328,19 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
     const char *sa = plat_arg("--shotstep="), *sk = plat_arg("--shots="), *sg = plat_arg("--shotgap=");
     i64 shot_at = sa ? str_to_int(sa) : 150, shot_gap = sg ? clamp64(str_to_int(sg), 1, 100000) : 20;
     int shot_n = sk ? (int)clamp64(str_to_int(sk), 1, 99) : 1, shot_k = 0;
+    const char *lf = tough_shot ? 0 : plat_arg("--lastframe=");
+    if (lf) {                                            /* the rest of the line on Windows: up to its quote */
+        int k = 0;
+        while (lf[k] && lf[k] != '"' && k < (int)sizeof lastframe - 1) { lastframe[k] = lf[k]; k++; }
+        while (k > 0 && lastframe[k - 1] == ' ') k--;
+        lastframe[k] = 0;
+    }
+    i64 lastframe_t = plat_now_us() - 15000000;         /* the first after 5 s */
     i64 last = plat_now_us(), acc = 0, fps_t = last, next_frame = last;
     int frames = 0;
     i64 steps = 0;                                       /* update steps run, paused or not */
     while (plat_pump()) {
-        if (quit_asked || (tough_esc_quits && key_down(KEY_ESC))) break;
+        if (quit_asked || (tough_esc_quits && key_down(KEY_ESC))) { lastframe_save(); break; }
         engine_keys();
         if (!sync_size()) { plat_sleep_ms(10); last = plat_now_us(); continue; }
         i64 now = plat_now_us();
@@ -324,6 +370,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
             frames = 0;
             fps_t = now;
         }
+        if (lastframe[0] && now - lastframe_t >= 20000000) { lastframe_save(); lastframe_t = now; }
         if (tough_shot && steps >= shot_at + shot_k * shot_gap) {
             if (shot_n == 1) gfx_save_bmp("tough_shot.bmp");
             else {
