@@ -218,6 +218,8 @@ f32 sys_ui_scale(void) {
     return s >= 1 ? (f32)s : 1;
 }
 
+i64 sys_now(void) { return time(0); }
+
 int sys_time_of_day(void) {
     int tm[16] = {0};                                /* struct tm: sec, min, hour first */
     i64 t = time(0);

@@ -34,7 +34,9 @@ enum { T_EXAMPLES, T_GAMES, T_ADD, T_BUILD_RUN, T_BUILD, T_RUN, T_STOP, T_FINDER
        T_CLEAR, T_REMOVE, T_REFRESH, T_READY, T_BUILDING, T_RUNNING, T_BUILD_OK, T_BUILD_FAIL, T_EXITED,
        T_STOPPED, T_CRASHED, T_NO_MAIN, T_PICK_GAME, T_PICK_ENGINE, T_NO_ENGINE, T_KEYS, T_TARGET,
        T_RENDER, T_APP, T_NO_GPU, T_SEC, T_ERRORS, T_WARNINGS, T_TO_END, T_EMPTY, T_COPIED, T_NOT_BUILT,
-       T_BUSY, T_NO_START, T_CODE, T_SIGNAL, T_NONE, T_BUILD_STOPPED, T_COUNT };
+       T_BUSY, T_NO_START, T_CODE, T_SIGNAL, T_NONE, T_BUILD_STOPPED, T_PLAY, T_BUILD_PLAY, T_LOG, T_HIDE_LOG,
+       T_NOT_PLAYED, T_JUST_NOW, T_MIN_AGO, T_H_AGO, T_DAYS_AGO, T_MIN, T_SECS, T_FAILED_HELP, T_ABOUT, T_LAST_PLAYED,
+       T_PLAY_HINT, T_COUNT };
 
 static const char *const words_en[T_COUNT] = {
     "EXAMPLES", "GAMES", "+  Add a game folder", "Build and run", "Build", "Run", "Stop",
@@ -46,11 +48,13 @@ static const char *const words_en[T_COUNT] = {
     "Terminal", "Copy log", "Clear", "Remove from list", "Refresh", "Ready", "Building", "Running",
     "Build finished", "Build failed", "exited", "stopped", "crashed", "No src/main.c in that folder",
     "Choose the folder of a game made with Tough", "Choose the Tough folder (the one with build.sh and engine/)",
-    "The Tough engine was not found", "Enter build and run    B build    R run    Esc stop", "Target",
+    "The Tough engine was not found", "Enter play    B build    R run    L log    Esc stop", "Target",
     "Renderer", ".app bundle", "No GPU", "s", "errors", "warnings", "Jump to the end",
     "No output yet: build or run it.", "Log copied to the clipboard", "not built yet",
     "A build is already running", "Could not start", "code", "signal", "Nothing here yet: add a game folder.",
-    "Build stopped"};
+    "Build stopped", "Play", "Build and play", "Log", "Hide log", "Not played yet", "just now", "min ago", "h ago",
+    "days ago", "min", "s", "The build failed. The first error is below: a click opens the file at that line.", "of about",
+    "Last played", "Enter plays it"};
 
 static const char *const words_tr[T_COUNT] = {
     "ÖRNEKLER", "OYUNLAR", "+  Oyun klasörü ekle", "Derle ve çalıştır", "Derle", "Çalıştır", "Durdur",
@@ -63,10 +67,13 @@ static const char *const words_tr[T_COUNT] = {
     "Derleniyor", "Çalışıyor", "Derleme tamam", "Derleme başarısız", "kapandı", "durduruldu", "çöktü",
     "Bu klasörde src/main.c yok", "Tough ile yapılmış bir oyunun klasörünü seç",
     "Tough klasörünü seç (build.sh ve engine/ olan)", "Tough motoru bulunamadı",
-    "Enter derle ve çalıştır    B derle    R çalıştır    Esc durdur", "Hedef", "Çizim", ".app paketi",
+    "Enter oyna    B derle    R çalıştır    L günlük    Esc durdur", "Hedef", "Çizim", ".app paketi",
     "GPU'suz", "sn", "hata", "uyarı", "En alta in", "Henüz çıktı yok: derle ya da çalıştır.",
     "Günlük panoya kopyalandı", "henüz derlenmedi", "Zaten bir derleme sürüyor", "Başlatılamadı", "kod",
-    "sinyal", "Burada henüz bir şey yok: bir oyun klasörü ekle.", "Derleme durduruldu"};
+    "sinyal", "Burada henüz bir şey yok: bir oyun klasörü ekle.", "Derleme durduruldu", "Oyna", "Derle ve oyna", "Günlük", "Günlüğü gizle",
+    "Henüz oynanmadı", "az önce", "dk önce", "sa önce", "gün önce", "dk", "sn",
+    "Derleme başarısız. İlk hata aşağıda: tıklayınca dosya o satırda açılır.", "yaklaşık", "Son oynanış",
+    "Enter ile oynanır"};
 
 static const char *const *words = words_en;
 #define W_(id) (words[id])
@@ -132,6 +139,12 @@ typedef struct {
 typedef struct {
     char name[128], dir[1024], src[1024], out[1024];  /* dir: where it runs; out: its build folder */
     char own[1024];                                  /* its own build script, if it has one */
+    char shot[1100];                                 /* its last frame: the launcher's own folder, never the game's */
+    Image *pic, *shown[2];                           /* that frame; made at the size shown: large, and for the list */
+    int shown_w[2], shown_h[2], shown_dim[2];
+    i64 shown_t[2];
+    i64 pic_t, played, play_secs, build_secs;        /* the frame's time; when last played, for how long; a build's length */
+    int fresh, show_log;                             /* its program is there and newer than its sources; the log shown */
     int example, added, last, built, errors, warnings;
     Log log;
 } Project;
@@ -310,6 +323,10 @@ static int main_file(const char *dir, char *src, usize cap) {
     return sys_exists(src);
 }
 
+/* when each was played and built: "stat <played> <seconds played> <seconds to build> <main file>" */
+static struct { char src[1024]; i64 played, play_secs, build_secs; } stats[MAXP];
+static int nstats;
+
 static void save_config(void) {
     if (!cfg_path[0]) return;
     static char t[MAXADDED * 1100 + 8192];
@@ -321,6 +338,12 @@ static void save_config(void) {
     scat(t, cap, make_app ? "app 1\n" : "app 0\n");
     if (sel >= 0 && sel < nproj) { scat(t, cap, "selected "); scat(t, cap, proj[sel]->src); scat(t, cap, "\n"); }
     for (int i = 0; i < nadded; i++) { scat(t, cap, "game "); scat(t, cap, added[i]); scat(t, cap, "\n"); }
+    for (int i = 0; i < nproj; i++) {
+        const Project *p = proj[i];
+        if (!p->played && !p->build_secs) continue;
+        scat(t, cap, "stat "); scat(t, cap, str_int(p->played)); scat(t, cap, " "); scat(t, cap, str_int(p->play_secs));
+        scat(t, cap, " "); scat(t, cap, str_int(p->build_secs)); scat(t, cap, " "); scat(t, cap, p->src); scat(t, cap, "\n");
+    }
     sys_mkdirs(cfg_dir);
     plat_write_file(cfg_path, t, str_len(t));
 }
@@ -340,6 +363,13 @@ static void load_config(char *engine, usize cap) {
         else if (starts(l, "app ")) make_app = l[4] == '1';
         else if (starts(l, "selected ")) scpy(want_sel, sizeof want_sel, l + 9);
         else if (starts(l, "game ") && nadded < MAXADDED) scpy(added[nadded++], sizeof added[0], l + 5);
+        else if (starts(l, "stat ") && nstats < MAXP) {
+            const char *q = l + 5;
+            i64 v[3];
+            for (int k = 0; k < 3; k++) { v[k] = str_to_int(q); while (*q && *q != ' ') q++; while (*q == ' ') q++; }
+            stats[nstats].played = v[0]; stats[nstats].play_secs = v[1]; stats[nstats].build_secs = v[2];
+            scpy(stats[nstats++].src, sizeof stats[0].src, q);
+        }
         *e = c;
         l = c ? e + 1 : e;
     }
@@ -369,6 +399,17 @@ static Project *add_project(const char *name, const char *dir, const char *src, 
     p->example = example;
     p->added = user;
     p->own[0] = 0;
+    if (!p->shot[0]) {                               /* new to the list: its frame's file, its times */
+        u32 h = 2166136261u;
+        for (const char *c = src; *c; c++) h = (h ^ (u8)*c) * 16777619u;
+        join(p->shot, sizeof p->shot, cfg_dir, "shots/");
+        scat(p->shot, sizeof p->shot, name);
+        scat(p->shot, sizeof p->shot, "-");
+        scat(p->shot, sizeof p->shot, str_int(h % 1000000));
+        scat(p->shot, sizeof p->shot, ".bmp");
+        for (int i = 0; i < nstats; i++)
+            if (seq(stats[i].src, src)) { p->played = stats[i].played; p->play_secs = stats[i].play_secs; p->build_secs = stats[i].build_secs; }
+    }
     list[nlist++] = p;
     return p;
 }
@@ -614,7 +655,11 @@ static void start_run(Project *p) {
     if (!sys_exists(exe) || stale(p, exe)) { start_build(p, 1); return; }   /* older than its sources: built first */
     stop_running();                                  /* one game at a time */
     const char *flag = renderer == 1 ? "--cpu" : renderer == 2 ? "--gdi" : 0;
-    const char *argv[] = {exe, flag, 0};
+    char frame[1200] = "--lastframe=", shots[1100];     /* the engine leaves its last frame there (last on the line) */
+    scat(frame, sizeof frame, p->shot);
+    parent_of(shots, sizeof shots, p->shot);
+    sys_mkdirs(shots);
+    const char *argv[4] = {exe, flag ? flag : frame, flag ? frame : 0, 0};
     char cmd[1300] = "$ ";
     scat(cmd, sizeof cmd, shown(exe));
     if (flag) { scat(cmd, sizeof cmd, " "); scat(cmd, sizeof cmd, flag); }
@@ -662,6 +707,7 @@ static void pump(Proc **pp, Project *p, int is_build) {
         if (p->errors) { scat(s, sizeof s, " · "); scat(s, sizeof s, str_int(p->errors)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_ERRORS)); }
         if (p->warnings) { scat(s, sizeof s, " · "); scat(s, sizeof s, str_int(p->warnings)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_WARNINGS)); }
         p->last = code == 0 ? 1 : stopped ? p->last : 2;
+        if (code == 0) { p->build_secs = took / 1000000; p->fresh = 1; save_config(); }
     } else {
         scat(s, sizeof s, p->name);
         scat(s, sizeof s, " ");
@@ -679,6 +725,9 @@ static void pump(Proc **pp, Project *p, int is_build) {
         }
         scat(s, sizeof s, " · ");
         seconds(s, sizeof s, took);
+        p->played = sys_now();
+        p->play_secs = took / 1000000;
+        save_config();
     }
     log_say(&p->log, kind, s, 0, 0);
     proc_free(*pp);
@@ -970,10 +1019,125 @@ static u32 dot_color(const Project *p) {
     return 0;
 }
 
+/* ---------------------------------------------------------------- the last frame played */
+
+/* a BMP the engine wrote (--lastframe): 24- or 32-bit, bottom-up; at its own size, or averaged down to w x h */
+static Image *bmp_image(const char *path, int w, int h) {
+    usize size = 0;
+    u8 *b = plat_read_file(path, &size);
+    if (!b) return 0;
+    Image *img = 0;
+    u32 off = size >= 54 ? *(u32 *)(b + 10) : 0;
+    i32 sw = size >= 54 ? *(i32 *)(b + 18) : 0, sh = size >= 54 ? *(i32 *)(b + 22) : 0;
+    int bpp = size >= 54 ? *(u16 *)(b + 28) : 0, k = bpp / 8;
+    usize row = ((usize)sw * (usize)k + 3) & ~(usize)3;
+    if (b[0] == 'B' && b[1] == 'M' && (k == 3 || k == 4) && sw > 0 && sh > 0 && sw <= 4096 && sh <= 4096 &&
+        off + row * (usize)sh <= size) {
+        if (w <= 0) { w = sw; h = sh; }
+        img = image_new(w, h);
+        img->opaque = 1;
+        for (int y = 0; y < h; y++) {
+            int y0 = (int)((i64)y * sh / h), y1 = (int)max64((i64)(y + 1) * sh / h, y0 + 1);
+            for (int x = 0; x < w; x++) {
+                int x0 = (int)((i64)x * sw / w), x1 = (int)max64((i64)(x + 1) * sw / w, x0 + 1);
+                u32 r = 0, g = 0, bl = 0, n = 0;
+                for (int yy = y0; yy < y1; yy++) {
+                    const u8 *s = b + off + (usize)(sh - 1 - yy) * row;
+                    for (int xx = x0; xx < x1; xx++) { bl += s[xx * k]; g += s[xx * k + 1]; r += s[xx * k + 2]; n++; }
+                }
+                img->px[y * w + x] = 0xFF000000u | (r / n) << 16 | (g / n) << 8 | (bl / n);
+            }
+        }
+    }
+    plat_free(b, size + 1);
+    return img;
+}
+
+/* a new frame since it was read: read again (the old pictures stay in the atlas until it starts over) */
+static void pic_check(Project *p) {
+    i64 t = sys_mtime(p->shot);
+    if (!t || t == p->pic_t) return;
+    p->pic_t = t;
+    Image *a = bmp_image(p->shot, 0, 0);
+    if (a) p->pic = a;                               /* never drawn itself: the copies below are */
+}
+
+/* src at w x h: averaged down, or smoothly up (bilinear); darkened if dim */
+static Image *scaled_copy(const Image *src, int w, int h, int dim) {
+    Image *img = image_new(w, h);
+    img->opaque = 1;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            u32 r = 0, g = 0, b = 0;
+            if (w <= src->w && h <= src->h) {
+                int x0 = (int)((i64)x * src->w / w), x1 = (int)max64((i64)(x + 1) * src->w / w, x0 + 1);
+                int y0 = (int)((i64)y * src->h / h), y1 = (int)max64((i64)(y + 1) * src->h / h, y0 + 1);
+                u32 n = 0;
+                for (int yy = y0; yy < y1; yy++)
+                    for (int xx = x0; xx < x1; xx++) { u32 c = src->px[yy * src->w + xx]; r += c >> 16 & 255; g += c >> 8 & 255; b += c & 255; n++; }
+                r /= n; g /= n; b /= n;
+            } else {
+                f32 fx = ((f32)x + 0.5f) * src->w / w - 0.5f, fy = ((f32)y + 0.5f) * src->h / h - 0.5f;
+                int ix = (int)clamp64((i64)fx, 0, src->w - 1), iy = (int)clamp64((i64)fy, 0, src->h - 1);
+                int jx = ix + 1 < src->w ? ix + 1 : ix, jy = iy + 1 < src->h ? iy + 1 : iy;
+                f32 ax = fx - (f32)ix, ay = fy - (f32)iy;
+                if (ax < 0) ax = 0;
+                if (ay < 0) ay = 0;
+                u32 c00 = src->px[iy * src->w + ix], c10 = src->px[iy * src->w + jx], c01 = src->px[jy * src->w + ix], c11 = src->px[jy * src->w + jx];
+                for (int s = 16; s >= 0; s -= 8) {
+                    f32 v = ((c00 >> s & 255) * (1 - ax) + (c10 >> s & 255) * ax) * (1 - ay) + ((c01 >> s & 255) * (1 - ax) + (c11 >> s & 255) * ax) * ay;
+                    u32 q = (u32)(v + 0.5f);
+                    if (s == 16) r = q; else if (s == 8) g = q; else b = q;
+                }
+            }
+            if (dim) { r = r * 2 / 5; g = g * 2 / 5; b = b * 2 / 5; }
+            img->px[y * w + x] = 0xFF000000u | r << 16 | g << 8 | b;
+        }
+    return img;
+}
+
+/* "2 h ago · 23 min" */
+static void when_text(char *d, usize cap, const Project *p) {
+    d[0] = 0;
+    if (!p->played) { scpy(d, cap, W_(T_NOT_PLAYED)); return; }
+    i64 a = sys_now() - p->played;
+    if (a < 90) scat(d, cap, W_(T_JUST_NOW));
+    else {
+        i64 v = a < 5400 ? (a + 30) / 60 : a < 129600 ? (a + 1800) / 3600 : (a + 43200) / 86400;
+        scat(d, cap, str_int(v)); scat(d, cap, " ");
+        scat(d, cap, W_(a < 5400 ? T_MIN_AGO : a < 129600 ? T_H_AGO : T_DAYS_AGO));
+    }
+    scat(d, cap, " · ");
+    if (p->play_secs >= 60) { scat(d, cap, str_int((p->play_secs + 30) / 60)); scat(d, cap, " "); scat(d, cap, W_(T_MIN)); }
+    else { scat(d, cap, str_int(p->play_secs)); scat(d, cap, " "); scat(d, cap, W_(T_SECS)); }
+}
+
+/* the picture in a frame, made at the size shown (slot 0 large, 1 the list's), darkened if dim; or the quiet
+ * placeholder. The copies are made again only when the size, the frame or dim change. */
+static void picture(Project *p, int slot, int x, int y, int w, int h, int dim) {
+    rrect(x - R(1), y - R(1), w + R(2), h + R(2), R(7), 0x2A2F3A);
+    if (p->pic && w > 0 && h > 0) {
+        if (!p->shown[slot] || p->shown_w[slot] != w || p->shown_h[slot] != h || p->shown_dim[slot] != dim || p->shown_t[slot] != p->pic_t) {
+            p->shown[slot] = scaled_copy(p->pic, w, h, dim);
+            p->shown_w[slot] = w; p->shown_h[slot] = h; p->shown_dim[slot] = dim; p->shown_t[slot] = p->pic_t;
+        }
+        gfx_sprite(p->shown[slot], x, y);
+        return;
+    }
+    rrect(x, y, w, h, R(6), 0x0B0F18);                   /* never played: the cube, faint, and a word */
+    int body = (int)min64(h / 3, R(64));
+    if (body > R(18)) logo(x + (w - body) / 2, y + h / 2 - (h > R(80) ? R(12) : 0), body);
+    if (h > R(80)) {
+        const char *s = W_(T_NOT_PLAYED);
+        text(ui_font, 13, x + (w - tw(ui_font, 13, s)) / 2, y + h / 2 + body / 2, R(22), s, 0x5D6575);
+        (void)p;
+    }
+}
+
 static void sidebar(int x, int y, int w, int h) {
     pane(x, y, w, h, 0, 0x0C0F17, 205);
-    int row = R(30), head = R(30), cy = y + R(8) - side_scroll;
-    int total = R(16) + head * 2 + row * nproj + R(44);
+    int row = R(30), grow = R(50), head = R(30), cy = y + R(8) - side_scroll;
+    int total = R(16) + head * 2 + row * nexamples + grow * (nproj - nexamples) + R(44);
     if (!drawing && in(x, y, w, h) && wheel) side_scroll -= wheel * R(40);
     side_scroll = (int)clamp64(side_scroll, 0, max64(total - h, 0));
     for (int i = 0; i <= nproj; i++) {
@@ -987,24 +1151,31 @@ static void sidebar(int x, int y, int w, int h) {
         }
         if (i == nproj) break;
         Project *p = proj[i];
-        int ry = cy;
-        cy += row;
-        if (ry + row <= y || ry >= y + h) continue;
-        int hover = in(x + R(8), ry, w - R(16), row) && my >= y && my < y + h;
+        int rh = p->example ? row : grow, ry = cy;
+        cy += rh;
+        if (ry + rh <= y || ry >= y + h) continue;
+        int hover = in(x + R(8), ry, w - R(16), rh) && my >= y && my < y + h;
         if (!drawing && clicked && hover) {
             i64 now = plat_now_us();
-            if (last_click_row == i && now - last_click_t < 400000) start_build(p, 1);   /* double click */
+            if (last_click_row == i && now - last_click_t < 400000) start_run(p);   /* double click: play */
             last_click_row = i;
             last_click_t = now;
             if (sel != i) { sel = i; save_config(); }
         }
         if (drawing) {
-            if (i == sel || hover) rrect(x + R(8), ry, w - R(16), row, R(6), i == sel ? 0x2D3546 : 0x232832);
+            if (i == sel || hover) rrect(x + R(8), ry, w - R(16), rh, R(6), i == sel ? 0x2D3546 : 0x232832);
             u32 dc = dot_color(p);
-            int tx = x + R(20);
             u32 fg = i == sel ? 0xFFFFFF : p->built ? 0xC9D1D9 : 0x8B949E;
-            text(i == sel ? ui_bold : ui_font, 13.5f, tx, ry, row, fit(ui_font, 13.5f, p->name, w - R(56)), fg);
-            if (dc) gfx_circle(x + w - R(24), ry + row / 2, R(3.5f), dc);
+            if (p->example) text(i == sel ? ui_bold : ui_font, 13.5f, x + R(20), ry, rh, fit(ui_font, 13.5f, p->name, w - R(56)), fg);
+            else {                                   /* a game: its picture, its name, when it was played */
+                int pw = R(64), ph = R(36), px = x + R(16), py = ry + (rh - ph) / 2, tx = px + pw + R(10);
+                picture(p, 1, px, py, pw, ph, 0);
+                text(i == sel ? ui_bold : ui_font, 13.5f, tx, ry + R(6), R(20), fit(ui_font, 13.5f, p->name, x + w - tx - R(30)), fg);
+                char s[96];
+                when_text(s, sizeof s, p);
+                text(ui_font, 11.5f, tx, ry + R(25), R(18), fit(ui_font, 11.5f, s, x + w - tx - R(30)), 0x6E7787);
+            }
+            if (dc) gfx_circle(x + w - R(24), ry + rh / 2, R(3.5f), dc);
         }
     }
     int ay = cy + R(10);
@@ -1133,6 +1304,12 @@ static void log_view(Project *p, int x, int y, int w, int h) {
     }
 }
 
+/* the first error in a log: its line */
+static const char *first_error(const Log *g) {
+    for (int i = 0; i < g->n; i++) if (g->lines[i].kind == K_ERROR) return g->text + g->lines[i].off;
+    return 0;
+}
+
 static void main_panel(int x, int y, int w, int h) {
     pane(x, y, w, h, 0, 0x080B12, 110);
     if (sel < 0 || sel >= nproj) return;
@@ -1147,17 +1324,17 @@ static void main_panel(int x, int y, int w, int h) {
     int by = y + R(76), bh = R(34), bx = cx;
     int busy_build = build_p != 0, mine = build_of == p || run_of == p;
     const char *l;
-    l = W_(T_BUILD_RUN);
-    if (button(bx, by, bw(l, 1), bh, l, B_PRIMARY, !busy_build, 1)) start_build(p, 1);
+    l = W_(p->fresh ? T_PLAY : T_BUILD_PLAY);        /* what Enter does: play, building first if it must */
+    if (button(bx, by, bw(l, 1), bh, l, B_PRIMARY, !busy_build, 1)) start_run(p);
     bx += bw(l, 1) + R(8);
     l = W_(T_BUILD);
     if (button(bx, by, bw(l, 0), bh, l, B_PLAIN, !busy_build, 0)) start_build(p, 0);
     bx += bw(l, 0) + R(8);
-    l = W_(T_RUN);
-    if (button(bx, by, bw(l, 0), bh, l, B_PLAIN, !(busy_build && build_of == p), 0)) start_run(p);
-    bx += bw(l, 0) + R(8);
     l = W_(T_STOP);
     if (button(bx, by, bw(l, 2), bh, l, B_DANGER, mine, 2)) stop(p);
+    bx += bw(l, 2) + R(8);
+    l = W_(p->show_log ? T_HIDE_LOG : T_LOG);
+    if (button(bx, by, bw(l, 0), bh, l, p->show_log ? B_ON : B_PLAIN, 1, 0)) p->show_log = !p->show_log;
 
     int oy = by + bh + R(12), oh = R(28), ox = cx, end;
     if (drawing) ox = text(ui_font, 12.5f, ox, oy, oh, W_(T_TARGET), 0x7D8697) + R(8);
@@ -1179,7 +1356,8 @@ static void main_panel(int x, int y, int w, int h) {
 #endif
 
     int ty = oy + oh + R(14), th = R(26), tx = cx + cw;   /* the tools, from the right */
-    const char *tools[5] = {W_(T_CLEAR), W_(T_COPY), W_(T_TERMINAL), W_(T_FINDER), p->added ? W_(T_REMOVE) : 0};
+    const char *tools[5] = {p->show_log ? W_(T_CLEAR) : 0, p->show_log ? W_(T_COPY) : 0, W_(T_TERMINAL), W_(T_FINDER),
+                            p->added ? W_(T_REMOVE) : 0};
     for (int i = 0; i < 5; i++) {
         if (!tools[i]) continue;
         int wdt = tw(ui_font, 13, tools[i]) + R(22);
@@ -1200,8 +1378,62 @@ static void main_panel(int x, int y, int w, int h) {
         if (p->warnings) { scat(s, sizeof s, str_int(p->warnings)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_WARNINGS)); }
         text(ui_font, 12.5f, cx, ty, th, s, p->errors ? 0xFF7B72 : 0xE3B341);
     }
-    int ly = ty + th + R(10);
-    log_view(p, cx, ly, cw, y + h - ly - R(14));
+    int ly = ty + th + R(10), lh = y + h - ly - R(14);
+    if (p->show_log || p->example) { log_view(p, cx, ly, cw, lh); return; }   /* an example: its log, as before */
+    /* a game: its last frame, large; while it builds, how far; when the build failed, what to do */
+    int caption = R(26), ph = (int)min64(lh - caption, cw * 9 / 16), pw = ph * 16 / 9;
+    if (ph < R(60)) { log_view(p, cx, ly, cw, lh); return; }
+    int px = cx + (cw - pw) / 2, py = ly;
+    int building = build_of == p, failed = !building && p->last == 2;
+    if (drawing) picture(p, 0, px, py, pw, ph, building || failed);
+    if (building) {                                  /* a card over the picture: the build, how far it has come */
+        int kw = (int)min64(pw - R(40), R(420)), kh = R(96), kx = px + (pw - kw) / 2, ky = py + (ph - kh) / 2;
+        f32 secs = (f32)(plat_now_us() - build_t0) / 1e6f;
+        if (drawing) {
+            rrect(kx, ky, kw, kh, R(10), 0x0C1019);
+            char s[160];
+            scpy(s, sizeof s, W_(T_BUILDING)); scat(s, sizeof s, " · "); scat(s, sizeof s, str_int((i64)secs)); scat(s, sizeof s, " ");
+            scat(s, sizeof s, W_(T_SECS));
+            if (p->build_secs > 0) { scat(s, sizeof s, " / "); scat(s, sizeof s, W_(T_ABOUT)); scat(s, sizeof s, " ");
+                                     scat(s, sizeof s, str_int(p->build_secs)); scat(s, sizeof s, " "); scat(s, sizeof s, W_(T_SECS)); }
+            text(ui_bold, 14, kx + R(18), ky + R(12), R(24), s, 0xE3B341);
+            int bx2 = kx + R(18), bw2 = kw - R(36), by2 = ky + R(44);
+            rrect(bx2, by2, bw2, R(6), R(3), 0x252932);
+            if (p->build_secs > 0) {
+                f32 fr = secs / (f32)p->build_secs;
+                rrect(bx2, by2, (int)(bw2 * (fr < 0.97f ? fr : 0.97f)) + R(6), R(6), R(3), 0xE3B341);
+            } else {                                 /* never built here: a light running along */
+                f32 ph2 = secs * 0.4f - (f32)(int)(secs * 0.4f), tri = ph2 < 0.5f ? ph2 * 2 : 2 - ph2 * 2;   /* back and forth */
+                int sw = bw2 / 4, sx = bx2 + (int)((bw2 - sw) * tri);
+                rrect(sx, by2, sw, R(6), R(3), 0xE3B341);
+            }
+            const char *last = p->log.n ? p->log.text + p->log.lines[p->log.n - 1].off : "";
+            text(mono ? mono : ui_font, 11.5f, kx + R(18), ky + R(60), R(22), fit(mono ? mono : ui_font, 11.5f, last, kw - R(36)), 0x8B949E);
+        }
+    } else if (failed) {                             /* plain words, and the first error to click */
+        int kw = (int)min64(pw - R(40), R(560)), kh = R(104), kx = px + (pw - kw) / 2, ky = py + (ph - kh) / 2;
+        const char *e = first_error(&p->log);
+        if (drawing) {
+            rrect(kx, ky, kw, kh, R(10), 0x160B0D);
+            text(ui_bold, 14, kx + R(18), ky + R(12), R(24), W_(T_BUILD_FAIL), 0xFF7B72);
+            text(ui_font, 12.5f, kx + R(18), ky + R(38), R(22), fit(ui_font, 12.5f, W_(T_FAILED_HELP), kw - R(36)), 0xC9D1D9);
+            if (e) text(mono ? mono : ui_font, 11.5f, kx + R(18), ky + R(66), R(24), fit(mono ? mono : ui_font, 11.5f, e, kw - R(36)), 0xFF7B72);
+        } else if (e && clicked && in(kx, ky + R(62), kw, R(32))) {
+            char file[1100];
+            int line, col;
+            if (location(e, file, sizeof file, &line, &col)) sys_edit(file, line, col);
+        }
+    }
+    if (drawing) {                                   /* under it: when it was played, and for how long */
+        char s[160];
+        if (p->played) { scpy(s, sizeof s, W_(T_LAST_PLAYED)); scat(s, sizeof s, ": "); }
+        else s[0] = 0;
+        char wt[96];
+        when_text(wt, sizeof wt, p);
+        scat(s, sizeof s, wt);
+        if (!building) { scat(s, sizeof s, "   ·   "); scat(s, sizeof s, W_(T_PLAY_HINT)); }
+        text(ui_font, 12, px, py + ph + R(4), caption - R(4), fit(ui_font, 12, s, pw), 0x7D8697);
+    }
 }
 
 static void top_bar(int w, int h) {
@@ -1320,7 +1552,9 @@ static void init(void) {
     if (!root[0] && engine[0] && is_root(engine)) scpy(root, sizeof root, engine);
     sel = -1;
     scan();
-    if (nproj > nexamples && sel < nexamples) sel = nexamples;   /* opening on a game, not an example */
+    if (nproj > nexamples && sel < nexamples) sel = nexamples;   /* opening on a game, not an example: */
+    for (int i = nexamples; i < nproj; i++)          /* the one played last */
+        if (proj[i]->played > (sel >= 0 ? proj[sel]->played : 0)) sel = i;
     save_config();
 }
 
@@ -1332,7 +1566,14 @@ static void update(void) {
     if (tick % 60 == 1) {                            /* now and then: the screen's scale, what is built */
         f32 s = sys_ui_scale() / (f32)max64(tough_pixel_scale, 1);
         if (s > 0) u = s;
-        for (int i = 0; i < nproj; i++) { char exe[1200]; exe_of(proj[i], exe, sizeof exe); proj[i]->built = sys_exists(exe); }
+        for (int i = 0; i < nproj; i++) {
+            char exe[1200];
+            Project *q = proj[i];
+            exe_of(q, exe, sizeof exe);
+            q->built = sys_exists(exe);
+            q->fresh = q->built && (build_of == q || !stale(q, exe));
+            if (!q->example) pic_check(q);
+        }
     }
     if (build_p) pump(&build_p, build_of, 1);
     if (run_p) pump(&run_p, run_of, 0);
@@ -1347,9 +1588,10 @@ static void update(void) {
     if (key_hit(KEY_UP) && sel > 0) { sel--; save_config(); }
     if (key_hit(KEY_DOWN) && sel < nproj - 1) { sel++; save_config(); }
     p = proj[sel];
-    if (key_hit(KEY_ENTER)) start_build(p, 1);
+    if (key_hit(KEY_ENTER)) start_run(p);               /* play: built first if it must be */
     if (key_hit(KEY_B)) start_build(p, 0);
     if (key_hit(KEY_R)) start_run(p);
+    if (key_hit(KEY_L)) p->show_log = !p->show_log;
     if (key_hit(KEY_ESC)) stop(0);
 }
 

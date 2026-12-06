@@ -24,6 +24,7 @@ const char *sys_exe_path(void);
 const char *sys_config_dir(void);                    /* where the launcher keeps its settings */
 f32   sys_ui_scale(void);                            /* screen pixels per point (2 on a Retina screen) */
 int   sys_time_of_day(void);                         /* seconds since local midnight */
+i64   sys_now(void);                                 /* seconds since 1970 (UTC) */
 
 int   sys_pick_folder(const char *message, char *out, int cap);   /* 1 if one was chosen */
 void  sys_reveal(const char *path);                  /* shown in the file manager */

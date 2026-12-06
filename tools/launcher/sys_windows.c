@@ -41,6 +41,7 @@ IMPORT i32  WINAPI CreateDirectoryW(const WC *path, void *sa);
 IMPORT u32  WINAPI GetEnvironmentVariableW(const WC *name, WC *buf, u32 size);
 IMPORT u32  WINAPI GetModuleFileNameW(WH module, WC *buf, u32 size);
 IMPORT void WINAPI GetLocalTime(SysTime *t);
+IMPORT void WINAPI GetSystemTimeAsFileTime(u32 *ft);
 IMPORT i32  WINAPI MultiByteToWideChar(u32 cp, u32 flags, const char *s, i32 n, WC *w, i32 wn);
 IMPORT i32  WINAPI WideCharToMultiByte(u32 cp, u32 flags, const WC *w, i32 wn, char *s, i32 n, const char *def, i32 *used);
 IMPORT WH   WINAPI GlobalAlloc(u32 flags, usize bytes);
@@ -293,6 +294,12 @@ f32 sys_ui_scale(void) {
     if (!looked) { looked = 1; WH u = LoadLibraryA("user32.dll"); if (u) dpi = (u32 (WINAPI *)(void))GetProcAddress(u, "GetDpiForSystem"); }
     u32 d = dpi ? dpi() : 96;
     return d >= 96 ? (f32)d / 96.0f : 1;
+}
+
+i64 sys_now(void) {
+    u32 ft[2];
+    GetSystemTimeAsFileTime(ft);
+    return (i64)((((u64)ft[1] << 32 | ft[0]) / 10000000u) - 11644473600u);   /* 1601 to 1970 */
 }
 
 int sys_time_of_day(void) {

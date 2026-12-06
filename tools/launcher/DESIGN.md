@@ -268,15 +268,34 @@ Sizes are in points. `R(v)` turns points into pixels by the screen's scale.
 - **Status bar**, 28 pt: a coloured dot, the state at 12 pt, the keys' help on the right at 11.5 pt.
 - **Sidebar.** Its width is `min(250 pt, 36% of the window)`.
   - section heads at 11 pt bold
-  - rows 30 pt high at 12 pt; the selected or hovered row is a rounded rectangle, radius 6
+  - an example's row 30 pt high at 13.5 pt; a game's row 50 pt high: its last frame 64 x 36 pt in a 1 pt
+    `#2A2F3A` frame, the name at 13.5 pt and under it, at 11.5 pt in `#6E7787`, when it was played and for
+    how long ("2 h ago · 23 min") or "Not played yet"; the selected or hovered row is a rounded rectangle,
+    radius 6; a double click plays
   - the add-folder button at the bottom
 - **Main panel**, padding 22 pt:
   - the project's name at 21 pt bold and its path at 12 pt
-  - the action buttons, 34 pt high with radius 6: build and run (primary, with a play mark),
-    build, run, and stop (red, with a square mark)
+  - the action buttons, 34 pt high with radius 6: **Play** (primary, with a play mark; "Build and play"
+    when the program is missing or older than its sources, and Play builds it first then), build, stop
+    (red, with a square mark), and **Log**, which shows the log in place of the picture (on: the chip
+    colour)
   - target and renderer chips, radius 5
-  - tool buttons on the right
-  - the log view below
+  - tool buttons on the right (Clear and Copy log only while the log shows)
+  - for an example, the log view below; for a game, **its last frame** as large as fits at 16:9,
+    in a 1 pt `#2A2F3A` frame, and under it at 12 pt in `#7D8697` "Last played: 2 h ago · 23 min ·
+    Enter plays it". A game never played shows the cube faint on `#0B0F18` with "Not played yet".
+  - **while it builds**, the picture darkened to 40% and over it a card, radius 10, `#0C1019`:
+    "Building · 23 s / about 61 s" at 14 pt bold in the building colour, a 6 pt bar (its share of the
+    last build's time, never past 97%; a light running back and forth when there is none), the log's
+    last line in the monospace font. The whole log is one click away (Log).
+  - **when the build failed**, the picture darkened and a card on `#160B0D`: "Build failed" in red,
+    a plain sentence on what to do, and the first error's line, which opens the file at that line.
+- **The last frame** is the game's own: the launcher starts it with `--lastframe=<file>` and the
+  engine writes a 480-pixel-wide copy of its frame there every 10 s and on the way out (see
+  `engine/core.c`). The file lives in the launcher's own folder (`shots/`), never in a game's. It is
+  drawn at the size shown, averaged down or smoothly up, never stretched by the GPU.
+- **Keys**: Enter plays the selected game (building first if it must), B builds, R runs, L shows the
+  log, Esc stops; ↑ ↓ choose. On opening, the game played last is selected, so Enter alone plays it.
 - **Log view**: a monospace font at 12.5 pt, line height 1.55 × the font size, padding 12 pt.
 - **Fonts:**
   - macOS: San Francisco (`SFNS.ttf`) at weight 640 for bold, and `SFNSMono.ttf` (or Menlo) for
