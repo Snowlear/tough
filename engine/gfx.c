@@ -30,6 +30,27 @@ static int bin_cap;
 static u8 scratch[1 << 16];          /* target for commands that are fully off-screen */
 static void gpu_run(void);
 
+static int bnd_on, bnd_x0, bnd_y0, bnd_x1, bnd_y1;   /* gfx_bounds_begin .. _end: the box round what is drawn */
+static void bounds(int x0, int y0, int x1, int y1) {
+    if (!bnd_on) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > gfx_w) x1 = gfx_w;
+    if (y1 > gfx_h) y1 = gfx_h;
+    if (x0 >= x1 || y0 >= y1) return;
+    if (bnd_x0 >= bnd_x1) { bnd_x0 = x0; bnd_y0 = y0; bnd_x1 = x1; bnd_y1 = y1; return; }
+    if (x0 < bnd_x0) bnd_x0 = x0;
+    if (y0 < bnd_y0) bnd_y0 = y0;
+    if (x1 > bnd_x1) bnd_x1 = x1;
+    if (y1 > bnd_y1) bnd_y1 = y1;
+}
+void gfx_bounds_begin(void) { bnd_on = 1; bnd_x0 = bnd_y0 = bnd_x1 = bnd_y1 = 0; }
+int gfx_bounds_end(int *x0, int *y0, int *x1, int *y1) {
+    bnd_on = 0;
+    *x0 = bnd_x0; *y0 = bnd_y0; *x1 = bnd_x1; *y1 = bnd_y1;
+    return bnd_x0 < bnd_x1;
+}
+
 void gfx_init(int w, int h) {
     gfx_w = w;
     gfx_h = h;
@@ -170,6 +191,7 @@ static void exec_blit(const Band *b, const void *p) {
 }
 void gfx_blit(const u32 *pixels, int w, int h, int x, int y) {
     if (w <= 0 || h <= 0 || x >= gfx_w || x + w <= 0 || y >= gfx_h || y + h <= 0) return;
+    bounds(x, y, x + w, y + h);
     BlitCmd *c = gfx_cmd_push(exec_blit, y, y + h - 1, sizeof *c);
     c->src = pixels; c->x = x; c->y = y; c->w = w; c->h = h;
 }
@@ -182,6 +204,7 @@ static void exec_rect(const Band *b, const void *p) {
 }
 void gfx_rect(int x, int y, int w, int h, u32 color) {
     if (w <= 0 || h <= 0 || x >= gfx_w || x + w <= 0) return;
+    bounds(x, y, x + w, y + h);
     RectCmd *c = gfx_cmd_push(exec_rect, y, y + h - 1, sizeof *c);
     c->x = x; c->y = y; c->w = w; c->h = h; c->color = color;
 }
@@ -196,6 +219,7 @@ static void exec_grad(const Band *b, const void *p) {
 }
 void gfx_vgradient(int y0, int y1, u32 top, u32 bottom) {
     if (y1 <= y0) return;
+    bounds(0, y0, gfx_w, y1);
     GradCmd *c = gfx_cmd_push(exec_grad, y0, y1 - 1, sizeof *c);
     c->y0 = y0; c->y1 = y1; c->top = top; c->bottom = bottom;
 }
@@ -213,6 +237,7 @@ static void exec_circle(const Band *b, const void *p) {
 }
 void gfx_circle(int cx, int cy, int r, u32 color) {
     if (r <= 0) return;
+    bounds(cx - r, cy - r, cx + r + 1, cy + r + 1);
     CircleCmd *c = gfx_cmd_push(exec_circle, cy - r, cy + r, sizeof *c);
     c->cx = cx; c->cy = cy; c->r = r; c->color = color;
 }
@@ -233,6 +258,7 @@ static void exec_shadow(const Band *b, const void *p) {
 }
 void gfx_shadow(int cx, int cy, int rx, int ry, int alpha) {
     if (rx <= 0 || ry <= 0) return;
+    bounds(cx - rx, cy - ry, cx + rx + 1, cy + ry + 1);
     ShadowCmd *c = gfx_cmd_push(exec_shadow, cy - ry, cy + ry, sizeof *c);
     c->cx = cx; c->cy = cy; c->rx = rx; c->ry = ry; c->alpha = alpha;
 }
@@ -262,6 +288,7 @@ static void exec_ball(const Band *b, const void *p) {
 }
 void gfx_ball(int cx, int cy, int r, u32 color) {
     if (r <= 0) return;
+    bounds(cx - r, cy - r, cx + r + 1, cy + r + 1);
     CircleCmd *c = gfx_cmd_push(exec_ball, cy - r, cy + r, sizeof *c);
     c->cx = cx; c->cy = cy; c->r = r; c->color = color;
 }
@@ -348,6 +375,7 @@ static void exec_sprite_tint(const Band *b, const void *p) {
 }
 void gfx_sprite_tint(const Image *img, int x, int y, u32 argb) {
     if (!img || x >= gfx_w || x + img->w <= 0) return;
+    bounds(x, y, x + img->w, y + img->h);
     TintCmd *c = gfx_cmd_push(exec_sprite_tint, y, y + img->h - 1, sizeof *c);
     c->img = img; c->x = x; c->y = y; c->color = argb;
 }
@@ -377,12 +405,14 @@ static void exec_sprite_scaled(const Band *b, const void *p) {
 }
 void gfx_sprite_scaled(const Image *img, int x, int y, int w, int h, u32 argb) {
     if (!img || w <= 0 || h <= 0 || x >= gfx_w || x + w <= 0) return;
+    bounds(x, y, x + w, y + h);
     ScaledCmd *c = gfx_cmd_push(exec_sprite_scaled, y, y + h - 1, sizeof *c);
     c->img = img; c->x = x; c->y = y; c->w = w; c->h = h; c->color = argb;
 }
 
 void gfx_sprite(const Image *img, int x, int y) {
     if (!img || x >= gfx_w || x + img->w <= 0) return;
+    bounds(x, y, x + img->w, y + img->h);
     SpriteCmd *c = gfx_cmd_push(exec_sprite, y, y + img->h - 1, sizeof *c);
     c->img = img; c->x = x; c->y = y;
 }
@@ -432,6 +462,7 @@ static void exec_text(const Band *b, const void *p) {
 
 int gfx_text(int x, int y, const char *s, int scale, u32 color) {
     usize n = str_len(s);
+    bounds(x, y, x + gfx_text_width(s, scale), y + 5 * scale);
     TextCmd *c = gfx_cmd_push(exec_text, y, y + 5 * scale - 1, sizeof *c + n + 1);
     c->x = x; c->y = y; c->scale = scale; c->color = color;
     mem_copy(c->text, s, n + 1);                            /* s may be a reused static buffer */

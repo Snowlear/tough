@@ -158,6 +158,10 @@ void gfx_rect(int x, int y, int w, int h, u32 color);
 void gfx_vgradient(int y0, int y1, u32 top, u32 bottom);
 void gfx_circle(int cx, int cy, int r, u32 color);
 void gfx_shadow(int cx, int cy, int rx, int ry, int alpha);   /* darken an ellipse, alpha 0..256 */
+/* For tests: the box, on the screen, round everything drawn between the two (which parts of a HUD overlap);
+ * 0 when nothing was. x1, y1 are just past it. */
+void gfx_bounds_begin(void);
+int gfx_bounds_end(int *x0, int *y0, int *x1, int *y1);
 void gfx_ball(int cx, int cy, int r, u32 color);               /* lit sphere */
 void gfx_sprite(const Image *img, int x, int y);              /* alpha-blended unless img->opaque */
 /* an image's alpha as a mask, stretched over w x h and coloured argb (alpha 0: opaque colour; smooth on
