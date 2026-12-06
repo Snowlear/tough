@@ -247,6 +247,9 @@ void  g3d_sun(i64 strength);                         /* FX: how strong the direc
 /* the sky's colours for what reflects it (water, gloss): the sun's light (white at noon, red low down), the
  * sky overhead and at the horizon (GPU; by default white and from the fog's colour) */
 void  g3d_sky(u32 sun_color, u32 zenith, u32 horizon);
+/* the fog where the sky behind it is a gradient down the screen: top at the screen's top row, the fog's
+ * colour from horizon_y (a share of the screen's height, from the top) down; horizon_y 0: one colour (GPU) */
+void  g3d_fog_sky(u32 top, f32 horizon_y);
 /* Lights of their own - headlamps, lamps - for this frame (the GPU draws them; up to G3D_LIGHTS, the
  * nearest first; no shadows): where it is (world metres), the way a spot points (0, 0, 0: a point light,
  * all round), how far it reaches, its cone (cosines of the inner and outer half angles), colour and
@@ -349,7 +352,8 @@ typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4]
                  f32 vi0[4], vi1[4], vi2[4], lightw[4], sr[2][4], su[2][4], sf[2][4], sc[2][4];
                  f32 sunc[4], skyz[4], skyh[4];          /* the sun's colour; the sky overhead, at the horizon */
                  f32 nl[4], lp[G3D_LIGHTS][4], ld[G3D_LIGHTS][4], lc[G3D_LIGHTS][4];
-                 f32 fbank[G3D_FOG_BANKS][4], fbramp[4]; } GpuParams;   /* fog banks: x0, z0, x1, z1; the ramp */
+                 f32 fbank[G3D_FOG_BANKS][4], fbramp[4];   /* fog banks: x0, z0, x1, z1; the ramp */
+                 f32 fogt[4]; } GpuParams;               /* the fog's colour at the screen's top, w: where its own begins */
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
 void g3d_light_mask(GpuMeshCmd *c);                  /* which of the frame's lights reach it: into tint.w */
 /* A big mesh (ground, a town's quarter) is split on its first draw into parts, one per cell of a grid

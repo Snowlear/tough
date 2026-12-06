@@ -153,6 +153,10 @@ void g3d_fog_bank(int i, f32 x0, f32 z0, f32 x1, f32 z1, f32 ramp) {
     fog_bank_ramp = ramp > 1 ? ramp : 1;
 }
 
+static u32 fog_top;
+static f32 fog_hy;
+void g3d_fog_sky(u32 top, f32 horizon_y) { fog_top = top; fog_hy = horizon_y > 0 ? horizon_y : 0; }
+
 void g3d_fog(u32 color, i64 start, i64 end) {
     fog_color = color;
     fog_start = (f32)start / FX;
@@ -319,6 +323,10 @@ void g3d_gpu_params(GpuParams *p) {
     for (int i = 0; i < G3D_FOG_BANKS; i++)
         for (int k = 0; k < 4; k++) p->fbank[i][k] = fog_banks[i][k];
     p->fbramp[0] = fog_bank_ramp;
+    p->fogt[0] = (f32)(fog_top >> 16 & 255) / 255;
+    p->fogt[1] = (f32)(fog_top >> 8 & 255) / 255;
+    p->fogt[2] = (f32)(fog_top & 255) / 255;
+    p->fogt[3] = fog_hy;
     p->time = ((f32)tough_ticks + (f32)tough_alpha / FX) / 60.0f;       /* seconds, smooth between steps */
     p->sun = (f32)sun_k / FX;
     /* the camera's rotation back to the world: the columns of the view rotation */

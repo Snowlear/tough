@@ -71,7 +71,7 @@ static const char shader_src[] =
     "                           float ambient; float4 fog_color; float time; float sun; float shadows; float stexel;\n"
     "                           float4 vi0; float4 vi1; float4 vi2; float4 lightw;\n"
     "                           float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; float4 sunc; float4 skyz; float4 skyh;\n"
-    "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; float4 fbank[6]; float4 fbramp; };\n"
+    "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; float4 fbank[6]; float4 fbramp; float4 fogt; };\n"
     "Texture2D atlas : register(t0);\n"
     "Texture2D screen : register(t1);\n"
     "SamplerState pt : register(s0);\n"
@@ -310,7 +310,8 @@ static const char shader_src[] =
     "  [unroll] for (int b = 0; b < 6; b++) { float4 r = fbank[b];\n"
     "    bank = max(bank, min(min(v.wpos.x - r.x, r.z - v.wpos.x), min(v.wpos.z - r.y, r.w - v.wpos.z))); }\n"
     "  bank = saturate(bank / fbramp.x) * saturate((v.fog - 60) / 160);\n"
-    "  return float4(lerp(c, fog_color.rgb * alpha, max(saturate((v.fog - fog_s) / (fog_e - fog_s)), bank)), alpha); }\n"
+    "  float3 fc = fogt.w > 0 ? lerp(fogt.rgb, fog_color.rgb, saturate(v.pos.y * inv_size.y / fogt.w)) : fog_color.rgb;\n"   /* the sky behind */
+    "  return float4(lerp(c, fc * alpha, max(saturate((v.fog - fog_s) / (fog_e - fog_s)), bank)), alpha); }\n"
     /* final pass: the render texture stretched over the window */
     "struct BO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
     "BO vsblit(uint id : SV_VertexID) { BO o; float2 uv = float2((id << 1) & 2, id & 2); o.uv = uv;\n"
