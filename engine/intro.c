@@ -79,14 +79,6 @@ static f32 in_seg(f32 x, f32 y, f32 ax, f32 ay, f32 bx, f32 by) {   /* to the li
     return in_len(x - ax - ex * t, y - ay - ey * t);
 }
 
-static f32 in_arc(f32 x, f32 y, f32 cx, f32 cy, f32 r, f32 a0, f32 a1) {   /* to a circle's part from angle a0 to a1 */
-    f32 a = in_angle(y - cy, x - cx);
-    while (a < a0) a += IN_TAU;
-    if (a <= a1) return in_abs(in_len(x - cx, y - cy) - r);
-    return in_min(in_len(x - cx - r * in_cos(a0), y - cy - r * in_sin(a0)),
-                  in_len(x - cx - r * in_cos(a1), y - cy - r * in_sin(a1)));
-}
-
 /* gear teeth round a circle: n of them from root out to tip, the first at angle phase, a little tapered;
  * fill: how much of each pitch a tooth takes at its middle */
 static f32 in_teeth(f32 r, f32 th, int n, f32 root, f32 tip, f32 phase, f32 fill) {
@@ -152,69 +144,88 @@ static f32 in_poly_dist(const InPoly *p, f32 x, f32 y) {
 }
 
 /* ---------------------------------------------------------------- the letters
- * Our own, for the eleven the intro writes: strokes of one weight with round ends, in a box 1 tall (y down)
- * and as wide as in_glyph_w says; h is half the stroke. in_glyph is the distance to the strokes' middles. */
+ * Our own, for the eleven the intro writes, and made the way the machine is: capitals milled from plate. One
+ * weight, every end cut square, and where another hand would draw a curve, a corner cut off at 45 degrees -
+ * the cube's own angles. Bars and stems are boxes, bowls are rings with cut corners, slanted strokes end flat
+ * on the lines the letters stand between. In a box 1 tall (y down) and as wide as in_glyph_w says; h is half
+ * the stroke, c how much of a corner is cut. in_glyph is the distance to the letter. */
 
 static f32 in_glyph_w(char c, f32 h) {
     switch (c) {
-    case 'T': return 0.78f;
-    case 'O': case 'G': return 0.88f;
-    case 'U': case 'H': case 'D': return 0.84f;
-    case 'M': return 1.0f;
-    case 'A': return 0.9f;
+    case 'T': return 0.82f;
+    case 'O': case 'G': return 0.9f;
+    case 'U': case 'H': case 'D': return 0.86f;
+    case 'A': return 0.88f;
+    case 'M': return 1.06f;
     case 'E': return 0.72f;
-    case 'W': return 1.24f;
+    case 'W': return 1.3f;
     case 'I': return 2 * h;
     }
-    return 0.5f;                                     /* a space */
+    return 0.55f;                                    /* a space */
 }
 
-static f32 in_glyph(char c, f32 x, f32 y, f32 h) {
-    f32 w = in_glyph_w(c, h), l = h, r = w - h, t = h, b = 1 - h, m = w / 2, d = 1e9f;
-    f32 rr = (w - 2 * h) / 2;                        /* the round letters' radius */
-    switch (c) {
+static f32 in_box(f32 x, f32 y, f32 x0, f32 y0, f32 x1, f32 y1) {
+    return in_round_rect(x - (x0 + x1) / 2, y - (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, 0);
+}
+
+/* a box round the origin with its corners cut by c */
+static f32 in_cut(f32 x, f32 y, f32 hw, f32 hh, f32 c) {
+    f32 qx = in_abs(x) - hw, qy = in_abs(y) - hh;
+    return in_max(in_max(qx, qy), (qx + qy + c) * 0.70710678f);
+}
+
+/* a ring of it, s thick all the way round: the inner corners are cut less, so the slanted parts weigh the same */
+static f32 in_cut_ring(f32 x, f32 y, f32 hw, f32 hh, f32 c, f32 s) {
+    return in_max(in_cut(x, y, hw, hh, c), -in_cut(x, y, hw - s, hh - s, in_max(c - 0.5858f * s, 0)));
+}
+
+/* a slanted stroke through a and b, h each side, kept between the letter's top and bottom and from x0 to x1 */
+static f32 in_slant(f32 x, f32 y, f32 ax, f32 ay, f32 bx, f32 by, f32 h, f32 x0, f32 x1) {
+    f32 ex = bx - ax, ey = by - ay;
+    f32 d = in_abs((x - ax) * ey - (y - ay) * ex) / in_len(ex, ey) - h;
+    return in_max(in_max(d, in_max(-y, y - 1)), in_max(x0 - x, x - x1));
+}
+
+static f32 in_glyph(char ch, f32 x, f32 y, f32 h) {
+    f32 w = in_glyph_w(ch, h), s = 2 * h, m = w / 2, d = 1e9f;
+    f32 c = 0.27f, k = h * 1.12f;                    /* k: a slanted stroke's half width along the line it stands on */
+    switch (ch) {
     case 'T':
-        return in_min(in_seg(x, y, l, t, r, t), in_seg(x, y, m, t, m, b));
+        return in_min(in_box(x, y, 0, 0, w, s), in_box(x, y, m - h, 0, m + h, 1));
     case 'H':
-        d = in_min(in_seg(x, y, l, t, l, b), in_seg(x, y, r, t, r, b));
-        return in_min(d, in_seg(x, y, l, 0.5f, r, 0.5f));
+        d = in_min(in_box(x, y, 0, 0, s, 1), in_box(x, y, w - s, 0, w, 1));
+        return in_min(d, in_box(x, y, 0, 0.5f - h, w, 0.5f + h));
     case 'I':
-        return in_seg(x, y, l, t, l, b);
+        return in_box(x, y, 0, 0, s, 1);
     case 'E':
-        d = in_min(in_seg(x, y, l, t, l, b), in_seg(x, y, l, t, r, t));
-        d = in_min(d, in_seg(x, y, l, 0.5f, r - 0.07f, 0.5f));
-        return in_min(d, in_seg(x, y, l, b, r, b));
+        d = in_min(in_box(x, y, 0, 0, s, 1), in_box(x, y, 0, 0, w, s));
+        d = in_min(d, in_box(x, y, 0, 0.5f - h, w - 0.1f, 0.5f + h));
+        return in_min(d, in_box(x, y, 0, 1 - s, w, 1));
     case 'M':
-        d = in_min(in_seg(x, y, l, b, l, t), in_seg(x, y, l, t, m, 0.7f));
-        d = in_min(d, in_seg(x, y, m, 0.7f, r, t));
-        return in_min(d, in_seg(x, y, r, t, r, b));
-    case 'W':
-        d = in_min(in_seg(x, y, l, t, 0.29f * w, b), in_seg(x, y, 0.29f * w, b, m, t + 0.12f));
-        d = in_min(d, in_seg(x, y, m, t + 0.12f, 0.71f * w, b));
-        return in_min(d, in_seg(x, y, 0.71f * w, b, r, t));
-    case 'A': {
-        f32 by = 0.66f, bx = l + (m - l) * (b - by) / (b - t);
-        d = in_min(in_seg(x, y, l, b, m, t), in_seg(x, y, m, t, r, b));
-        return in_min(d, in_seg(x, y, bx, by, w - bx, by));
+        d = in_min(in_box(x, y, 0, 0, s, 1), in_box(x, y, w - s, 0, w, 1));
+        d = in_min(d, in_max(in_slant(x, y, k, 0, m, 0.8f, h, 0, m), y - 0.8f - k));
+        return in_min(d, in_max(in_slant(x, y, w - k, 0, m, 0.8f, h, m, w), y - 0.8f - k));
+    case 'W': {
+        f32 a = 0.285f * w, b = 0.715f * w;
+        d = in_min(in_slant(x, y, k, 0, a, 1, h, 0, a), in_slant(x, y, a, 1, m, 0, h, a, m));
+        d = in_min(d, in_slant(x, y, m, 0, b, 1, h, m, b));
+        return in_min(d, in_slant(x, y, b, 1, w - k, 0, h, b, w));
     }
-    case 'D': {
-        f32 rd = 0.5f - h, xc = r - rd;
-        d = in_min(in_seg(x, y, l, t, l, b), in_seg(x, y, l, t, xc, t));
-        d = in_min(d, in_seg(x, y, l, b, xc, b));
-        return in_min(d, in_arc(x, y, xc, 0.5f, rd, -IN_TAU / 4, IN_TAU / 4));
-    }
-    case 'U':
-        d = in_min(in_seg(x, y, l, t, l, b - rr), in_seg(x, y, r, t, r, b - rr));
-        return in_min(d, in_arc(x, y, m, b - rr, rr, 0, IN_TAU / 2));
+    case 'A':                                        /* two stems under a cut top, a bar between them */
+        d = in_max(in_cut_ring(x - m, y - 1, m, 1, c, s), y - 1);
+        return in_min(d, in_box(x, y, h, 0.58f, w - h, 0.58f + 0.85f * s));
+    case 'D':                                        /* a stem, and a bowl that runs straight into it */
+        d = in_max(in_cut_ring(x - (w - 1), y - 0.5f, 1, 0.5f, c, s), -x);
+        return in_min(d, in_box(x, y, 0, 0, s, 1));
+    case 'U':                                        /* two stems over a cut foot */
+        return in_max(in_cut_ring(x - m, y, m, 1, c, s), -y);
     case 'O':
-        d = in_min(in_arc(x, y, m, t + rr, rr, IN_TAU / 2, IN_TAU), in_arc(x, y, m, b - rr, rr, 0, IN_TAU / 2));
-        d = in_min(d, in_seg(x, y, l, t + rr, l, b - rr));
-        return in_min(d, in_seg(x, y, r, t + rr, r, b - rr));
-    case 'G':
-        d = in_min(in_arc(x, y, m, t + rr, rr, IN_TAU / 2, IN_TAU * 0.875f), in_arc(x, y, m, b - rr, rr, 0, IN_TAU / 2));
-        d = in_min(d, in_seg(x, y, l, t + rr, l, b - rr));
-        d = in_min(d, in_seg(x, y, r, 0.54f, r, b - rr));
-        return in_min(d, in_seg(x, y, r, 0.54f, m + 0.04f, 0.54f));
+        return in_cut_ring(x - m, y - 0.5f, m, 0.5f, c, s);
+    case 'G': {                                      /* an O opened at the right, a bar to its middle */
+        f32 top = 0.5f - h + 0.05f;
+        d = in_max(in_cut_ring(x - m, y - 0.5f, m, 0.5f, c, s), -in_box(x, y, m, 0.5f - h - 0.16f, w + 1, top));
+        return in_min(d, in_box(x, y, m - 0.02f, top, w, top + s));
+    }
     }
     return d;
 }
@@ -425,8 +436,8 @@ static void in_prepare(int w, int h) {
     in_th = plat_alloc(b * 2);
     in_r = plat_alloc(b * 2);
     in_orb = plat_alloc(b * 2);
-    in_layout(&in_made, "MADE WITH", in_cx, 0.024f * in_U, 0.075f, 0.017f * in_U, in_cy + 0.508f * in_U);
-    in_layout(&in_word, "TOUGH", in_cx, 0.088f * in_U, 0.1f, 0.04f * in_U, in_cy + 0.572f * in_U);
+    in_layout(&in_made, "MADE WITH", in_cx, 0.022f * in_U, 0.07f, 0.02f * in_U, in_cy + 0.506f * in_U);
+    in_layout(&in_word, "TOUGH", in_cx, 0.09f * in_U, 0.105f, 0.042f * in_U, in_cy + 0.572f * in_U);
     in_tx0 = (int)clamp64((int)(in_cx - 0.46f * in_U), 0, w); in_tx1 = (int)clamp64((int)(in_cx + 0.46f * in_U), 0, w);
     in_ty0 = (int)clamp64((int)(in_made.top - 3), 0, h);
     in_ty1 = (int)clamp64((int)(in_word.top + in_word.cap * 1.5f) + 3, 0, h);
@@ -644,7 +655,7 @@ static InRgb in_letters(const InFrame *f, InRgb col, int x, int y) {
         if (py > t->top - 2 && py < t->top + t->cap + 2) {
             for (int i = 0; i < t->n; i++) {
                 if (t->s[i] == ' ' || px < t->x[i] - 2 || px > t->x[i] + t->w[i] + 2) continue;
-                f32 d = in_glyph(t->s[i], (px - t->x[i]) / t->cap, (py - t->top) / t->cap, t->hw) - t->hw;
+                f32 d = in_glyph(t->s[i], (px - t->x[i]) / t->cap, (py - t->top) / t->cap, t->hw);
                 col = in_ink(col, d * t->cap, IN_STEEL, 1, 0.95f * f->ma);
             }
             f32 gap = 0.03f * in_U, len = 0.1f * in_U * f->ma, thick = in_max(0.0016f * in_U, 0.6f), my = t->top + t->cap / 2;
@@ -659,7 +670,7 @@ static InRgb in_letters(const InFrame *f, InRgb col, int x, int y) {
         if (f->ta[i] <= 0 || px < t->x[i] - 2 || px > t->x[i] + t->w[i] + 2) continue;
         f32 v = (py - t->top) / t->cap - f->ts[i];                       /* each letter rises into its place */
         if (v < -0.05f || v > 1.05f) continue;
-        f32 d = in_glyph(t->s[i], (px - t->x[i]) / t->cap, v, t->hw) - t->hw;
+        f32 d = in_glyph(t->s[i], (px - t->x[i]) / t->cap, v, t->hw);
         f32 a = in_sat(0.5f - d * t->cap) * f->ta[i];
         if (a <= 0) continue;
         InRgb c = in_mix(IN_BRASS_HI, IN_BRASS_L, in_sat(v * 1.25f));
