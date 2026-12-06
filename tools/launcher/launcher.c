@@ -489,7 +489,11 @@ static void scan(void) {
         sort(list + nexamples, nlist - nexamples);
     }
     for (int i = 0; i < nold; i++)                   /* gone from the list: freed, unless still busy */
-        if (old[i] && old[i] != build_of && old[i] != run_of) { log_free(&old[i]->log); plat_free(old[i], sizeof(Project)); }
+        if (old[i] && old[i] != build_of && old[i] != run_of) {
+            log_free(&old[i]->log);
+            image_free(old[i]->pic); image_free(old[i]->shown[0]); image_free(old[i]->shown[1]);
+            plat_free(old[i], sizeof(Project));
+        }
     nproj = nlist;
     for (int i = 0; i < nproj; i++) proj[i] = list[i];
     sel = nproj ? 0 : -1;
@@ -1059,7 +1063,7 @@ static void pic_check(Project *p) {
     if (!t || t == p->pic_t) return;
     p->pic_t = t;
     Image *a = bmp_image(p->shot, 0, 0);
-    if (a) p->pic = a;                               /* never drawn itself: the copies below are */
+    if (a) { image_free(p->pic); p->pic = a; }       /* never drawn itself: the copies below are */
 }
 
 /* src at w x h: averaged down, or smoothly up (bilinear); darkened if dim */
@@ -1118,6 +1122,7 @@ static void picture(Project *p, int slot, int x, int y, int w, int h, int dim) {
     rrect(x - R(1), y - R(1), w + R(2), h + R(2), R(7), 0x2A2F3A);
     if (p->pic && w > 0 && h > 0) {
         if (!p->shown[slot] || p->shown_w[slot] != w || p->shown_h[slot] != h || p->shown_dim[slot] != dim || p->shown_t[slot] != p->pic_t) {
+            image_free(p->shown[slot]);                  /* last drawn in a frame already shown */
             p->shown[slot] = scaled_copy(p->pic, w, h, dim);
             p->shown_w[slot] = w; p->shown_h[slot] = h; p->shown_dim[slot] = dim; p->shown_t[slot] = p->pic_t;
         }

@@ -291,7 +291,7 @@ Sizes are in points. `R(v)` turns points into pixels by the screen's scale.
   - **when the build failed**, the picture darkened and a card on `#160B0D`: "Build failed" in red,
     a plain sentence on what to do, and the first error's line, which opens the file at that line.
 - **The last frame** is the game's own: the launcher starts it with `--lastframe=<file>` and the
-  engine writes a 480-pixel-wide copy of its frame there every 10 s and on the way out (see
+  engine writes a 960-pixel-wide copy of its frame there every 10 s and on the way out (see
   `engine/core.c`). The file lives in the launcher's own folder (`shots/`), never in a game's. It is
   drawn at the size shown, averaged down or smoothly up, never stretched by the GPU.
 - **Keys**: Enter plays the selected game (building first if it must), B builds, R runs, L shows the
