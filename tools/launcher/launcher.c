@@ -1623,6 +1623,7 @@ static void draw(void) {
 }
 
 int tough_main(void) {
+    tough_intro = 0;                                 /* a tool: it opens at once */
     int r = tough_run("Tough Launcher", 600, 390, init, update, draw);
     if (run_p) proc_stop(run_p);                     /* nothing of ours left behind */
     if (build_p) proc_stop(build_p);

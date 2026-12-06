@@ -307,6 +307,45 @@ static void lastframe_save(void) {
     plat_write_file(lastframe, b, size);
 }
 
+/* The intro, before the game's init: the main loop's own way of stepping and drawing, with nothing of the
+ * game's in it - tough_ticks stays 0 for the game. 0: the window was closed (or Esc) while it played. */
+static int play_intro(void) {
+    i64 last = plat_now_us(), acc = 0, next_frame = last;
+    int scale = tough_pixel_scale, render = tough_render_scale;
+    tough_pixel_scale = 1;                               /* at the window's own pixels, whatever the game draws at */
+    tough_render_scale = 100;
+    intro_start();
+    for (int on = 1; on;) {
+        if (!plat_pump() || quit_asked || (tough_esc_quits && key_down(KEY_ESC))) return 0;
+        if (!sync_size()) { plat_sleep_ms(10); last = plat_now_us(); continue; }
+        i64 now = plat_now_us();
+        acc += now - last;
+        last = now;
+        if (acc > 200000) acc = 200000;
+        while (on && acc >= TOUGH_STEP_US) {
+            on = intro_update();
+            audio_step();
+            input_clear_hits();                          /* what is pressed meanwhile is not the game's */
+            acc -= TOUGH_STEP_US;
+        }
+        tough_alpha = acc * FX / TOUGH_STEP_US;
+        intro_draw();
+        gfx_flush();
+        plat_present();
+        if (tough_fps_limit > 0) {
+            next_frame += 1000000 / tough_fps_limit;
+            i64 t = plat_now_us();
+            if (next_frame < t - 100000) next_frame = t;
+            wait_until(next_frame);
+        }
+    }
+    tough_alpha = 0;
+    tough_pixel_scale = scale;                           /* the game's own again */
+    tough_render_scale = render;
+    sync_size();
+    return 1;
+}
+
 int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, tough_fn draw) {
     tough_shot = plat_has_arg("--shot");
     const char *fps_arg = plat_arg("--fps=");
@@ -321,6 +360,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
     audio_init();                                               /* sound out, if there is a device (or --wav=, a test) */
     gfx_init(w, h);
     sync_size();
+    if (tough_intro && !tough_shot && !play_intro()) { audio_close(); return 0; }
     init();
     gfx_flush();
     int live = plat_has_arg("--live");                   /* --shot --live: real-time run, then screenshot */

@@ -77,7 +77,7 @@ build_one() {   # $1 source, $2 target (macos-arm64 or macos-x64), $3 output fil
     "$@" -O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin \
         -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" \
         "$root/engine/base.c" "$root/engine/core.c" "$root/engine/gfx.c" "$root/engine/g3d.c" \
-        "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" \
+        "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" "$root/engine/intro.c" \
         "$root/engine/platform_macos.c" "$root/engine/gpu_metal.c" "$s" \
         -lSystem -Wl,-dead_strip -o "$o"
 }

@@ -109,7 +109,7 @@ for abi in $(echo "$abis" | tr ',' ' '); do
     "$llvm/clang" -O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden \
         -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" -shared \
         "$root/engine/base.c" "$root/engine/core.c" "$root/engine/gfx.c" "$root/engine/g3d.c" \
-        "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" \
+        "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" "$root/engine/intro.c" \
         "$root/engine/platform_android.c" "$root/engine/gpu_none.c" "$src" \
         -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
         -Wl,-soname,"lib$lib.so" -landroid -lc -ldl -o "$work/symbols/$abi/lib$lib.so"

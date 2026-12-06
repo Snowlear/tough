@@ -28,7 +28,7 @@ function Build-One($src, $target) {
     $src = if ([IO.Path]::IsPathRooted($src)) { $src } else { Join-Path $root $src }
     $name = if ($Name) { $Name } else { [IO.Path]::GetFileNameWithoutExtension($src) }
     $dir = if ($OutDir) { Join-Path $OutDir $target } else { Join-Path $root "build\$target" }
-    $engine = "base", "core", "gfx", "g3d", "phys", "text", "audio" | ForEach-Object { Join-Path $root "engine\$_.c" }
+    $engine = "base", "core", "gfx", "g3d", "phys", "text", "audio", "intro" | ForEach-Object { Join-Path $root "engine\$_.c" }
     $common = "-O3", "-std=c11", "-ffreestanding", "-nostdlib", "-fno-stack-protector", "-fno-builtin",
               "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", (Join-Path $root "engine")
     if ($target -like "windows-*") {
