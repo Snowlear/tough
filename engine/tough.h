@@ -267,6 +267,7 @@ void  g3d_add_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 
 int   g3d_static_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength);
 void  g3d_static_lights_clear(void);
 void  g3d_static_lights_scale(f32 k);
+void  g3d_static_light_scale(int id, f32 k);         /* one of them: 0 off (a lamp knocked down), 1 as given */
 extern int tough_light_grid;
 extern int g3d_grid_lights;                          /* the last frame's lights in the grid */
 /* The scene's light beyond white (D3D11): kept in a float target and rolled off smoothly to the screen's at the

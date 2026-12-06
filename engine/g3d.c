@@ -219,6 +219,7 @@ static inline f32 lg_abs(f32 v) { return v < 0 ? -v : v; }
 static inline f32 lg_min(f32 a, f32 b) { return a < b ? a : b; }
 static inline f32 lg_max(f32 a, f32 b) { return a > b ? a : b; }
 static DynLight *st_lights;
+static f32 *st_k;                                            /* each one's own scale */
 static int nst, st_cap, st_dirty;
 static f32 st_scale = 1, st_maxr;
 #define ST_BUCKET 256.0f                                     /* the kept lights by square of the ground */
@@ -236,18 +237,26 @@ int g3d_static_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32
         int cap = st_cap ? st_cap * 2 : 1024;
         DynLight *n = plat_alloc(sizeof *n * (usize)cap);
         if (!n) return -1;
-        if (st_lights) { mem_copy(n, st_lights, sizeof *n * (usize)nst); plat_free(st_lights, sizeof *n * (usize)st_cap); }
+        f32 *k = plat_alloc(sizeof(f32) * (usize)cap);
+        if (!k) return -1;
+        if (st_lights) {
+            mem_copy(n, st_lights, sizeof *n * (usize)nst); plat_free(st_lights, sizeof *n * (usize)st_cap);
+            mem_copy(k, st_k, sizeof(f32) * (usize)nst); plat_free(st_k, sizeof(f32) * (usize)st_cap);
+        }
         st_lights = n;
+        st_k = k;
         st_cap = cap;
     }
     light_set(&st_lights[nst], x, y, z, dx, dy, dz, range, cos_in, cos_out, color, strength);
     if (range > st_maxr) st_maxr = range;
+    st_k[nst] = 1;
     st_dirty = 1;
     return nst++;
 }
 
 void g3d_static_lights_clear(void) { nst = 0; st_maxr = 0; st_dirty = 1; }
 void g3d_static_lights_scale(f32 k) { st_scale = k > 0 ? k : 0; }
+void g3d_static_light_scale(int id, f32 k) { if (id >= 0 && id < nst) st_k[id] = k > 0 ? k : 0; }
 
 static void st_index(void) {                                 /* the kept lights by bucket, once they changed */
     if (st_start) { plat_free(st_start, sizeof(i32) * (usize)(st_cells + 1)); plat_free(st_items, sizeof(i32) * (usize)st_cap); }
@@ -289,11 +298,12 @@ static void st_index(void) {                                 /* the kept lights 
 static i32 cand[CAND_MAX];
 static f32 cand_d[CAND_MAX];
 static int ncand;
-static const DynLight *cand_light(int c, f32 *k) { *k = c < 0 ? 1 : st_scale; return c < 0 ? &dyn_lights[-1 - c] : &st_lights[c]; }
+static const DynLight *cand_light(int c, f32 *k) { *k = c < 0 ? 1 : st_scale * st_k[c]; return c < 0 ? &dyn_lights[-1 - c] : &st_lights[c]; }
 static void cand_add(int c, f32 cx, f32 cy, f32 cz, f32 reach, const f32 V2[3]) {
     if (ncand >= CAND_MAX) return;
     f32 k;
     const DynLight *l = cand_light(c, &k);
+    if (k <= 0) return;                                          /* off */
     f32 rx = l->x - cx, ry = l->y - cy, rz = l->z - cz;
     if (lg_abs(rx) > reach + l->range || lg_abs(rz) > reach + l->range) return;
     if (V2[0] * rx + V2[1] * ry + V2[2] * rz + l->range < 0) return;          /* all behind the eye */
@@ -403,7 +413,8 @@ static void pick_lights(GpuParams *p) {
         for (int i = 0; i < ncand && ndyn < LIGHT_CANDIDATES && i < G3D_LIGHTS * 2; i++)
             if (cand[i] >= 0) {
                 DynLight l = st_lights[cand[i]];
-                l.r *= st_scale; l.g *= st_scale; l.b *= st_scale;
+                f32 k = st_scale * st_k[cand[i]];
+                l.r *= k; l.g *= k; l.b *= k;
                 dyn_lights[ndyn++] = l;
             }
     }
