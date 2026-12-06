@@ -267,9 +267,10 @@ int tough_esc_quits = 1, tough_paused, tough_gpu_key = 1;
 static int quit_asked;
 void tough_quit(void) { quit_asked = 1; }
 
-/* --lastframe=PATH: every 20 seconds and on the way out, a small copy of the frame - at most 480 pixels wide,
- * each pixel the mean of those under it, a 24-bit BMP - written to PATH, so that a launcher can show what was
- * played last (a crash still leaves the one before). Nothing at all when it is not asked for. */
+/* --lastframe=PATH: every 10 seconds and on the way out, a small copy of the frame - at most 480 pixels wide,
+ * each pixel the mean of up to 2 x 2 of those under it, a 24-bit BMP - written to PATH, so that a launcher can
+ * show what was played last (a crash or a stop from outside still leaves one at most 10 s old). Nothing at all
+ * when it is not asked for. */
 static char lastframe[1024];
 static void lastframe_save(void) {
     static u8 *b;
@@ -294,8 +295,9 @@ static void lastframe_save(void) {
         for (int x = 0; x < w; x++) {
             int x0 = (int)((i64)x * gfx_w / w), x1 = (int)max64((i64)(x + 1) * gfx_w / w, x0 + 1);
             u32 r = 0, g = 0, bl = 0, n = 0;
-            for (int yy = y0; yy < y1; yy++)
-                for (int xx = x0; xx < x1; xx++) {
+            int sy = (int)max64((y1 - y0) / 2, 1), sx = (int)max64((x1 - x0) / 2, 1);   /* a few, not all: cheap */
+            for (int yy = y0; yy < y1; yy += sy)
+                for (int xx = x0; xx < x1; xx += sx) {
                     u32 c = gfx_fb[yy * gfx_w + xx];
                     r += c >> 16 & 255; g += c >> 8 & 255; bl += c & 255; n++;
                 }
@@ -335,7 +337,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
         while (k > 0 && lastframe[k - 1] == ' ') k--;
         lastframe[k] = 0;
     }
-    i64 lastframe_t = plat_now_us() - 15000000;         /* the first after 5 s */
+    i64 lastframe_t = plat_now_us() - 5000000;          /* the first after 5 s */
     i64 last = plat_now_us(), acc = 0, fps_t = last, next_frame = last;
     int frames = 0;
     i64 steps = 0;                                       /* update steps run, paused or not */
@@ -370,7 +372,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
             frames = 0;
             fps_t = now;
         }
-        if (lastframe[0] && now - lastframe_t >= 20000000) { lastframe_save(); lastframe_t = now; }
+        if (lastframe[0] && now - lastframe_t >= 10000000) { lastframe_save(); lastframe_t = now; }
         if (tough_shot && steps >= shot_at + shot_k * shot_gap) {
             if (shot_n == 1) gfx_save_bmp("tough_shot.bmp");
             else {
