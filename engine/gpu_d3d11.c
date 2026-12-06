@@ -152,7 +152,7 @@ static const char shader_src[] =
     "float4 vsshadow1(MV v) : SV_Position { return shadow_pos(v, 1); }\n"
     "MO vs3d(MV v) { MO o; float3 pos = v.pos, wn = float3(0, 1, 0);\n"
     "  o.wpos = v.pos + v.wd.xyz; o.wave = float2(0, 0); o.mat = v.wd.w;\n"
-    "  if (v.wd.w > 0.5) { float3 w = waves(o.wpos.xz, time) * v.uv.x;\n"
+    "  if (v.wd.w > 0.5 && v.wd.w < 1.5) { float3 w = waves(o.wpos.xz, time) * v.uv.x;\n"
     "    pos.y += w.x; o.wpos.y += w.x; wn = normalize(float3(-w.y, 1, -w.z)); o.wave = float2(w.x / 0.3, v.uv.y); }\n"
     "  float4 p = float4(pos, 1);\n"
     "  float3 vp = float3(dot(v.r0, p), dot(v.r1, p), dot(v.r2, p));\n"
