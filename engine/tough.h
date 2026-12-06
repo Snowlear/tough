@@ -361,6 +361,7 @@ extern int tough_prefetch_us;                        /* each frame up to this lo
 extern int tough_shadow_size;                        /* texels across each of the sun's two shadow cascades: 1024, 2048 (default), 4096 */
 extern int tough_wireframe;                          /* 1: the 3D drawn as its triangles' edges (GPU; a test) */
 extern int gpu_draw_calls;                           /* draw calls the GPU was given for the last frame */
+extern int gpu_atlas_fill;                           /* how full the 2D pictures' atlas is, % of its rows (D3D11; else 0) */
 
 typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVertex;    /* color: RGBA8 */
 /* light.w: 0 untextured, else the texture's tiles_x; scale.w: its tiles_y */

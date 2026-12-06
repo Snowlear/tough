@@ -905,7 +905,7 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     upload_deferred_last = upload_deferred;
     upload_deferred = 0;
     upload_spent = 0;
-    if (atlas_over) { atlas_over = 0; atlas_x = atlas_y = atlas_row = 0; atlas_gen++; }   /* it ran out: started over */
+    if (atlas_over) { atlas_over = 0; atlas_x = atlas_y = atlas_row = 0; atlas_gen++; gpu_atlas_fill = 0; }   /* it ran out: started over */
     static int last_msaa = -1;
     if (last_msaa != tough_msaa) { last_msaa = tough_msaa; rt_w = -1; }      /* changed: the targets again */
     int want = tough_hdr > 0 && (p->hdr[0] > 1.01f || p->hdr[1] > 1.01f || p->lg[3] > 0);   /* by day nothing is beyond
@@ -1227,6 +1227,7 @@ int gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1) {
         Box b = {(u32)img->gpu_x, (u32)img->gpu_y, 0, (u32)(img->gpu_x + img->w), (u32)(img->gpu_y + img->h), 1};
         M(ctx, CTX_UpdateSub, void, void *, u32, const Box *, const void *, u32, u32)(ctx, atlas_tex, 0, &b, img->px, (u32)img->w * 4, 0);
         img->gpu_ok = atlas_gen;
+        gpu_atlas_fill = (atlas_y + atlas_row) * 100 / ATLAS;
     }
     *u0 = (f32)img->gpu_x / ATLAS;
     *v0 = (f32)img->gpu_y / ATLAS;

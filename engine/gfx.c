@@ -17,6 +17,7 @@ typedef u32 v8u __attribute__((ext_vector_type(8), aligned(4)));   /* 8 pixels, 
 
 u32 *gfx_fb;
 int gfx_w, gfx_h;
+int gpu_atlas_fill;                  /* the GPU's code keeps it (tough.h) */
 
 typedef struct { void (*exec)(const Band *, const void *); i32 ymin, ymax; u32 off; } Cmd;
 
