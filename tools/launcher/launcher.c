@@ -4,16 +4,22 @@
  *
  * It is a Tough program itself, drawn by the engine; what it needs from the system beyond that (other
  * programs, folders, the clipboard) is in sys_*.c. Build it once:
- *   ./build.sh tools/launcher/launcher.c --app --name "Tough Launcher"
+ *   ./build.sh tools/launcher/launcher.c --app --name "Tough Launcher"      (macOS)
+ *   .\tools\launcher\build.ps1                                            (Windows: ToughLauncher.exe)
  * It finds the engine it was built from (the folder with build.sh above it), its examples, the games
  * around it (a folder whose src/main.c calls tough_run, up to two folders away from the engine's), and
  * the game folders added with its button.
- * A game is built with the engine's build.sh into the game's own build/ folder and run from the game's
- * folder, so its files (assets/...) are found. Settings: ~/Library/Application Support/Tough Launcher. */
+ * A game is built with the engine's build.sh (on Windows build.ps1) into the game's own build/ folder and run
+ * from the game's folder, so its files (assets/...) are found. Settings: sys_config_dir() - on macOS
+ * ~/Library/Application Support/Tough Launcher, on Windows %APPDATA%\Tough Launcher - in launcher.txt. */
 #include "tough.h"
 #include "sys.h"
 #if defined(__APPLE__)
 #include "sys_macos.c"
+#define SYS_TARGET(x64) ((x64) ? "macos-x64" : "macos-arm64")
+#elif defined(_WIN32)
+#include "sys_windows.c"
+#define SYS_TARGET(x64) ((x64) ? "windows-x64" : "windows-arm64")
 #endif
 
 #define MAXP 256
@@ -29,7 +35,12 @@ enum { T_EXAMPLES, T_GAMES, T_ADD, T_BUILD_RUN, T_BUILD, T_RUN, T_STOP, T_FINDER
        T_BUSY, T_NO_START, T_CODE, T_SIGNAL, T_NONE, T_BUILD_STOPPED, T_COUNT };
 
 static const char *const words_en[T_COUNT] = {
-    "EXAMPLES", "GAMES", "+  Add a game folder", "Build and run", "Build", "Run", "Stop", "Show in Finder",
+    "EXAMPLES", "GAMES", "+  Add a game folder", "Build and run", "Build", "Run", "Stop",
+#if defined(_WIN32)
+    "Show in Explorer",
+#else
+    "Show in Finder",
+#endif
     "Terminal", "Copy log", "Clear", "Remove from list", "Refresh", "Ready", "Building", "Running",
     "Build finished", "Build failed", "exited", "stopped", "crashed", "No src/main.c in that folder",
     "Choose the folder of a game made with Tough", "Choose the Tough folder (the one with build.sh and engine/)",
@@ -41,7 +52,12 @@ static const char *const words_en[T_COUNT] = {
 
 static const char *const words_tr[T_COUNT] = {
     "ÖRNEKLER", "OYUNLAR", "+  Oyun klasörü ekle", "Derle ve çalıştır", "Derle", "Çalıştır", "Durdur",
-    "Finder'da göster", "Terminal", "Günlüğü kopyala", "Temizle", "Listeden kaldır", "Yenile", "Hazır",
+#if defined(_WIN32)
+    "Dosya Gezgini'nde göster",
+#else
+    "Finder'da göster",
+#endif
+    "Terminal", "Günlüğü kopyala", "Temizle", "Listeden kaldır", "Yenile", "Hazır",
     "Derleniyor", "Çalışıyor", "Derleme tamam", "Derleme başarısız", "kapandı", "durduruldu", "çöktü",
     "Bu klasörde src/main.c yok", "Tough ile yapılmış bir oyunun klasörünü seç",
     "Tough klasörünü seç (build.sh ve engine/ olan)", "Tough motoru bulunamadı",
@@ -239,9 +255,9 @@ static void log_say(Log *g, int kind, const char *a, const char *b, const char *
     log_line(g, s, kind);
 }
 
-/* "/path/file.c:12:5: error: ..." -> the file, the line, the column */
+/* "/path/file.c:12:5: error: ..." (or "C:\path\file.c:...") -> the file, the line, the column */
 static int location(const char *s, char *file, usize cap, int *line, int *col) {
-    if (s[0] != '/') return 0;
+    if (s[0] != '/' && !(s[0] && s[1] == ':' && (s[2] == '\\' || s[2] == '/'))) return 0;
     for (int i = 1; s[i]; i++) {
         if (s[i] != ':' || s[i + 1] < '0' || s[i + 1] > '9') continue;
         int j = i + 1, l = 0, c = 0;
@@ -426,8 +442,11 @@ static void scan(void) {
 }
 
 static void exe_of(const Project *p, char *d, usize cap) {
-    join(d, cap, p->out, target_x64 ? "macos-x64" : "macos-arm64");
+    join(d, cap, p->out, SYS_TARGET(target_x64));
     join(d, cap, d, p->name);
+#if defined(_WIN32)
+    scat(d, cap, ".exe");
+#endif
     if (make_app) {
         scat(d, cap, ".app/Contents/MacOS/");
         scat(d, cap, p->name);
@@ -456,15 +475,25 @@ static void start_build(Project *p, int then_run) {
     if (build_p) { say(W_(T_BUSY)); return; }
     if (run_p && run_of == p) stop_running();      /* its program is about to be replaced */
     char script[1100];
+#if defined(_WIN32)
+    join(script, sizeof script, root, "build.ps1");
+    const char *argv[] = {"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, p->src,
+                          "-Target", SYS_TARGET(target_x64), "-OutDir", p->out, "-Name", p->name, 0};
+    char cmd[1200] = "> .\\build.ps1 ";
+    scat(cmd, sizeof cmd, shown(p->src));
+    if (!target_x64) scat(cmd, sizeof cmd, " -Target windows-arm64");
+    if (!p->example) { scat(cmd, sizeof cmd, " -OutDir "); scat(cmd, sizeof cmd, shown(p->out)); }
+#else
     join(script, sizeof script, root, "build.sh");
-    const char *argv[] = {"/bin/bash", script, p->src, "--target", target_x64 ? "macos-x64" : "macos-arm64",
+    const char *argv[] = {"/bin/bash", script, p->src, "--target", SYS_TARGET(target_x64),
                           "--out", p->out, "--name", p->name, make_app ? "--app" : 0, 0};
-    p->errors = p->warnings = 0;
     char cmd[1200] = "$ ./build.sh ";
     scat(cmd, sizeof cmd, shown(p->src));
     if (target_x64) scat(cmd, sizeof cmd, " --target macos-x64");
     if (!p->example) { scat(cmd, sizeof cmd, " --out "); scat(cmd, sizeof cmd, shown(p->out)); }
     if (make_app) scat(cmd, sizeof cmd, " --app");
+#endif
+    p->errors = p->warnings = 0;
     log_say(&p->log, K_CMD, cmd, 0, 0);
     p->log.scroll = 0;
     build_p = proc_start(argv, p->dir);
@@ -1038,10 +1067,12 @@ static void main_panel(int x, int y, int w, int h) {
     const char *rl[] = {"GPU", "CPU", W_(T_NO_GPU)};
     c = choice(ox, oy, oh, rl, 3, renderer, &end);
     if (c >= 0 && c != renderer) { renderer = c; save_config(); }
+#if defined(__APPLE__)                               /* a .app bundle: a Mac's own */
     ox = end + R(18);
     const char *al[] = {W_(T_APP)};
     c = choice(ox, oy, oh, al, 1, make_app ? 0 : -1, &end);
     if (c == 0) { make_app = !make_app; save_config(); }
+#endif
 
     int ty = oy + oh + R(14), th = R(26), tx = cx + cw;   /* the tools, from the right */
     const char *tools[5] = {W_(T_CLEAR), W_(T_COPY), W_(T_TERMINAL), W_(T_FINDER), p->added ? W_(T_REMOVE) : 0};
@@ -1152,17 +1183,27 @@ static void init(void) {
     tough_gpu_key = 0;
     tough_vsync = 1;
     tough_set_fps_limit(60);
+#if defined(_WIN32)
+    ui_font = font_open("C:/Windows/Fonts/SegUIVar.ttf");    /* Segoe UI, variable: its bold at any weight */
+    ui_bold = ui_font ? font_style(ui_font, 640, 0, 0) : 0;
+    if (!ui_font) { ui_font = font_open("C:/Windows/Fonts/segoeui.ttf"); ui_bold = font_open("C:/Windows/Fonts/segoeuib.ttf"); }
+    if (!ui_bold) ui_bold = ui_font;
+    mono = font_open("C:/Windows/Fonts/CascadiaMono.ttf");
+    if (!mono) mono = font_open("C:/Windows/Fonts/consola.ttf");
+    target_x64 = 1;                                      /* until the settings say otherwise */
+#else
     ui_font = font_open("/System/Library/Fonts/SFNS.ttf");
     if (!ui_font) ui_font = font_open("/System/Library/Fonts/Supplemental/Arial.ttf");
     ui_bold = ui_font ? font_style(ui_font, 640, 0, 0) : 0;
     if (!ui_bold) ui_bold = ui_font;
     mono = font_open("/System/Library/Fonts/SFNSMono.ttf");
     if (!mono) mono = font_open("/System/Library/Fonts/Menlo.ttc");
+#endif
     if (!mono) mono = ui_font;
     u = sys_ui_scale();
     backdrop_init();
 
-    join(cfg_dir, sizeof cfg_dir, sys_home(), "Library/Application Support/Tough Launcher");
+    scpy(cfg_dir, sizeof cfg_dir, sys_config_dir());
     join(cfg_path, sizeof cfg_path, cfg_dir, "launcher.txt");
     char engine[1024] = "";
     load_config(engine, sizeof engine);

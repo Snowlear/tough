@@ -1,6 +1,6 @@
 /* What Tough Launcher needs from the system beyond the engine: other programs run with their output on a
- * pipe, folders listed, a few things handed to the desktop (the Finder, an editor, the clipboard). One file
- * per system implements it: sys_macos.c. */
+ * pipe, folders listed, a few things handed to the desktop (the file manager, an editor, the clipboard). One
+ * file per system implements it: sys_macos.c, sys_windows.c. Paths are UTF-8 with '/' between folders. */
 #ifndef TOUGH_LAUNCHER_SYS_H
 #define TOUGH_LAUNCHER_SYS_H
 #include "tough.h"
@@ -20,6 +20,7 @@ int   sys_list(const char *dir, void (*fn)(void *ctx, const char *name, int is_d
 int   sys_mkdirs(const char *path);                  /* the folder and those above it */
 const char *sys_home(void);
 const char *sys_exe_path(void);
+const char *sys_config_dir(void);                    /* where the launcher keeps its settings */
 f32   sys_ui_scale(void);                            /* screen pixels per point (2 on a Retina screen) */
 int   sys_time_of_day(void);                         /* seconds since local midnight */
 

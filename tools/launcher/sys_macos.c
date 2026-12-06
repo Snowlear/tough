@@ -191,6 +191,16 @@ const char *sys_exe_path(void) {
     return path;
 }
 
+const char *sys_config_dir(void) {
+    static char dir[1100];
+    if (!dir[0]) {
+        const char *h = sys_home(), *tail = "/Library/Application Support/Tough Launcher";
+        usize n = str_len(h), k = str_len(tail);
+        if (n + k < sizeof dir) { mem_copy(dir, h, n); mem_copy(dir + n, tail, k + 1); }
+    }
+    return dir;
+}
+
 f32 sys_ui_scale(void) {
     id screen = O(id)(mac_class("NSScreen"), S("mainScreen"));
     f64 s = screen ? O(f64)(screen, S("backingScaleFactor")) : 1;
