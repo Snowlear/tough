@@ -1020,4 +1020,5 @@ int gpu_readback(u32 *dst, int w, int h) {
 void gpu_mesh_prepare(Mesh *m) { (void)m; }
 int gpu_water_shade(void) { return 0; }
 int gpu_uploads_deferred(void) { return 0; }
+int gpu_light_grid(const GpuLightGrid *g) { (void)g; return 0; }   /* the nearest G3D_LIGHTS instead */
 int tough_upload_us = 6000;

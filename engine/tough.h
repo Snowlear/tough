@@ -256,6 +256,15 @@ void  g3d_fog_sky(u32 top, f32 horizon_y);
  * strength (1: as bright as the sun's direct light on a surface facing it). */
 #define G3D_LIGHTS 24
 void  g3d_add_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength);
+/* Lights a game keeps - a town's street lamps - given once (the same arguments; their id back), all scaled
+ * by g3d_static_lights_scale (0: off, by day). With D3D11 these and the frame's own are drawn per pixel, as many
+ * as reach it, through a grid of the lights round the eye (tough_light_grid: 0 off, 1..3 out to 150, 300,
+ * 600 m); elsewhere, and with the grid off, the nearest G3D_LIGHTS of both as before. */
+int   g3d_static_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength);
+void  g3d_static_lights_clear(void);
+void  g3d_static_lights_scale(f32 k);
+extern int tough_light_grid;
+extern int g3d_grid_lights;                          /* the last frame's lights in the grid */
 void  g3d_fog(u32 color, i64 start, i64 end);        /* distances in FX; beyond `end` nothing is drawn */
 /* Fog banks (GPU only): up to G3D_FOG_BANKS rectangles of the ground plane (world metres) where a game's
  * world ends; a point inside one is fogged by how deep in it is, all fog `ramp` metres in, as well as by its
@@ -353,7 +362,12 @@ typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4]
                  f32 sunc[4], skyz[4], skyh[4];          /* the sun's colour; the sky overhead, at the horizon */
                  f32 nl[4], lp[G3D_LIGHTS][4], ld[G3D_LIGHTS][4], lc[G3D_LIGHTS][4];
                  f32 fbank[G3D_FOG_BANKS][4], fbramp[4];   /* fog banks: x0, z0, x1, z1; the ramp */
-                 f32 fogt[4]; } GpuParams;               /* the fog's colour at the screen's top, w: where its own begins */
+                 f32 fogt[4];                            /* the fog's colour at the screen's top, w: where its own begins */
+                 f32 lg[4]; } GpuParams;                 /* the light grid: half its width (m), 1 / a cell, cells a side, lights */
+/* the frame's lights by cell of a grid round the eye: lights as 3 float4 each (view space: place, reach; the way
+ * it points, cos outer (< -1.5: all round); colour times strength, cos inner); per cell its first index and count */
+typedef struct { const f32 *lights; int nlights; const u32 *cells; int ncells; const u32 *idx; int nidx; } GpuLightGrid;
+int  gpu_light_grid(const GpuLightGrid *g);          /* this frame's; 0 given: whether the GPU draws one */
 typedef struct { const Mesh *mesh; GpuInstance inst; } GpuMeshCmd;
 void g3d_light_mask(GpuMeshCmd *c);                  /* which of the frame's lights reach it: into tint.w */
 /* A big mesh (ground, a town's quarter) is split on its first draw into parts, one per cell of a grid

@@ -71,7 +71,7 @@ static const char shader_src[] =
     "                           float ambient; float4 fog_color; float time; float sun; float shadows; float stexel;\n"
     "                           float4 vi0; float4 vi1; float4 vi2; float4 lightw;\n"
     "                           float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; float4 sunc; float4 skyz; float4 skyh;\n"
-    "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; float4 fbank[6]; float4 fbramp; float4 fogt; };\n"
+    "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; float4 fbank[6]; float4 fbramp; float4 fogt; float4 lg; };\n"
     "Texture2D atlas : register(t0);\n"
     "Texture2D screen : register(t1);\n"
     "SamplerState pt : register(s0);\n"
@@ -244,11 +244,27 @@ static const char shader_src[] =
     "    float spot = ld[i].w < -1.5 ? 1 : smoothstep(ld[i].w, lc[i].w, dot(-L, ld[i].xyz));\n"
     "    s += lc[i].rgb * att * spot * saturate(dot(n, L) * 0.5 + 0.5); }\n"
     "  return s; }\n"
+    /* the lights by cell of the ground round the eye: each lit per pixel, an inverse square to a quarter of its
+       reach, smoothly to nothing at its reach, its cone's edge soft; as many as reach the cell */
+    "Buffer<float4> glt : register(t8);\n"
+    "Buffer<uint2> gcell : register(t9);\n"
+    "Buffer<uint> gidx : register(t10);\n"
+    "float3 grid_lights(float3 P, float3 n) { float3 s = float3(0, 0, 0);\n"
+    "  float2 g = (float2(dot(vi0.xyz, P), dot(vi2.xyz, P)) + lg.x) * lg.y;\n"
+    "  if (g.x < 0 || g.y < 0 || g.x >= lg.z || g.y >= lg.z) return s;\n"
+    "  uint2 cr = gcell[(uint)g.y * (uint)lg.z + (uint)g.x];\n"
+    "  [loop] for (uint i = 0; i < cr.y; i++) { uint k = gidx[cr.x + i] * 3; float4 a = glt[k], b = glt[k + 1], c = glt[k + 2];\n"
+    "    float3 d = a.xyz - P; float dd = dot(d, d), r2 = a.w * a.w; if (dd >= r2) continue;\n"
+    "    float3 L = d * rsqrt(max(dd, 1e-6)); float x = dd / r2, w = saturate(1 - x * x); w *= w;\n"
+    "    float q = r2 * 0.0625, spot = b.w < -1.5 ? 1 : smoothstep(b.w, c.w, dot(-L, b.xyz));\n"
+    "    s += c.rgb * (w * q / (dd + q)) * spot * saturate((dot(n, L) + 0.35) / 1.35); }\n"
+    "  return s; }\n"
     "float4 ps3d(MO v) : SV_Target { float sh = 1;\n"
     "  if (shadows > 0.5 && (v.mat < 1.5 || v.mat > 2.5))\n"
     "    sh = abs(v.ls0.x) < 0.96 && abs(v.ls0.y) < 0.96 ? shadow_at(v.ls0, 0) : shadow_at(v.ls1, 1);\n"
     "  float3 c = v.base + v.diffc * sh;\n"
-    "  if (nl.x > 0.5 && (v.mat < 0.5 || v.mat > 2.5)) c += v.alb * own_lights(v.vpos, normalize(v.vn), v.lmask);\n"
+    "  if (lg.w > 0.5 && (v.mat < 0.5 || v.mat > 2.5)) c += v.alb * grid_lights(v.vpos, normalize(v.vn));\n"
+    "  else if (nl.x > 0.5 && (v.mat < 0.5 || v.mat > 2.5)) c += v.alb * own_lights(v.vpos, normalize(v.vn), v.lmask);\n"
     "  float2 gx = ddx(v.uv), gy = ddy(v.uv);\n"
     "  if (v.mat > 0.5 && v.mat < 1.5) c = water(v, sh);\n"
     "  else {\n"
@@ -353,6 +369,8 @@ static void *blend_premul, *depth_on, *depth_off, *raster_2d, *raster_3d, *raste
 int tough_wireframe, gpu_draw_calls;
 static int draws_now;                                /* this frame's draw calls, so far */
 static void *atlas_tex, *atlas_srv, *screen_tex, *screen_srv;
+static void *lg_buf[3], *lg_srv[3];                  /* the light grid: lights, cells, indices (t8..t10) */
+static int lg_ok = -1;
 static void *shadow_tex, *shadow_dsv, *shadow_srv, *shadow_vs[2], *shadow_raster, *shadow_depth, *shadow_cmp;
 static int shadow_casc = -1;                         /* the cascade being drawn, -1 for the frame itself */
 int tough_shadow_size = 2048;
@@ -766,6 +784,35 @@ static i64 upload_spent;                             /* this frame's copies, of 
 static int upload_deferred, upload_deferred_last;
 int gpu_uploads_deferred(void) { return upload_deferred_last; }
 
+#define LG_LIGHTS 4096
+#define LG_CELLS 4096
+#define LG_IDX (1 << 17)
+static int lg_make(void) {                                   /* typed buffers the CPU rewrites each frame */
+    static const u32 fmt[3] = {FMT_RGBA32F, 17 /* R32G32_UINT */, FMT_R32U}, esz[3] = {16, 8, 4}, num[3] = {LG_LIGHTS * 3, LG_CELLS, LG_IDX};
+    for (int i = 0; i < 3; i++) {
+        lg_buf[i] = make_buffer((usize)num[i] * esz[i], BIND_SRV, USAGE_DYNAMIC, 0);
+        if (!lg_buf[i]) return 0;
+        u32 desc[4] = {fmt[i], 1 /* BUFFER */, 0, num[i]};
+        if (M(dev, DEV_CreateSRV, HRESULT, void *, const void *, void **)(dev, lg_buf[i], desc, &lg_srv[i]) < 0) return 0;
+    }
+    return 1;
+}
+
+int gpu_light_grid(const GpuLightGrid *g) {
+    if (lg_ok < 0) lg_ok = dev ? lg_make() : 0;
+    if (!g || !lg_ok) return lg_ok;
+    const void *src[3] = {g->lights, g->cells, g->idx};
+    usize bytes[3] = {(usize)(g->nlights < LG_LIGHTS ? g->nlights : LG_LIGHTS) * 48, (usize)(g->ncells < LG_CELLS ? g->ncells : LG_CELLS) * 8,
+                      (usize)(g->nidx < LG_IDX ? g->nidx : LG_IDX) * 4};
+    for (int i = 0; i < 3; i++) {
+        Mapped m;
+        if (M(ctx, CTX_Map, HRESULT, void *, u32, u32, u32, Mapped *)(ctx, lg_buf[i], 0, MAP_DISCARD, 0, &m) < 0) return 0;
+        if (bytes[i]) mem_copy(m.data, src[i], bytes[i]);
+        M(ctx, CTX_Unmap, void, void *, u32)(ctx, lg_buf[i], 0);
+    }
+    return 1;
+}
+
 void gpu_frame(int w, int h, const GpuParams *p) {
     upload_deferred_last = upload_deferred;
     upload_deferred = 0;
@@ -789,6 +836,7 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     M(ctx, CTX_PSSetCB, void, u32, u32, void *const *)(ctx, 0, 1, &cbuf);
     void *samplers[4] = {sampler, sampler_aniso, shadow_cmp, sampler_smooth};   /* s3: smooth, for stretched images */
     M(ctx, CTX_PSSetSamplers, void, u32, u32, void *const *)(ctx, 0, 4, samplers);
+    if (lg_ok > 0) M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 8, 3, lg_srv);   /* the light grid */
     f32 blend_factor[4] = {0, 0, 0, 0};
     M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, blend_premul, blend_factor, 0xFFFFFFFF);
     M(ctx, CTX_IASetTopology, void, u32)(ctx, 4);   /* triangle list */

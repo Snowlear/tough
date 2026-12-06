@@ -199,9 +199,7 @@ int g3d_lights_max = G3D_LIGHTS;
 static int ndyn, npicked;
 static f32 picked[G3D_LIGHTS][4];                    /* the lights in use: world x, y, z, reach */
 
-void g3d_add_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength) {
-    if (ndyn >= LIGHT_CANDIDATES || range <= 0 || strength <= 0) return;
-    DynLight *l = &dyn_lights[ndyn++];
+static void light_set(DynLight *l, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength) {
     f32 dl = tough_sqrtf(dx * dx + dy * dy + dz * dz);
     l->x = x; l->y = y; l->z = z; l->range = range;
     if (dl < 1e-4f || cos_out <= -1) { l->dx = l->dy = l->dz = 0; l->cout = -2; l->cin = -1; }
@@ -211,11 +209,201 @@ void g3d_add_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 c
     l->b = (f32)(color & 255) / 255 * strength;
 }
 
-/* the nearest lights that can reach what is in view, into view space */
+void g3d_add_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength) {
+    if (ndyn >= LIGHT_CANDIDATES || range <= 0 || strength <= 0) return;
+    light_set(&dyn_lights[ndyn++], x, y, z, dx, dy, dz, range, cos_in, cos_out, color, strength);
+}
+
+/* ---------------------------------------------------------------- lights a game keeps, and the grid */
+static inline f32 lg_abs(f32 v) { return v < 0 ? -v : v; }
+static inline f32 lg_min(f32 a, f32 b) { return a < b ? a : b; }
+static inline f32 lg_max(f32 a, f32 b) { return a > b ? a : b; }
+static DynLight *st_lights;
+static int nst, st_cap, st_dirty;
+static f32 st_scale = 1, st_maxr;
+#define ST_BUCKET 256.0f                                     /* the kept lights by square of the ground */
+static i32 *st_start, *st_items;
+static int st_nx, st_nz, st_cells;
+static f32 st_x0, st_z0;
+int tough_light_grid = 2, g3d_grid_lights;
+
+int g3d_static_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength) {
+    if (range <= 0 || strength <= 0) return -1;
+    if (nst == st_cap) {
+        int cap = st_cap ? st_cap * 2 : 1024;
+        DynLight *n = plat_alloc(sizeof *n * (usize)cap);
+        if (!n) return -1;
+        if (st_lights) { mem_copy(n, st_lights, sizeof *n * (usize)nst); plat_free(st_lights, sizeof *n * (usize)st_cap); }
+        st_lights = n;
+        st_cap = cap;
+    }
+    light_set(&st_lights[nst], x, y, z, dx, dy, dz, range, cos_in, cos_out, color, strength);
+    if (range > st_maxr) st_maxr = range;
+    st_dirty = 1;
+    return nst++;
+}
+
+void g3d_static_lights_clear(void) { nst = 0; st_maxr = 0; st_dirty = 1; }
+void g3d_static_lights_scale(f32 k) { st_scale = k > 0 ? k : 0; }
+
+static void st_index(void) {                                 /* the kept lights by bucket, once they changed */
+    if (st_start) { plat_free(st_start, sizeof(i32) * (usize)(st_cells + 1)); plat_free(st_items, sizeof(i32) * (usize)st_cap); }
+    st_start = st_items = 0;
+    st_cells = 0;
+    if (!nst) return;
+    f32 x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
+    for (int i = 0; i < nst; i++) {
+        x0 = lg_min(x0, st_lights[i].x); x1 = lg_max(x1, st_lights[i].x);
+        z0 = lg_min(z0, st_lights[i].z); z1 = lg_max(z1, st_lights[i].z);
+    }
+    st_x0 = x0; st_z0 = z0;
+    st_nx = (int)((x1 - x0) / ST_BUCKET) + 1; st_nz = (int)((z1 - z0) / ST_BUCKET) + 1;
+    st_cells = st_nx * st_nz;
+    st_start = plat_alloc(sizeof(i32) * (usize)(st_cells + 1));
+    st_items = plat_alloc(sizeof(i32) * (usize)st_cap);
+    mem_set(st_start, 0, sizeof(i32) * (usize)(st_cells + 1));
+    for (int i = 0; i < nst; i++) {
+        int b = (int)((st_lights[i].z - z0) / ST_BUCKET) * st_nx + (int)((st_lights[i].x - x0) / ST_BUCKET);
+        st_start[b + 1]++;
+    }
+    for (int b = 0; b < st_cells; b++) st_start[b + 1] += st_start[b];
+    static i32 *fill;
+    static int fill_n;
+    if (fill_n < st_cells) { if (fill) plat_free(fill, sizeof(i32) * (usize)fill_n); fill_n = st_cells; fill = plat_alloc(sizeof(i32) * (usize)fill_n); }
+    mem_copy(fill, st_start, sizeof(i32) * (usize)st_cells);
+    for (int i = 0; i < nst; i++) {
+        int b = (int)((st_lights[i].z - z0) / ST_BUCKET) * st_nx + (int)((st_lights[i].x - x0) / ST_BUCKET);
+        st_items[fill[b]++] = i;
+    }
+}
+
+/* this frame's lights that can reach what is within `reach` of the eye: dynamic ones as -1 - i, kept ones as i */
+#define GRID_SIDE 64
+#define GRID_LIGHTS 4096
+#define GRID_CELL_MAX 48
+#define GRID_IDX (1 << 17)
+#define CAND_MAX (GRID_LIGHTS * 2)
+static i32 cand[CAND_MAX];
+static f32 cand_d[CAND_MAX];
+static int ncand;
+static const DynLight *cand_light(int c, f32 *k) { *k = c < 0 ? 1 : st_scale; return c < 0 ? &dyn_lights[-1 - c] : &st_lights[c]; }
+static void cand_add(int c, f32 cx, f32 cy, f32 cz, f32 reach, const f32 V2[3]) {
+    if (ncand >= CAND_MAX) return;
+    f32 k;
+    const DynLight *l = cand_light(c, &k);
+    f32 rx = l->x - cx, ry = l->y - cy, rz = l->z - cz;
+    if (lg_abs(rx) > reach + l->range || lg_abs(rz) > reach + l->range) return;
+    if (V2[0] * rx + V2[1] * ry + V2[2] * rz + l->range < 0) return;          /* all behind the eye */
+    f32 d = tough_sqrtf(rx * rx + ry * ry + rz * rz);
+    if (d - l->range > fog_end) return;
+    cand[ncand] = c;
+    cand_d[ncand++] = d - l->range * 0.5f;
+}
+static void cand_gather(f32 cx, f32 cy, f32 cz, f32 reach, const f32 V2[3]) {
+    ncand = 0;
+    for (int i = 0; i < ndyn; i++) cand_add(-1 - i, cx, cy, cz, reach, V2);
+    if (st_dirty) { st_index(); st_dirty = 0; }
+    if (!nst || st_scale <= 0) return;
+    f32 m = reach + st_maxr;
+    int bx0 = (int)clampf((cx - m - st_x0) / ST_BUCKET, 0, (f32)(st_nx - 1)), bx1 = (int)clampf((cx + m - st_x0) / ST_BUCKET, 0, (f32)(st_nx - 1));
+    int bz0 = (int)clampf((cz - m - st_z0) / ST_BUCKET, 0, (f32)(st_nz - 1)), bz1 = (int)clampf((cz + m - st_z0) / ST_BUCKET, 0, (f32)(st_nz - 1));
+    if (cx + m < st_x0 || cz + m < st_z0 || cx - m > st_x0 + st_nx * ST_BUCKET || cz - m > st_z0 + st_nz * ST_BUCKET) return;
+    for (int bz = bz0; bz <= bz1; bz++)
+        for (int bx = bx0; bx <= bx1; bx++) {
+            int b = bz * st_nx + bx;
+            for (int j = st_start[b]; j < st_start[b + 1]; j++) cand_add(st_items[j], cx, cy, cz, reach, V2);
+        }
+}
+static void cand_sort(void) {                                /* nearest first (a gap sort: a few thousand at most) */
+    for (int gap = ncand / 2; gap > 0; gap /= 2)
+        for (int i = gap; i < ncand; i++) {
+            i32 c = cand[i];
+            f32 d = cand_d[i];
+            int j = i;
+            while (j >= gap && cand_d[j - gap] > d) { cand[j] = cand[j - gap]; cand_d[j] = cand_d[j - gap]; j -= gap; }
+            cand[j] = c;
+            cand_d[j] = d;
+        }
+}
+
+static f32 grid_lights[GRID_LIGHTS * 12];
+static u32 grid_cells[GRID_SIDE * GRID_SIDE * 2], grid_idx[GRID_IDX], grid_cnt[GRID_SIDE * GRID_SIDE];
+static void cell_span(f32 o, f32 r, f32 R, f32 cell, int *a, int *b) {
+    *a = (int)clampf(floorf_((o - r + R) / cell), 0, GRID_SIDE - 1);
+    *b = (int)clampf(floorf_((o + r + R) / cell), 0, GRID_SIDE - 1);
+    if (o + r + R < 0 || o - r - R > 0) *b = *a - 1;            /* all outside */
+}
+/* the grid: the lights near the eye into view space, and per cell of the ground round it the ones that reach it */
+static void build_grid(GpuParams *p, f32 cx, f32 cy, f32 cz, f32 V[3][3]) {
+    for (int k = 0; k < 4; k++) p->lg[k] = 0;
+    g3d_grid_lights = 0;
+    int q = tough_light_grid;
+    if (q <= 0 || !tough_gpu || !gpu_light_grid(0)) return;
+    f32 R = q == 1 ? 150.0f : q == 2 ? 300.0f : 600.0f, cell = 2 * R / GRID_SIDE;
+    cand_gather(cx, cy, cz, R, V[2]);
+    if (!ncand) return;
+    cand_sort();
+    int n = ncand < GRID_LIGHTS ? ncand : GRID_LIGHTS;
+    mem_set(grid_cnt, 0, sizeof grid_cnt);
+    for (int i = 0; i < n; i++) {
+        f32 k;
+        const DynLight *l = cand_light(cand[i], &k);
+        f32 r[3] = {l->x - cx, l->y - cy, l->z - cz}, d[3] = {l->dx, l->dy, l->dz}, *o = grid_lights + i * 12;
+        for (int a = 0; a < 3; a++) {
+            o[a] = V[a][0] * r[0] + V[a][1] * r[1] + V[a][2] * r[2];
+            o[4 + a] = V[a][0] * d[0] + V[a][1] * d[1] + V[a][2] * d[2];
+        }
+        o[3] = l->range; o[7] = l->cout;
+        o[8] = l->r * k; o[9] = l->g * k; o[10] = l->b * k; o[11] = l->cin;
+        int x0, x1, z0, z1;
+        cell_span(r[0], l->range, R, cell, &x0, &x1);
+        cell_span(r[2], l->range, R, cell, &z0, &z1);
+        for (int z = z0; z <= z1; z++)
+            for (int x = x0; x <= x1; x++)
+                if (grid_cnt[z * GRID_SIDE + x] < GRID_CELL_MAX) grid_cnt[z * GRID_SIDE + x]++;
+    }
+    u32 at = 0;
+    for (int c = 0; c < GRID_SIDE * GRID_SIDE; c++) {           /* where each cell's list starts, all within GRID_IDX */
+        if (at + grid_cnt[c] > GRID_IDX) grid_cnt[c] = GRID_IDX - at;
+        grid_cells[c * 2] = at;
+        grid_cells[c * 2 + 1] = 0;
+        at += grid_cnt[c];
+    }
+    for (int i = 0; i < n; i++) {                              /* nearest first, so a full cell keeps those */
+        const f32 *o = grid_lights + i * 12;
+        f32 ox = V[0][0] * o[0] + V[1][0] * o[1] + V[2][0] * o[2], oz = V[0][2] * o[0] + V[1][2] * o[1] + V[2][2] * o[2];
+        int x0, x1, z0, z1;
+        cell_span(ox, o[3], R, cell, &x0, &x1);
+        cell_span(oz, o[3], R, cell, &z0, &z1);
+        for (int z = z0; z <= z1; z++)
+            for (int x = x0; x <= x1; x++) {
+                u32 *c = grid_cells + (z * GRID_SIDE + x) * 2;
+                if (c[1] < grid_cnt[z * GRID_SIDE + x]) grid_idx[c[0] + c[1]++] = (u32)i;
+            }
+    }
+    GpuLightGrid G = {grid_lights, n, grid_cells, GRID_SIDE * GRID_SIDE, grid_idx, (int)at};
+    if (!gpu_light_grid(&G)) return;
+    p->lg[0] = R; p->lg[1] = 1 / cell; p->lg[2] = GRID_SIDE; p->lg[3] = (f32)n;
+    g3d_grid_lights = n;
+}
+
+/* the nearest lights that can reach what is in view, into view space; with the grid on, it draws them all */
 static void pick_lights(GpuParams *p) {
     f32 cx = (f32)cam_x / FX, cy = (f32)cam_y / FX, cz = (f32)cam_z / FX;
     f32 vcy = (f32)cam_cy / FX, vsy = (f32)cam_sy / FX, vcp = (f32)cam_cp / FX, vsp = (f32)cam_sp / FX;
     f32 V[3][3] = {{vcy, 0, -vsy}, {-vsp * vsy, vcp, -vsp * vcy}, {vcp * vsy, vsp, vcp * vcy}};
+    build_grid(p, cx, cy, cz, V);
+    if (p->lg[3] > 0) { npicked = 0; p->nl[0] = p->nl[1] = p->nl[2] = p->nl[3] = 0; return; }
+    if (nst && st_scale > 0) {                               /* no grid: the nearest kept ones join the frame's own */
+        cand_gather(cx, cy, cz, 200, V[2]);
+        cand_sort();
+        for (int i = 0; i < ncand && ndyn < LIGHT_CANDIDATES && i < G3D_LIGHTS * 2; i++)
+            if (cand[i] >= 0) {
+                DynLight l = st_lights[cand[i]];
+                l.r *= st_scale; l.g *= st_scale; l.b *= st_scale;
+                dyn_lights[ndyn++] = l;
+            }
+    }
     static f32 score[LIGHT_CANDIDATES];
     p->nl[1] = 0;
     for (int i = 0; i < ndyn; i++) {
