@@ -159,7 +159,9 @@ The `.icns` slots map as follows:
 
 **Other systems.** On Windows, write an `.ico` from the same renders. ICO entries can be PNG:
 16, 24 and 32 from the simple version; 48, 64, 128 and 256 from the detailed one. Do not draw a
-second icon by hand.
+second icon by hand. `make_icon.py` writes it as `launcher.ico` (24 and 48 averaged down by area);
+`launcher.rc` gives it to the exe and its window, and `build.ps1` in this folder builds
+`ToughLauncher.exe`.
 
 ## The logo in the window
 

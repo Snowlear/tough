@@ -3,8 +3,9 @@
     python3 tools/launcher/make_icon.py
 
 writes tools/launcher/launcher.icns (16 to 1024 px, PNG inside), which build.sh puts in the .app because
-it has the main file's name, tools/launcher/logo.h (128 px, which the launcher draws in its window) and
-tools/launcher/launcher.png (256 px) to look at.
+it has the main file's name, tools/launcher/launcher.ico (16 to 256 px, PNG inside) for Windows, which
+tools/launcher/launcher.rc gives the exe and its window, tools/launcher/logo.h (128 px, which the launcher
+draws in its window) and tools/launcher/launcher.png (256 px) to look at.
 
 The look - a machine, made with care:
     behind      a vortex of light turning into the depth, blue and violet threads, a few sparks
@@ -380,6 +381,42 @@ def shrink(img, k):
     return out
 
 
+def resample(img, n):
+    """Averaged down to n x n, each new pixel the area-weighted mean of the source under it (premultiplied)."""
+    m = len(img)
+    f = m / n
+    spans = []                                               # for each new pixel: the source pixels and their weights
+    for i in range(n):
+        a, b = i * f, (i + 1) * f
+        spans.append([(k, min(b, k + 1) - max(a, k)) for k in range(int(a), min(m, int(b) + 1)) if min(b, k + 1) > max(a, k)])
+    q = 1.0 / (f * f)
+    out = []
+    for j in range(n):
+        row = []
+        for i in range(n):
+            s0 = s1 = s2 = s3 = 0.0
+            for jj, wj in spans[j]:
+                src = img[jj]
+                for ii, wi in spans[i]:
+                    p = src[ii]
+                    w = wj * wi
+                    s0 += p[0] * w; s1 += p[1] * w; s2 += p[2] * w; s3 += p[3] * w
+            row.append((s0 * q, s1 * q, s2 * q, s3 * q))
+        out.append(row)
+    return out
+
+
+def ico(entries):
+    """A Windows .ico of PNG images: [(size, png bytes)]."""
+    head = struct.pack("<HHH", 0, 1, len(entries))
+    off = 6 + 16 * len(entries)
+    dirs, data = b"", b""
+    for s, d in entries:
+        dirs += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(d), off + len(data))
+        data += d
+    return head + dirs + data
+
+
 def png(img):
     raw = bytearray()
     for row in img:
@@ -420,11 +457,16 @@ def main():
     body = b"".join(kind + struct.pack(">I", 8 + len(pngs[s])) + pngs[s] for kind, s in entries)
     with open(os.path.join(HERE, "launcher.icns"), "wb") as f:
         f.write(b"icns" + struct.pack(">I", 8 + len(body)) + body)
+    # the .ico: 16, 24 and 32 from the simple version, 48 to 256 from the detailed one
+    win = {16: pngs[16], 24: png(resample(small, 24)), 32: pngs[32], 48: png(resample(big, 48)), 64: pngs[64],
+           128: pngs[128], 256: pngs[256]}
+    with open(os.path.join(HERE, "launcher.ico"), "wb") as f:
+        f.write(ico(sorted(win.items())))
     with open(os.path.join(HERE, "launcher.png"), "wb") as f:
         f.write(pngs[256])
     with open(os.path.join(HERE, "logo.h"), "w") as f:
         f.write(logo_h(sizes[128]))
-    print("launcher.icns, launcher.png, logo.h")
+    print("launcher.icns, launcher.ico, launcher.png, logo.h")
 
 
 if __name__ == "__main__":

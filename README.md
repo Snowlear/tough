@@ -120,7 +120,7 @@ includes its other files from there.
 ..\tough\build.ps1 C:\games\mygame\src\main.c -OutDir C:\games\mygame\build -Name mygame -Run
 ```
 
-### Tough Launcher (macOS)
+### Tough Launcher (macOS, Windows)
 
 A window for the examples and the games on this machine: build, run and stop them with a click (or
 Enter / B / R / Esc), the compiler's and the game's output live beside them, errors in red, warnings
@@ -145,6 +145,22 @@ drawn in code by `tools/launcher/make_icon.py` (standard library only) into `lau
 `logo.h`, from which the window draws it too. Behind the window's panes of dark glass, `backdrop.c` draws
 the icon's machine big: smoke, a vortex of light, brass gears meshing. The whole look, for any launcher
 on any system, is described in `tools/launcher/DESIGN.md`.
+
+On Windows the same `launcher.c` builds with `sys_windows.c` (kernel32 and user32 declared by hand, as the
+engine's platform layer does) into `ToughLauncher.exe`, with its icon from `launcher.ico` through
+`launcher.rc`:
+
+```powershell
+.\tools\launcher\build.ps1
+```
+
+```powershell
+.\tools\launcher\build.ps1 -Install C:\Tools\Tough
+```
+
+The first leaves it in `build\windows-x64\`; `-Install` also copies it to a folder that stays, for a
+shortcut. Games are built with this engine's `build.ps1`. Started outside an engine's folder, it finds the
+engine it was last pointed at: `%APPDATA%\Tough Launcher\launcher.txt`, the line `engine <folder>`.
 
 ## Examples
 
@@ -293,8 +309,9 @@ engine/gpu_none.c         stand-in for platforms without a GPU back end yet
 examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c
 build_android.sh          the Android build: the libraries, the manifest, the APK and the bundle
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots),
-                          launcher/ (Tough Launcher: launcher.c, its system side in sys_macos.c, its backdrop
-                          in backdrop.c, its icon drawn by make_icon.py into launcher.icns and logo.h;
+                          launcher/ (Tough Launcher: launcher.c, its system side in sys_macos.c and
+                          sys_windows.c, its backdrop in backdrop.c, its icon drawn by make_icon.py into
+                          launcher.icns, launcher.ico and logo.h; build.ps1 makes the Windows exe;
                           DESIGN.md describes the look)
 lang/                     The Tough language: its own compiler (x86-64 machine code + PE writer) and the
                           first version of the engine written in it. See lang/build.ps1,
