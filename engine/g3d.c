@@ -122,6 +122,8 @@ static int shadows_on;
 f32 tough_shadow_far = 420;
 int tough_prefetch_us = 2000;
 static i64 prefetch_spent;                                   /* this frame's, of tough_prefetch_us */
+static int prefetch_full;                                    /* the last frame's ran out */
+int g3d_prefetch_full(void) { return prefetch_full; }
 static f32 sh_r[2][3], sh_u[2][3], sh_w[2][3], sh_half[2];   /* the cascades, in the world */
 void g3d_shadows(int on) { shadows_on = on; }
 
@@ -371,6 +373,7 @@ void g3d_begin(void) {
         zbuf_h = gfx_h;
     }
     g3d_focal = focal_for(gfx_h);                            /* ~58 degree vertical field of view, unless set */
+    prefetch_full = prefetch_spent >= tough_prefetch_us;
     prefetch_spent = 0;
     gfx_cmd_push(g3d_exec_zclear, 0, gfx_h - 1, sizeof(ZClearCmd));
     g3d_tris = g3d_objects = g3d_culled = 0;
@@ -822,6 +825,12 @@ static void mesh_split(Mesh *m) {
     m->parts = P;
 }
 
+void g3d_mesh_ready(Mesh *m) {
+    if (!m || m->nverts == 0) return;
+    if (!m->radius) { mesh_bounds(m); if (m->parts) parts_free(m); }
+    if (tough_gpu && !m->parts) mesh_split(m);            /* before its GPU copy, made in the parts' order */
+}
+
 static inline i64 uv_scale(const Pose *p, u32 axis) { return axis < 3 ? p->uvs[axis] : FX; }
 
 /* is a sphere (centre, radius in FX) at least partly inside the view and closer than the fog's end? */
@@ -839,8 +848,7 @@ int g3d_draw_pose(const Mesh *cm, const Pose *ps) {
     if ((cm->material & 255) == MAT_GLOW_ADD && !tough_gpu) return 0;          /* glow: the GPU's alone */
     Mesh *m = (Mesh *)cm;
     if (m->nverts == 0) return 0;
-    if (!m->radius) { mesh_bounds(m); if (m->parts) parts_free(m); }
-    if (tough_gpu && !m->parts) mesh_split(m);            /* before its GPU copy, made in the parts' order */
+    g3d_mesh_ready(m);
     /* frustum culling with the bounding sphere */
     f32 smax = (f32)max64(max64(abs64(ps->uvs[0]), abs64(ps->uvs[1])), abs64(ps->uvs[2])) / FX;
     f32 r = (f32)m->radius / FX * smax;

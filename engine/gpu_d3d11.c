@@ -760,7 +760,15 @@ static void resolve_frame(void) {
     mode = 0;
 }
 
+int tough_upload_us = 6000;
+static i64 upload_spent;                             /* this frame's copies, of tough_upload_us */
+static int upload_deferred, upload_deferred_last;
+int gpu_uploads_deferred(void) { return upload_deferred_last; }
+
 void gpu_frame(int w, int h, const GpuParams *p) {
+    upload_deferred_last = upload_deferred;
+    upload_deferred = 0;
+    upload_spent = 0;
     static int last_msaa = -1;
     if (last_msaa != tough_msaa) { last_msaa = tough_msaa; rt_w = -1; }      /* changed: the targets again */
     ensure_target(w, h);
@@ -1015,7 +1023,12 @@ static void mesh_draw(Mesh *m, u32 index0, u32 count, int first, int n) {
     if (!inst_ok || n <= 0 || m->ntris <= 0) return;
     u32 mat = m->material & 255;
     if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || mat == MAT_GLASS || mat == MAT_GLOW_ADD || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, glass, the ground cast none */
-    if (!m->gpu) m->gpu = upload_mesh(m);            /* first use */
+    if (!m->gpu) {                                   /* first use: its copy, unless this frame's copies are spent */
+        if (tough_upload_us > 0 && !tough_shot && upload_spent >= tough_upload_us) { upload_deferred++; return; }
+        i64 t = plat_now_us();
+        m->gpu = upload_mesh(m);
+        upload_spent += plat_now_us() - t;
+    }
     GpuMesh *g = m->gpu;
     if (!g->vb || !g->ib) return;
     if (shadow_casc < 0) {

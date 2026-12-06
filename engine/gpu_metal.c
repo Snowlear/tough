@@ -1014,3 +1014,10 @@ int gpu_readback(u32 *dst, int w, int h) {
     mac_release(rb);
     return 1;
 }
+
+/* not here yet: copies ahead of need (each mesh's is made at its first draw, uncapped), the water's depth
+ * alone first */
+void gpu_mesh_prepare(Mesh *m) { (void)m; }
+int gpu_water_shade(void) { return 0; }
+int gpu_uploads_deferred(void) { return 0; }
+int tough_upload_us = 6000;

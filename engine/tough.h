@@ -326,6 +326,11 @@ extern int tough_msaa;                               /* samples per pixel on the
 int  gpu_msaa_max(void);                             /* the most samples this GPU smooths edges with (1: none) */
 extern f32 tough_shadow_far;                         /* the far shadow cascade reaches this far round the camera, metres (420;
                                                         more up high): nearer, fewer things cast shadows into it */
+extern int tough_upload_us;                          /* GPU copies made while drawing: at most this long a frame (6000; 0: no
+                                                        limit; tests taking pictures have none); a mesh past it is drawn a
+                                                        frame or two later, so no frame can stall on copies */
+int  gpu_uploads_deferred(void);                     /* meshes the last frame left without a copy, past tough_upload_us */
+int  g3d_prefetch_full(void);                        /* the last frame's prefetch ran out of its time: there was more */
 extern int tough_prefetch_us;                        /* each frame up to this long (2000) goes to making GPU copies of meshes
                                                         out of view but within reach, so turning round finds them ready */
 extern int tough_shadow_size;                        /* texels across each of the sun's two shadow cascades: 1024, 2048 (default), 4096 */
@@ -353,6 +358,8 @@ void g3d_light_mask(GpuMeshCmd *c);                  /* which of the frame's lig
 typedef struct { f32 c[3], r; u32 first, count; } MeshPart;   /* sphere in model space; triangles first.. in `order` */
 typedef struct { int n, ntris; u32 *order; MeshPart part[]; } MeshParts;   /* order: the triangles, part by part */
 const MeshParts *g3d_mesh_parts(const Mesh *m);      /* 0: drawn whole */
+void g3d_mesh_ready(Mesh *m);                        /* its bounds and parts made now, not at its first draw (any
+                                                        thread, while nothing draws it: a game's builder) */
 f32  g3d_inst_scale(const GpuInstance *in);          /* its largest scale */
 /* which passes a sphere (model space, radius already scaled) of a drawn instance reaches, of those asked:
  * bit 0 the view, bit 1 + c the sun's cascade c */
