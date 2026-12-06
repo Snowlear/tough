@@ -377,6 +377,7 @@ int tough_shadow_size = 2048;
 static int shadow_made;                              /* the size the shadow map was made at */
 static void *sampler_smooth;                         /* bilinear, for a frame drawn smaller than the window */
 static int screen_w, screen_h, atlas_x, atlas_y, atlas_row;
+static int atlas_gen = 1, atlas_over;                /* which filling of the atlas this is; 1: it ran out in this frame */
 static int mode;                                     /* 0 none, 2 = 2D state bound, 3 = 3D state bound */
 #define ATLAS 4096
 
@@ -817,6 +818,7 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     upload_deferred_last = upload_deferred;
     upload_deferred = 0;
     upload_spent = 0;
+    if (atlas_over) { atlas_over = 0; atlas_x = atlas_y = atlas_row = 0; atlas_gen++; }   /* it ran out: started over */
     static int last_msaa = -1;
     if (last_msaa != tough_msaa) { last_msaa = tough_msaa; rt_w = -1; }      /* changed: the targets again */
     ensure_target(w, h);
@@ -1114,19 +1116,23 @@ void gpu_screen_image(const u32 *pixels, int w, int h) {
         M(ctx, CTX_UpdateSub, void, void *, u32, const Box *, const void *, u32, u32)(ctx, screen_tex, 0, 0, pixels, (u32)w * 4, 0);
 }
 
-/* images live in one big texture, packed in shelves on first use */
+/* images live in one big texture, packed in shelves on first use. Nothing is taken out of it one by one, and
+ * a game makes images for as long as it runs (a dial for each car driven, letters at a new size): when one
+ * finds no room the atlas starts over at the next frame, and every image is packed again as it is next
+ * drawn - gpu_ok holds the filling it was packed in. The image that found no room is not drawn for that one
+ * frame; the quads already waiting keep their places, which is why it does not start over at once. */
 int gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1) {
-    if (!img->gpu_ok) {
+    if (img->gpu_ok != atlas_gen) {
         if (img->w > ATLAS || img->h > ATLAS) return 0;
         if (atlas_x + img->w > ATLAS) { atlas_x = 0; atlas_y += atlas_row + 1; atlas_row = 0; }
-        if (atlas_y + img->h > ATLAS) return 0;      /* atlas full */
+        if (atlas_y + img->h > ATLAS) { atlas_over = 1; return 0; }   /* full */
         img->gpu_x = atlas_x;
         img->gpu_y = atlas_y;
         atlas_x += img->w + 1;
         if (img->h > atlas_row) atlas_row = img->h;
         Box b = {(u32)img->gpu_x, (u32)img->gpu_y, 0, (u32)(img->gpu_x + img->w), (u32)(img->gpu_y + img->h), 1};
         M(ctx, CTX_UpdateSub, void, void *, u32, const Box *, const void *, u32, u32)(ctx, atlas_tex, 0, &b, img->px, (u32)img->w * 4, 0);
-        img->gpu_ok = 1;
+        img->gpu_ok = atlas_gen;
     }
     *u0 = (f32)img->gpu_x / ATLAS;
     *v0 = (f32)img->gpu_y / ATLAS;
