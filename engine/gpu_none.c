@@ -21,6 +21,7 @@ void gpu_mesh_free(void *gpu) { (void)gpu; }
 void gpu_mesh_prepare(Mesh *m) { (void)m; }
 int gpu_uploads_deferred(void) { return 0; }
 int gpu_light_grid(const GpuLightGrid *g) { (void)g; return 0; }
+void gpu_scene_end(void) {}
 int tough_upload_us = 6000;
 void gpu_texture_free(void *tex) { (void)tex; }
 int gpu_shadows_ready(void) { return 0; }

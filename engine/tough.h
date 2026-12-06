@@ -269,6 +269,13 @@ void  g3d_static_lights_clear(void);
 void  g3d_static_lights_scale(f32 k);
 extern int tough_light_grid;
 extern int g3d_grid_lights;                          /* the last frame's lights in the grid */
+/* The scene's light beyond white (D3D11): kept in a float target and rolled off smoothly to the screen's at the
+ * end of the 3D, what is brighter than white blooming round it. tough_hdr 0: as before (clipped at white);
+ * tough_bloom 0: no bloom. g3d_exposure: the 3D's light times exposure, what glows (lit signs, windows, lamps'
+ * heads, glows) times emissive instead; 1, 1 by day. */
+extern int tough_hdr, tough_bloom;
+void  g3d_exposure(f32 exposure, f32 emissive);
+void  gpu_scene_end(void);                           /* the 3D is done: its light to the screen's (gfx.c) */
 void  g3d_fog(u32 color, i64 start, i64 end);        /* distances in FX; beyond `end` nothing is drawn */
 /* Fog banks (GPU only): up to G3D_FOG_BANKS rectangles of the ground plane (world metres) where a game's
  * world ends; a point inside one is fogged by how deep in it is, all fog `ramp` metres in, as well as by its
@@ -367,7 +374,8 @@ typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4]
                  f32 nl[4], lp[G3D_LIGHTS][4], ld[G3D_LIGHTS][4], lc[G3D_LIGHTS][4];
                  f32 fbank[G3D_FOG_BANKS][4], fbramp[4];   /* fog banks: x0, z0, x1, z1; the ramp */
                  f32 fogt[4];                            /* the fog's colour at the screen's top, w: where its own begins */
-                 f32 lg[4]; } GpuParams;                 /* the light grid: half its width (m), 1 / a cell, cells a side, lights */
+                 f32 lg[4];                              /* the light grid: half its width (m), 1 / a cell, cells a side, lights */
+                 f32 hdr[4]; } GpuParams;                /* exposure, emissive, bloom, on (the GPU's own say) */
 /* the frame's lights by cell of a grid round the eye: lights as 3 float4 each (view space: place, reach; the way
  * it points, cos outer (< -1.5: all round); colour times strength, cos inner); per cell its first index and count */
 typedef struct { const f32 *lights; int nlights; const u32 *cells; int ncells; const u32 *idx; int nidx; } GpuLightGrid;

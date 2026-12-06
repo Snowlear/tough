@@ -71,7 +71,7 @@ static const char shader_src[] =
     "                           float ambient; float4 fog_color; float time; float sun; float shadows; float stexel;\n"
     "                           float4 vi0; float4 vi1; float4 vi2; float4 lightw;\n"
     "                           float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; float4 sunc; float4 skyz; float4 skyh;\n"
-    "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; float4 fbank[6]; float4 fbramp; float4 fogt; float4 lg; };\n"
+    "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; float4 fbank[6]; float4 fbramp; float4 fogt; float4 lg; float4 hdr; };\n"
     "Texture2D atlas : register(t0);\n"
     "Texture2D screen : register(t1);\n"
     "SamplerState pt : register(s0);\n"
@@ -263,7 +263,9 @@ static const char shader_src[] =
     "  if (shadows > 0.5 && (v.mat < 1.5 || v.mat > 2.5))\n"
     "    sh = abs(v.ls0.x) < 0.96 && abs(v.ls0.y) < 0.96 ? shadow_at(v.ls0, 0) : shadow_at(v.ls1, 1);\n"
     "  float3 c = v.base + v.diffc * sh;\n"
-    "  if (lg.w > 0.5 && (v.mat < 0.5 || v.mat > 2.5)) c += v.alb * grid_lights(v.vpos, normalize(v.vn));\n"
+    "  if (lg.w > 0.5 && (v.mat < 0.5 || v.mat > 2.5)) {\n"   /* added in linear light, back to the screen's code */
+    "    float3 Ls = grid_lights(v.vpos, normalize(v.vn));\n"
+    "    if (dot(Ls, Ls) > 0) c = pow(max(pow(max(c, 1e-5), 2.2) + pow(max(v.alb, 1e-5), 2.2) * Ls, 1e-5), 1 / 2.2); }\n"
     "  else if (nl.x > 0.5 && (v.mat < 0.5 || v.mat > 2.5)) c += v.alb * own_lights(v.vpos, normalize(v.vn), v.lmask);\n"
     "  float2 gx = ddx(v.uv), gy = ddy(v.uv);\n"
     "  if (v.mat > 0.5 && v.mat < 1.5) c = water(v, sh);\n"
@@ -322,6 +324,7 @@ static const char shader_src[] =
     "    c = c * (0.34 + 0.55 * dk) + sky * (0.05 + 0.85 * F) + sunc.rgb * pow(nh, 600) * 4 * sun * sh;\n"
     "  }\n"
     "  if (v.mat > 6.5) { c = v.alb; alpha = 0; }\n"   /* glow: its colour added to what is behind (the blend is premultiplied) */
+    "  if (hdr.w > 0.5) c *= (v.mat > 1.5 && v.mat < 2.5) || v.mat > 6.5 ? hdr.y : pow(max(hdr.x, 1e-3), 1 / 2.2);\n"   /* glows; the rest */
     "  float bank = 0;\n"                            /* the fog banks: how deep in one, thin near the eye */
     "  [unroll] for (int b = 0; b < 6; b++) { float4 r = fbank[b];\n"
     "    bank = max(bank, min(min(v.wpos.x - r.x, r.z - v.wpos.x), min(v.wpos.z - r.y, r.w - v.wpos.z))); }\n"
@@ -333,6 +336,20 @@ static const char shader_src[] =
     "BO vsblit(uint id : SV_VertexID) { BO o; float2 uv = float2((id << 1) & 2, id & 2); o.uv = uv;\n"
     "  o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
     "float4 psblit(BO v) : SV_Target { return float4(atlas.Sample(pt, v.uv).rgb, 1); }\n"
+    /* the scene's light to the screen's: as it is up to 0.85, then rolled off towards white; the bloom added first */
+    "float4 pstone(BO v) : SV_Target { float3 c = atlas.Load(int3(v.pos.xy, 0)).rgb;\n"
+    "  if (hdr.z > 0) c += screen.Sample(lin2, v.uv).rgb * hdr.z;\n"
+    "  float m = max(max(c.r, c.g), max(c.b, 1e-4)), sm = m > 0.85 ? 0.85 + 0.15 * (1 - exp(-(m - 0.85) / 0.15)) : m;\n"
+    "  float3 y = c > 0.85 ? 0.85 + 0.15 * (1 - exp(-(c - 0.85) / 0.15)) : c;\n"   /* mostly its hue kept, a little */
+    "  return float4(saturate(lerp(c * (sm / m), y, 0.3)), 1); }\n"                  /* paler, as a light is */
+    /* the bloom: what is brighter than white, halved again and again (four taps, each between four texels),
+       then each level spread into the one above it */
+    "float3 taps4(float2 uv, float k) { float w, h; atlas.GetDimensions(w, h); float2 t = float2(k / w, k / h);\n"
+    "  return (atlas.Sample(lin2, uv - t).rgb + atlas.Sample(lin2, uv + t).rgb + atlas.Sample(lin2, uv + float2(t.x, -t.y)).rgb\n"
+    "        + atlas.Sample(lin2, uv + float2(-t.x, t.y)).rgb) * 0.25; }\n"
+    "float4 psbright(BO v) : SV_Target { return float4(max(taps4(v.uv, 1) - 1, 0), 1); }\n"
+    "float4 psdown(BO v) : SV_Target { return float4(taps4(v.uv, 1), 1); }\n"
+    "float4 psup(BO v) : SV_Target { return float4(taps4(v.uv, 0.5), 0); }\n"
     /* the multisampled depth made plain for the sea to read: the nearest of the samples (depth is reversed) */
     "float psdepth(BO v) : SV_Target { int2 p = int2(v.pos.xy); uint w, h, n; msdepth.GetDimensions(w, h, n); float d = 0;\n"
     "  [loop] for (uint i = 0; i < n; i++) d = max(d, msdepth.Load(p, i)); return d; }\n";
@@ -360,6 +377,10 @@ static int msaa_best = 1;                            /* the most samples both th
 static void *ms_tex, *ms_rtv, *ms_depth, *ms_dsv, *ms_ro, *ms_dsrv, *rdepth_tex, *rdepth_rtv, *rdepth_srv, *psdepth;
 static void *cur_rtv, *cur_dsv, *cur_ro, *cur_dsrv;
 static int ms_on, ms_pending;
+/* the scene beyond white: drawn into hdr_tex (or the 4x target in its format), to rt_tex at the end of the 3D */
+static void *hdr_tex, *hdr_rtv, *hdr_srv, *bl_tex[4], *bl_rtv[4], *bl_srv[4], *pstone, *psbright, *psdown, *psup;
+static int hdr_on, hdr_want, scene_done, bl_w[4], bl_h[4];
+static u32 scene_fmt = FMT_BGRA8;
 static int rt_w, rt_h;
 static void *vs2d, *ps2d, *vs3d, *ps3d, *vsblit, *psblit, *layout2d, *layout3d;
 static void *cbuf, *quad_vb, *inst_vb;
@@ -397,9 +418,9 @@ static usize blob_size(void *b) { return M(b, BLOB_Size, usize)(b); }
  * Compiled on every core at once (D3DCompile takes a while), and kept in tough-shaders.cache next to
  * the program: the next start with the same shader source reads them from there. A file that does not
  * match (another source, another engine) is simply made again. */
-enum { SH_VS2D, SH_PS2D, SH_VS3D, SH_PS3D, SH_VSB, SH_PSB, SH_VSS0, SH_VSS1, SH_PSD, SHADERS };
-static const char *const sh_entry[SHADERS] = {"vs2d", "ps2d", "vs3d", "ps3d", "vsblit", "psblit", "vsshadow0", "vsshadow1", "psdepth"};
-static const char *const sh_target[SHADERS] = {"vs_4_0", "ps_4_0", "vs_4_0", "ps_4_0", "vs_4_0", "ps_4_0", "vs_4_0", "vs_4_0", "ps_4_1"};
+enum { SH_VS2D, SH_PS2D, SH_VS3D, SH_PS3D, SH_VSB, SH_PSB, SH_VSS0, SH_VSS1, SH_PSD, SH_PST, SH_PSBR, SH_PSDN, SH_PSUP, SHADERS };
+static const char *const sh_entry[SHADERS] = {"vs2d", "ps2d", "vs3d", "ps3d", "vsblit", "psblit", "vsshadow0", "vsshadow1", "psdepth", "pstone", "psbright", "psdown", "psup"};
+static const char *const sh_target[SHADERS] = {"vs_4_0", "ps_4_0", "vs_4_0", "ps_4_0", "vs_4_0", "ps_4_0", "vs_4_0", "vs_4_0", "ps_4_1", "ps_4_0", "ps_4_0", "ps_4_0", "ps_4_0"};
 typedef struct { const void *code; usize size; void *blob; } ShaderCode;
 static ShaderCode sh[SHADERS];
 static CompileFn sh_fn;
@@ -557,7 +578,11 @@ int gpu_init(void *window) {
         SHADER(DEV_CreatePS, SH_PSB, psblit);
         SHADER(DEV_CreateVS, SH_VSS0, shadow_vs[0]);
         SHADER(DEV_CreateVS, SH_VSS1, shadow_vs[1]);
-        if (level >= 0xa100) SHADER(DEV_CreatePS, SH_PSD, psdepth);   /* reading multisampled depth: 10.1 */
+        if (level >= 0xa100) SHADER(DEV_CreatePS, SH_PSD, psdepth);
+        SHADER(DEV_CreatePS, SH_PST, pstone);
+        SHADER(DEV_CreatePS, SH_PSBR, psbright);
+        SHADER(DEV_CreatePS, SH_PSDN, psdown);
+        SHADER(DEV_CreatePS, SH_PSUP, psup);   /* reading multisampled depth: 10.1 */
     }
 #undef SHADER
     InputElem e2[5] = {{"POSITION", 0, FMT_RG32F, 0, 0, 0, 0}, {"TEXCOORD", 0, FMT_RG32F, 0, 8, 0, 0},
@@ -727,6 +752,23 @@ static void ensure_target(int w, int h) {
     if (rt_tex && w == rt_w && h == rt_h) return;
     RELEASE(rt_srv); RELEASE(rt_rtv); RELEASE(rt_tex); RELEASE(depth_dsv); RELEASE(depth_tex); RELEASE(stage_tex);
     RELEASE(depth_srv); RELEASE(depth_ro); RELEASE(scene_srv); RELEASE(scene_tex);
+    RELEASE(hdr_srv); RELEASE(hdr_rtv); RELEASE(hdr_tex);
+    for (int i = 0; i < 4; i++) { RELEASE(bl_srv[i]); RELEASE(bl_rtv[i]); RELEASE(bl_tex[i]); }
+    hdr_on = 0;
+    scene_fmt = FMT_BGRA8;
+    if (hdr_want && pstone && psbright && psdown && psup) {
+        hdr_tex = make_texture(w, h, 10 /* R16G16B16A16_FLOAT */, BIND_RT | BIND_SRV, USAGE_DEFAULT);
+        if (hdr_tex) { hdr_rtv = make_rtv(hdr_tex); hdr_srv = make_srv(hdr_tex); }
+        hdr_on = hdr_rtv && hdr_srv;
+        if (hdr_on) scene_fmt = 10;
+        for (int i = 0; hdr_on && i < 4; i++) {
+            bl_w[i] = w >> (i + 1); bl_h[i] = h >> (i + 1);
+            if (bl_w[i] < 1) bl_w[i] = 1;
+            if (bl_h[i] < 1) bl_h[i] = 1;
+            bl_tex[i] = make_texture(bl_w[i], bl_h[i], 10, BIND_RT | BIND_SRV, USAGE_DEFAULT);
+            if (bl_tex[i]) { bl_rtv[i] = make_rtv(bl_tex[i]); bl_srv[i] = make_srv(bl_tex[i]); }
+        }
+    }
     rt_w = w;
     rt_h = h;
     rt_tex = make_texture(w, h, FMT_BGRA8, BIND_RT | BIND_SRV, USAGE_DEFAULT);
@@ -740,7 +782,7 @@ static void ensure_target(int w, int h) {
         M(dev, DEV_CreateDSV, HRESULT, void *, const void *, void **)(dev, depth_tex, ro, &depth_ro);
         M(dev, DEV_CreateSRV, HRESULT, void *, const void *, void **)(dev, depth_tex, srv, &depth_srv);
     }
-    scene_tex = make_texture(w, h, FMT_BGRA8, BIND_SRV, USAGE_DEFAULT);
+    scene_tex = make_texture(w, h, scene_fmt, BIND_SRV, USAGE_DEFAULT);
     scene_srv = scene_tex ? make_srv(scene_tex) : 0;
     /* the 4x targets, when the hardware has them (and reads multisampled depth back: 10.1) */
     RELEASE(ms_rtv); RELEASE(ms_tex); RELEASE(ms_dsv); RELEASE(ms_ro); RELEASE(ms_dsrv); RELEASE(ms_depth);
@@ -748,8 +790,13 @@ static void ensure_target(int w, int h) {
     ms_on = 0;
     u32 samples = 1;                                 /* the most asked for that the hardware takes: 8, 4, 2 */
     while (samples * 2 <= (u32)tough_msaa && samples * 2 <= (u32)msaa_best) samples *= 2;
+    if (samples > 1 && hdr_on) {                     /* 4x in the float format, if the hardware takes it */
+        u32 q = 0;
+        M(dev, DEV_CheckMSQuality, HRESULT, u32, u32, u32 *)(dev, scene_fmt, samples, &q);
+        if (!q) samples = 1;
+    }
     if (samples > 1) {
-        TexDesc c = {(u32)w, (u32)h, 1, 1, FMT_BGRA8, samples, 0, USAGE_DEFAULT, BIND_RT, 0, 0};
+        TexDesc c = {(u32)w, (u32)h, 1, 1, scene_fmt, samples, 0, USAGE_DEFAULT, BIND_RT, 0, 0};
         TexDesc d = {(u32)w, (u32)h, 1, 1, 39 /* R32_TYPELESS */, samples, 0, USAGE_DEFAULT, BIND_DS | BIND_SRV, 0, 0};
         M(dev, DEV_CreateTexture2D, HRESULT, const TexDesc *, const void *, void **)(dev, &c, 0, &ms_tex);
         M(dev, DEV_CreateTexture2D, HRESULT, const TexDesc *, const void *, void **)(dev, &d, 0, &ms_depth);
@@ -765,14 +812,54 @@ static void ensure_target(int w, int h) {
         if (rdepth_tex) { rdepth_rtv = make_rtv(rdepth_tex); rdepth_srv = make_srv(rdepth_tex); }
         ms_on = ms_rtv && ms_dsv && ms_ro && ms_dsrv && rdepth_rtv && rdepth_srv;
     }
-    cur_rtv = ms_on ? ms_rtv : rt_rtv;
+    cur_rtv = ms_on ? ms_rtv : hdr_on ? hdr_rtv : rt_rtv;
     cur_dsv = ms_on ? ms_dsv : depth_dsv;
     cur_ro = ms_on ? ms_ro : depth_ro;
     cur_dsrv = ms_on ? rdepth_srv : depth_srv;
 }
 
-/* the 4x frame into rt_tex, once, when it is to be shown or read */
+static void fs_pass(void *rtv, int w, int h, void *ps, void *src0, void *src1, int add) {   /* a full-screen pass */
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rtv, 0);
+    Viewport vp = {0, 0, (f32)w, (f32)h, 0, 1};
+    M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
+    M(ctx, CTX_IASetLayout, void, void *)(ctx, 0);
+    M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vsblit, 0, 0);
+    M(ctx, CTX_PSSetShader, void, void *, void *const *, u32)(ctx, ps, 0, 0);
+    void *srv[2] = {src0, src1}, *none[2] = {0, 0};
+    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 0, 2, srv);
+    M(ctx, CTX_OMSetDepth, void, void *, u32)(ctx, depth_off, 0);
+    M(ctx, CTX_RSSetState, void, void *)(ctx, raster_2d);
+    f32 bf[4] = {0, 0, 0, 0};
+    M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, add ? blend_premul : 0, bf, 0xFFFFFFFF);
+    M(ctx, CTX_Draw, void, u32, u32)(ctx, 3, 0);
+    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 0, 2, none);
+}
+
+static void tonemap(int full) {                      /* the float frame into rt_tex: rolled off and bloomed, or as it is */
+    scene_done = 1;
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
+    if (ms_on && ms_pending) M(ctx, CTX_Resolve, void, void *, u32, void *, u32, u32)(ctx, hdr_tex, 0, ms_tex, 0, scene_fmt);
+    ms_pending = 0;
+    int bloom = full && tough_bloom && bl_srv[3];
+    if (bloom) {
+        fs_pass(bl_rtv[0], bl_w[0], bl_h[0], psbright, hdr_srv, 0, 0);
+        for (int i = 1; i < 4; i++) fs_pass(bl_rtv[i], bl_w[i], bl_h[i], psdown, bl_srv[i - 1], 0, 0);
+        for (int i = 3; i > 0; i--) fs_pass(bl_rtv[i - 1], bl_w[i - 1], bl_h[i - 1], psup, bl_srv[i], 0, 1);
+    }
+    fs_pass(rt_rtv, rt_w, rt_h, full ? pstone : psblit, hdr_srv, bloom ? bl_srv[0] : 0, 0);
+    f32 bf[4] = {0, 0, 0, 0};
+    M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, blend_premul, bf, 0xFFFFFFFF);
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rt_rtv, 0);   /* the 2D after the 3D: on the screen's frame */
+    cur_rtv = rt_rtv;
+    mode = 0;
+    bound_tex = 0;
+}
+
+void gpu_scene_end(void) { if (hdr_on && !scene_done) tonemap(1); }
+
+/* the 4x frame into rt_tex, once, when it is to be shown or read (a float frame with no 3D in it: as drawn) */
 static void resolve_frame(void) {
+    if (hdr_on && !scene_done) { tonemap(0); return; }
     if (!ms_pending) return;
     ms_pending = 0;
     M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
@@ -821,7 +908,12 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     if (atlas_over) { atlas_over = 0; atlas_x = atlas_y = atlas_row = 0; atlas_gen++; }   /* it ran out: started over */
     static int last_msaa = -1;
     if (last_msaa != tough_msaa) { last_msaa = tough_msaa; rt_w = -1; }      /* changed: the targets again */
+    int want = tough_hdr > 0 && (p->hdr[0] > 1.01f || p->hdr[1] > 1.01f || p->lg[3] > 0);   /* by day nothing is beyond
+                                                        white: the plain target, as before (switched at dusk, dawn) */
+    if (hdr_want != want) { hdr_want = want; rt_w = -1; }
     ensure_target(w, h);
+    scene_done = 0;                                  /* drawn into the scene's target till the 3D is done */
+    cur_rtv = ms_on ? ms_rtv : hdr_on ? hdr_rtv : rt_rtv;
     prof_begin();
     gpu_draw_calls = draws_now;                      /* the frame before's */
     draws_now = 0;
@@ -829,6 +921,8 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     Mapped m;
     if (M(ctx, CTX_Map, HRESULT, void *, u32, u32, u32, Mapped *)(ctx, cbuf, 0, MAP_DISCARD, 0, &m) >= 0) {
         mem_copy(m.data, p, sizeof *p);
+        GpuParams *q = m.data;
+        if (!hdr_on) { q->hdr[0] = q->hdr[1] = 1; q->hdr[3] = 0; }   /* clipped at white: as before */
         M(ctx, CTX_Unmap, void, void *, u32)(ctx, cbuf, 0);
     }
     M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &cur_rtv, cur_dsv);
@@ -999,7 +1093,7 @@ int gpu_water_begin(void) {
     if (!scene_tex || !scene_srv || !cur_dsrv || !cur_ro) return 0;
     M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
     if (ms_on) {                                     /* the frame so far resolved; its depth made plain */
-        M(ctx, CTX_Resolve, void, void *, u32, void *, u32, u32)(ctx, scene_tex, 0, ms_tex, 0, FMT_BGRA8);
+        M(ctx, CTX_Resolve, void, void *, u32, void *, u32, u32)(ctx, scene_tex, 0, ms_tex, 0, scene_fmt);
         M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &rdepth_rtv, 0);
         M(ctx, CTX_IASetLayout, void, void *)(ctx, 0);
         M(ctx, CTX_VSSetShader, void, void *, void *const *, u32)(ctx, vsblit, 0, 0);
@@ -1014,7 +1108,7 @@ int gpu_water_begin(void) {
         void *none = 0;
         M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 6, 1, &none);
         M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
-    } else M(ctx, CTX_CopyResource, void, void *, void *)(ctx, scene_tex, rt_tex);
+    } else M(ctx, CTX_CopyResource, void, void *, void *)(ctx, scene_tex, hdr_on ? hdr_tex : rt_tex);
     if (ms_on && depth_water) {                      /* the rays read the resolved copy: the water's own depth can */
         M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &cur_rtv, cur_dsv);   /* go in first, alone, */
         water_depth = 1;                             /* so each pixel is coloured once, by the nearest water */
@@ -1148,6 +1242,7 @@ void gpu_present(const u32 *cpu_pixels, int w, int h, int client_w, int client_h
     if (cpu_pixels) {                                /* a CPU-rendered frame: upload it first */
         ensure_target(w, h);
         ms_pending = 0;
+        scene_done = 1;
         M(ctx, CTX_UpdateSub, void, void *, u32, const Box *, const void *, u32, u32)(ctx, rt_tex, 0, 0, cpu_pixels, (u32)w * 4, 0);
     }
     resolve_frame();

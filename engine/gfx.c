@@ -759,6 +759,7 @@ static void gpu_run(void) {
                 nlate_glass = 0;
                 gpu_mark(GPU_GLASS);
             }
+            if (run == nruns) gpu_scene_end();                           /* the 3D done: its light to the screen's */
             continue;
         }
         if (e == exec_clear) solid(0, 0, W, H, ((const ClearCmd *)a)->color);

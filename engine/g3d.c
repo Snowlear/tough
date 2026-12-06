@@ -226,6 +226,9 @@ static i32 *st_start, *st_items;
 static int st_nx, st_nz, st_cells;
 static f32 st_x0, st_z0;
 int tough_light_grid = 2, g3d_grid_lights;
+int tough_hdr = 1, tough_bloom = 1;
+static f32 exposure_k = 1, emissive_k = 1;
+void g3d_exposure(f32 exposure, f32 emissive) { exposure_k = exposure > 0 ? exposure : 1; emissive_k = emissive > 0 ? emissive : 1; }
 
 int g3d_static_light(f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 range, f32 cos_in, f32 cos_out, u32 color, f32 strength) {
     if (range <= 0 || strength <= 0) return -1;
@@ -515,6 +518,7 @@ void g3d_gpu_params(GpuParams *p) {
     p->fogt[1] = (f32)(fog_top >> 8 & 255) / 255;
     p->fogt[2] = (f32)(fog_top & 255) / 255;
     p->fogt[3] = fog_hy;
+    p->hdr[0] = exposure_k; p->hdr[1] = emissive_k; p->hdr[2] = tough_bloom ? 0.6f : 0; p->hdr[3] = tough_hdr > 0 ? 1.0f : 0;
     p->time = ((f32)tough_ticks + (f32)tough_alpha / FX) / 60.0f;       /* seconds, smooth between steps */
     p->sun = (f32)sun_k / FX;
     /* the camera's rotation back to the world: the columns of the view rotation */
