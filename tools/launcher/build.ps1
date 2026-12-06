@@ -9,8 +9,10 @@ param([ValidateSet("windows-x64", "windows-arm64")][string]$Target = "windows-x6
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
 $root = Split-Path (Split-Path $here)
-$exe = & (Join-Path $root "build.ps1") (Join-Path $here "launcher.c") -Target $Target -Name "ToughLauncher" `
-           -WinExtra (Join-Path $here "launcher.rc")
+& (Join-Path $root "build.ps1") (Join-Path $here "launcher.c") -Target $Target -Name "ToughLauncher" `
+    -WinExtra (Join-Path $here "launcher.rc")
+$exe = Join-Path $root "build\$Target\ToughLauncher.exe"
+if (-not (Test-Path $exe)) { throw "no $exe" }
 if ($Install) {
     New-Item -ItemType Directory -Force $Install | Out-Null
     Copy-Item $exe (Join-Path $Install "ToughLauncher.exe") -Force
