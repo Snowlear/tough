@@ -180,10 +180,15 @@ int  gfx_text_shadow(int x, int y, const char *s, int scale, u32 color);
 int  gfx_text_width(const char *s, int scale);
 int  gfx_save_bmp(const char *path);
 
-/* Text from real fonts (text.c): TrueType files, read at run time - on Windows from C:\Windows\Fonts - their
- * variable weights and widths, kerning, any UTF-8 letter they have; drawn smooth at any size, in any colour. */
+/* Text from real fonts (text.c): font files read at run time - on Windows from C:\Windows\Fonts - with
+ * TrueType outlines or CFF ones (.otf; Android's Noto Sans CJK), their variable weights and widths, kerning,
+ * any UTF-8 letter they have; drawn smooth at any size, in any colour. */
 typedef struct Font Font;
-Font *font_open(const char *path);                   /* a .ttf (or a .ttc's first font); 0 if it is not there */
+Font *font_open(const char *path);                   /* a .ttf / .otf (or a collection's first face); 0 if it is not there */
+/* A collection (.ttc, .otc) holds several faces: Noto Sans CJK's are 0 Japanese, 1 Korean, 2 Simplified
+ * Chinese, 3 Traditional Chinese. 0 if the file has no such face. Faces of one file share its bytes. */
+Font *font_open_face(const char *path, int face);
+int   font_faces(const char *path);                  /* how many faces the file has (a plain font: 1; no font: 0) */
 Font *font_style(Font *f, f32 weight, f32 width, f32 slant);   /* a variable font at a weight / width (0: its own); a slant */
 int   font_glyph(const Font *f, u32 codepoint);      /* 0: the font has no such letter */
 f32   font_cap(const Font *f, f32 px);               /* capitals' height at px pixels to the em */

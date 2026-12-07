@@ -1,10 +1,13 @@
-/* Text from real fonts: TrueType outlines read from the font files the machine already has (on Windows,
+/* Text from real fonts: outlines read from the font files the machine already has (on Windows,
  * C:\Windows\Fonts), nothing shipped and no library.
  *
- *   the file       glyf/loca outlines (quadratic), cmap (format 4 and 12), hmtx, a collection's (.ttc) first
- *                  font; a variable font's (fvar, avar, gvar) every weight and width, the outlines and the
- *                  advances (gvar's phantom points) moved to it; kerning from GPOS's 'kern' pairs (format 1
- *                  and 2, through extension lookups) or the old kern table
+ *   the file       glyf/loca outlines (TrueType: quadratic) or a CFF table's (OpenType's other kind: cubic,
+ *                  each glyph a small program - Type 2 charstrings with their subroutines; CID-keyed fonts
+ *                  too, which is what Noto Sans CJK is); cmap (format 4 and 12), hmtx; any face of a
+ *                  collection (.ttc, .otc); a variable font's (fvar, avar, gvar) every weight and width, the
+ *                  outlines and the advances (gvar's phantom points) moved to it; kerning from GPOS's 'kern'
+ *                  pairs (format 1 and 2, through extension lookups) or the old kern table. Not read: CFF2
+ *                  (a variable font with cubic outlines), Type 1 charstrings
  *   the glyphs     each drawn once for its size: its outline cut into lines, the area each pixel has inside it
  *                  added up exactly (signed areas accumulated along each row), so edges are smooth at any
  *                  size; kept as white images, coloured when drawn (gfx_sprite_tint); an outline (the shape
@@ -32,6 +35,9 @@ struct Font {
     f32 slant;                                      /* x += y * slant */
     f32 *adv;                                       /* advances (font units), worked out as asked for (-1: not yet) */
     struct Font *base;
+    u32 cs, gsubr, fdsel;                           /* CFF: the CharStrings and global subroutines INDEXes, FDSelect (0: none) */
+    u32 *lsubr;                                     /* each font dict's local subroutines INDEX (0: it has none) */
+    int nfd;
 };
 
 static inline u16 be16(const u8 *p) { return (u16)(p[0] << 8 | p[1]); }
@@ -55,24 +61,167 @@ static u32 tx_table(const u8 *b, usize size, u32 off, const char *tag) {
     return 0;
 }
 
-Font *font_open(const char *path) {
-    usize size = 0;
-    const u8 *b = plat_read_file(path, &size);
+/* ---------------------------------------------------------------- CFF: the tables */
+
+/* An INDEX is a list of byte strings: how many (2 bytes), the size of an offset, count + 1 offsets (from 1),
+ * the bytes. A DICT is a string of numbers each followed by the operator they belong to. */
+static int cff_count(const Font *f, u32 o) { return o && (usize)o + 2 <= f->size ? be16(f->b + o) : 0; }
+
+static const u8 *cff_item(const Font *f, u32 o, int i, u32 *len) {
+    *len = 0;
+    if (!o || (usize)o + 3 > f->size) return 0;
+    const u8 *b = f->b;
+    u32 n = be16(b + o), osz = b[o + 2];
+    if (i < 0 || (u32)i >= n || osz < 1 || osz > 4) return 0;
+    usize data = (usize)o + 3 + osz * (n + 1) - 1;
+    if (data >= f->size) return 0;
+    const u8 *p = b + o + 3 + osz * (u32)i;
+    u32 a = 0, e = 0;
+    for (u32 k = 0; k < osz; k++) { a = a << 8 | p[k]; e = e << 8 | p[osz + k]; }
+    if (a < 1 || e < a || data + e > f->size) return 0;
+    *len = e - a;
+    return b + data + a;
+}
+
+static u32 cff_after(const Font *f, u32 o) {                                     /* the byte after an INDEX; 0: it runs out of the file */
+    if (!o || (usize)o + 2 > f->size) return 0;
+    u32 n = be16(f->b + o);
+    if (!n) return o + 2;
+    u32 len;
+    const u8 *last = cff_item(f, o, (int)n - 1, &len);
+    return last ? (u32)(last - f->b) + len : 0;
+}
+
+/* a DICT's operator op (two-byte ones as 0x0C00 | second): its numbers into out, how many there were (0: it
+ * is not there). Whole numbers only: the reals (a font's matrix, its blue zones) are not needed here. */
+static int cff_dict(const u8 *d, u32 len, int op, i32 *out, int max) {
+    i32 st[48];
+    int n = 0;
+    for (u32 i = 0; i < len;) {
+        int b0 = d[i], size = b0 == 28 ? 3 : b0 == 29 ? 5 : b0 >= 247 && b0 <= 254 ? 2 : 1;
+        if (i + (u32)size > len) break;
+        i32 v = 0;
+        if (b0 <= 21) {
+            int o = b0;
+            if (b0 == 12) { if (i + 2 > len) break; o = 0x0C00 | d[i + 1]; size = 2; }
+            if (o == op) {
+                for (int k = 0; k < n && k < max; k++) out[k] = st[k];
+                return n < max ? n : max;
+            }
+            n = 0;
+            i += (u32)size;
+            continue;
+        }
+        if (b0 == 28) v = bes16(d + i + 1);
+        else if (b0 == 29) v = (i32)be32(d + i + 1);
+        else if (b0 == 30) {                                                     /* a real: to its end nibble */
+            while (i + (u32)size < len && (d[i + (u32)size - 1] & 15) != 15 && d[i + (u32)size - 1] >> 4 != 15) size++;
+        }
+        else if (b0 >= 32 && b0 <= 246) v = b0 - 139;
+        else if (b0 >= 247 && b0 <= 250) v = (b0 - 247) * 256 + d[i + 1] + 108;
+        else if (b0 >= 251 && b0 <= 254) v = -(b0 - 251) * 256 - d[i + 1] - 108;
+        if (n < 48) st[n++] = v;
+        i += (u32)size;
+    }
+    return 0;
+}
+
+/* a font dict's Private DICT: where its local subroutines are (0: it has none) */
+static u32 cff_private(const Font *f, u32 cff, const u8 *d, u32 len) {
+    i32 v[2];
+    if (cff_dict(d, len, 18, v, 2) < 2 || v[0] <= 0 || v[1] <= 0) return 0;
+    u32 priv = cff + (u32)v[1], plen = (u32)v[0];
+    if ((usize)priv + plen > f->size || !cff_dict(f->b + priv, plen, 19, v, 1) || v[0] <= 0) return 0;
+    return priv + (u32)v[0];
+}
+
+static int cff_open(Font *f, u32 cff) {
+    const u8 *b = f->b;
+    if ((usize)cff + 4 > f->size || b[cff] != 1) return 0;                       /* 2 is CFF2 */
+    u32 top = cff_after(f, cff + b[cff + 2]), len;                               /* the header, the names, the Top DICTs, */
+    f->gsubr = cff_after(f, cff_after(f, top));                                  /* the strings, the global subroutines */
+    const u8 *d = cff_item(f, top, 0, &len);
+    i32 v[2];
+    if (!d || !f->gsubr || !cff_dict(d, len, 17, v, 1) || v[0] <= 0) return 0;
+    f->cs = cff + (u32)v[0];
+    if (!cff_count(f, f->cs) || (cff_dict(d, len, 0x0C06, v, 1) && v[0] != 2)) return 0;   /* Type 2 charstrings only */
+    if (cff_dict(d, len, 0x0C24, v, 1) && v[0] > 0) {                            /* CID-keyed: font dicts, each glyph in one of them */
+        u32 fda = cff + (u32)v[0];
+        f->nfd = cff_count(f, fda);
+        if (!f->nfd) return 0;
+        f->lsubr = plat_alloc(sizeof(u32) * (usize)f->nfd);
+        for (int i = 0; i < f->nfd; i++) {
+            u32 fl;
+            const u8 *fd = cff_item(f, fda, i, &fl);
+            f->lsubr[i] = fd ? cff_private(f, cff, fd, fl) : 0;
+        }
+        if (cff_dict(d, len, 0x0C25, v, 1) && v[0] > 0) {
+            usize s = (usize)cff + (u32)v[0];
+            if (s + 5 > f->size) return 0;
+            usize need = b[s] == 0 ? 1 + (usize)f->nglyphs : b[s] == 3 ? 5 + 3 * (usize)be16(b + s + 1) : f->size;
+            if (s + need > f->size) return 0;
+            f->fdsel = (u32)s;
+        }
+    } else {
+        f->nfd = 1;
+        f->lsubr = plat_alloc(sizeof(u32));
+        f->lsubr[0] = cff_private(f, cff, d, len);
+    }
+    return 1;
+}
+
+/* ---------------------------------------------------------------- opening */
+
+/* The files read so far: a collection's faces, and a file opened again, share its bytes. */
+#define TX_FILES 32
+static struct { char path[232]; const u8 *b; usize size; } tx_files[TX_FILES];
+static int tx_nfiles;
+
+static const u8 *tx_file(const char *path, usize *size, int *kept) {
+    for (int i = 0; i < tx_nfiles; i++) {
+        const char *a = tx_files[i].path, *c = path;
+        while (*a && *a == *c) { a++; c++; }
+        if (*a == *c) { *size = tx_files[i].size; *kept = 1; return tx_files[i].b; }
+    }
+    *kept = 0;
+    return plat_read_file(path, size);
+}
+
+static u32 tx_face(const u8 *b, usize size, int face, int *count) {              /* where face's table directory is; *count: 0 if it is not there */
+    *count = 0;
     if (!b || size < 64) return 0;
-    u32 off = 0;
-    if (b[0] == 't' && b[1] == 't' && b[2] == 'c' && b[3] == 'f') off = be32(b + 12);   /* a collection: its first */
+    if (!(b[0] == 't' && b[1] == 't' && b[2] == 'c' && b[3] == 'f')) { *count = face == 0; return 0; }
+    u32 n = be32(b + 8);
+    if (face < 0 || (u32)face >= n || 16 + 4 * (usize)face > size) return 0;
+    *count = (int)n;
+    return be32(b + 12 + 4 * face);
+}
+
+/* how many faces the file has: 1 for a font, more for a collection, 0 if it is not there or is no font */
+int font_faces(const char *path) {
+    usize size = 0;
+    int kept, n;
+    const u8 *b = tx_file(path, &size, &kept);
+    u32 off = tx_face(b, size, 0, &n);
+    if (n && !tx_table(b, size, off, "head")) n = 0;
+    if (b && !kept) plat_free((void *)b, size + 1);
+    return n;
+}
+
+static int tx_open(Font *f, u32 off) {
+    const u8 *b = f->b;
+    usize size = f->size;
     u32 head = tx_table(b, size, off, "head"), maxp = tx_table(b, size, off, "maxp"), hhea = tx_table(b, size, off, "hhea");
-    Font *f = plat_alloc(sizeof *f);
-    f->b = b;
-    f->size = size;
     f->glyf = tx_table(b, size, off, "glyf");
     f->loca = tx_table(b, size, off, "loca");
     f->hmtx = tx_table(b, size, off, "hmtx");
     f->cmap = 0;
-    if (!head || !maxp || !hhea || !f->glyf || !f->loca || !f->hmtx) return 0;   /* CFF fonts are not read */
+    u32 cff = f->glyf && f->loca ? 0 : tx_table(b, size, off, "CFF ");
+    if (!head || !maxp || !hhea || !f->hmtx || !(cff || (f->glyf && f->loca))) return 0;
     f->upem = be16(b + head + 18);
     f->loca_long = bes16(b + head + 50);
     f->nglyphs = be16(b + maxp + 4);
+    if (cff && !cff_open(f, cff)) return 0;
     f->ascent = bes16(b + hhea + 4);
     f->descent = bes16(b + hhea + 6);
     f->gap = bes16(b + hhea + 8);
@@ -111,8 +260,35 @@ Font *font_open(const char *path) {
     f->adv = plat_alloc(sizeof(f32) * (usize)(f->nglyphs + 1));
     for (int i = 0; i <= f->nglyphs; i++) f->adv[i] = -1;
     f->base = f;
+    return 1;
+}
+
+/* face: which font of a collection (.ttc, .otc), from 0; a file that is one font has only face 0 */
+Font *font_open_face(const char *path, int face) {
+    usize size = 0;
+    int kept, count;
+    const u8 *b = tx_file(path, &size, &kept);
+    u32 off = tx_face(b, size, face, &count);
+    Font *f = count ? plat_alloc(sizeof *f) : 0;
+    if (f) { f->b = b; f->size = size; }
+    if (!f || !tx_open(f, off)) {                                                /* no such file or face, or nothing we can read */
+        if (f) {
+            if (f->lsubr) plat_free(f->lsubr, sizeof(u32) * (usize)f->nfd);
+            plat_free(f, sizeof *f);
+        }
+        if (b && !kept) plat_free((void *)b, size + 1);
+        return 0;
+    }
+    if (!kept && tx_nfiles < TX_FILES && str_len(path) < sizeof tx_files[0].path) {
+        mem_copy(tx_files[tx_nfiles].path, path, str_len(path) + 1);
+        tx_files[tx_nfiles].b = b;
+        tx_files[tx_nfiles].size = size;
+        tx_nfiles++;
+    }
     return f;
 }
+
+Font *font_open(const char *path) { return font_open_face(path, 0); }
 
 /* a style of the same file: weight and width on a variable font's axes (0: as it is), a slant */
 Font *font_style(Font *base, f32 weight, f32 width, f32 slant) {
@@ -308,17 +484,227 @@ static void tx_gvar(const Font *f, int gid, f32 *x, f32 *y, int n, const u16 *en
 
 /* ---------------------------------------------------------------- outlines */
 
-typedef struct { f32 x, y; u8 on; } TxPt;
+typedef struct { f32 x, y; u8 on; } TxPt;           /* on: 1 on the outline, 0 a quadratic's control point, 2 a cubic's (two in a row) */
+
+/* A CFF glyph is a Type 2 charstring: numbers pushed on a stack, then an operator that takes them all - move,
+ * lines, cubic curves, each from where the last ended. Hints are skipped (but counted: a mask has a bit for
+ * each), the width some glyphs begin with is never read (the moves take their numbers from the top of the
+ * stack; advances come from hmtx), subroutines are other charstrings run in place. */
+typedef struct {
+    const Font *f;
+    TxPt *pts;
+    u16 *ends;
+    int n, max, nc, maxc, open;                     /* open: the first point of the contour being drawn (-1: none) */
+    int sp, nhints, done, bad;
+    u32 lsubr;
+    f32 x, y, st[48], reg[32];
+} Cff;
+
+static void cff_pt(Cff *c, f32 x, f32 y, int on) {
+    if (c->n >= c->max) { c->bad = 1; return; }
+    c->pts[c->n].x = x; c->pts[c->n].y = y; c->pts[c->n].on = (u8)on;
+    c->n++;
+}
+
+static void cff_close(Cff *c) {
+    if (c->open < 0) return;
+    if (c->n - c->open < 2) c->n = c->open;                                      /* a move and nothing drawn */
+    else if (c->nc < c->maxc) c->ends[c->nc++] = (u16)(c->n - 1);
+    else c->bad = 1;
+    c->open = -1;
+}
+
+static void cff_move(Cff *c, f32 dx, f32 dy) {
+    cff_close(c);
+    c->x += dx; c->y += dy;
+    c->open = c->n;
+    cff_pt(c, c->x, c->y, 1);
+}
+
+static void cff_line(Cff *c, f32 dx, f32 dy) {
+    if (c->open < 0) cff_move(c, 0, 0);
+    c->x += dx; c->y += dy;
+    cff_pt(c, c->x, c->y, 1);
+}
+
+static void cff_curve(Cff *c, f32 ax, f32 ay, f32 bx, f32 by, f32 ex, f32 ey) {  /* each from the one before */
+    if (c->open < 0) cff_move(c, 0, 0);
+    ax += c->x; ay += c->y; bx += ax; by += ay;
+    c->x = bx + ex; c->y = by + ey;
+    cff_pt(c, ax, ay, 2);
+    cff_pt(c, bx, by, 2);
+    cff_pt(c, c->x, c->y, 1);
+}
+
+static void cff_run(Cff *c, const u8 *p, u32 len, int depth) {
+    const u8 *end = p + len;
+    f32 *s = c->st;
+    while (p < end && !c->done && !c->bad) {
+        int b0 = *p++;
+        if (b0 >= 32 || b0 == 28) {                                              /* a number */
+            f32 v;
+            int more = b0 == 28 ? 2 : b0 < 247 ? 0 : b0 < 255 ? 1 : 4;
+            if (p + more > end || c->sp >= 48) { c->bad = 1; return; }
+            if (b0 == 28) v = bes16(p);
+            else if (b0 < 247) v = (f32)(b0 - 139);
+            else if (b0 < 251) v = (f32)((b0 - 247) * 256 + p[0] + 108);
+            else if (b0 < 255) v = (f32)(-(b0 - 251) * 256 - p[0] - 108);
+            else v = (f32)(i32)be32(p) / 65536.0f;
+            p += more;
+            s[c->sp++] = v;
+            continue;
+        }
+        int n = c->sp, i = 0;
+        f32 d = 0;
+        switch (b0) {
+        case 1: case 3: case 18: case 23: c->nhints += n / 2; break;             /* stems */
+        case 19: case 20:                                                        /* a hint mask: stems may come with it */
+            c->nhints += n / 2;
+            if (end - p < (c->nhints + 7) / 8) { c->bad = 1; return; }
+            p += (c->nhints + 7) / 8;
+            break;
+        case 21: if (n >= 2) cff_move(c, s[n - 2], s[n - 1]); break;
+        case 22: if (n >= 1) cff_move(c, s[n - 1], 0); break;
+        case 4: if (n >= 1) cff_move(c, 0, s[n - 1]); break;
+        case 5: for (; i + 1 < n; i += 2) cff_line(c, s[i], s[i + 1]); break;
+        case 6: case 7:                                                          /* across and up in turn */
+            for (int h = b0 == 6; i < n; i++, h = !h) cff_line(c, h ? s[i] : 0, h ? 0 : s[i]);
+            break;
+        case 8: for (; i + 5 < n; i += 6) cff_curve(c, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5]); break;
+        case 24:                                                                 /* curves, then a line */
+            for (; i + 7 < n; i += 6) cff_curve(c, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5]);
+            if (i + 1 < n) cff_line(c, s[i], s[i + 1]);
+            break;
+        case 25:                                                                 /* lines, then a curve */
+            for (; i + 7 < n; i += 2) cff_line(c, s[i], s[i + 1]);
+            if (i + 5 < n) cff_curve(c, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5]);
+            break;
+        case 26:                                                                 /* curves that start and end going up */
+            if (n & 1) d = s[i++];
+            for (; i + 3 < n; i += 4, d = 0) cff_curve(c, d, s[i], s[i + 1], s[i + 2], 0, s[i + 3]);
+            break;
+        case 27:                                                                 /* ... going across */
+            if (n & 1) d = s[i++];
+            for (; i + 3 < n; i += 4, d = 0) cff_curve(c, s[i], d, s[i + 1], s[i + 2], s[i + 3], 0);
+            break;
+        case 30: case 31:                                                        /* start up and end across, then the other way, in turn */
+            for (int h = b0 == 31; i + 3 < n; i += 4, h = !h) {
+                d = n - i == 5 ? s[i + 4] : 0;                                   /* the last may end off its axis */
+                if (h) cff_curve(c, s[i], 0, s[i + 1], s[i + 2], d, s[i + 3]);
+                else cff_curve(c, 0, s[i], s[i + 1], s[i + 2], s[i + 3], d);
+            }
+            break;
+        case 10: case 29: {                                                      /* a subroutine: the font dict's, or everyone's */
+            u32 at = b0 == 10 ? c->lsubr : c->f->gsubr, sl;
+            int cnt = cff_count(c->f, at);
+            if (n < 1 || depth >= 10) { c->bad = 1; return; }
+            const u8 *sub = cff_item(c->f, at, (int)s[n - 1] + (cnt < 1240 ? 107 : cnt < 33900 ? 1131 : 32768), &sl);
+            c->sp--;
+            if (sub) cff_run(c, sub, sl, depth + 1);
+            continue;                                                            /* the stack stays as it left it */
+        }
+        case 11: return;
+        case 14: cff_close(c); c->done = 1; break;
+        case 12: {
+            if (p >= end) { c->bad = 1; return; }
+            int b1 = *p++, keep = 1;
+            f32 a = n >= 2 ? s[n - 2] : 0, b = n >= 1 ? s[n - 1] : 0;
+            switch (b1) {
+            case 34: if (n >= 7) { cff_curve(c, s[0], 0, s[1], s[2], s[3], 0); cff_curve(c, s[4], 0, s[5], -s[2], s[6], 0); } keep = 0; break;
+            case 35: if (n >= 12) { cff_curve(c, s[0], s[1], s[2], s[3], s[4], s[5]); cff_curve(c, s[6], s[7], s[8], s[9], s[10], s[11]); } keep = 0; break;
+            case 36: if (n >= 9) { cff_curve(c, s[0], s[1], s[2], s[3], s[4], 0); cff_curve(c, s[5], 0, s[6], s[7], s[8], -(s[1] + s[3] + s[7])); } keep = 0; break;
+            case 37:
+                if (n >= 11) {
+                    f32 dx = s[0] + s[2] + s[4] + s[6] + s[8], dy = s[1] + s[3] + s[5] + s[7] + s[9];
+                    int wide = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy);
+                    cff_curve(c, s[0], s[1], s[2], s[3], s[4], s[5]);
+                    cff_curve(c, s[6], s[7], s[8], s[9], wide ? s[10] : -dx, wide ? -dy : s[10]);
+                }
+                keep = 0;
+                break;
+            /* arithmetic: fonts hardly ever use it; the numbers stay on the stack */
+            case 3: if (n >= 2) { s[n - 2] = a != 0 && b != 0; c->sp--; } break;
+            case 4: if (n >= 2) { s[n - 2] = a != 0 || b != 0; c->sp--; } break;
+            case 5: if (n >= 1) s[n - 1] = b == 0; break;
+            case 9: if (n >= 1) s[n - 1] = b < 0 ? -b : b; break;
+            case 10: if (n >= 2) { s[n - 2] = a + b; c->sp--; } break;
+            case 11: if (n >= 2) { s[n - 2] = a - b; c->sp--; } break;
+            case 12: if (n >= 2) { s[n - 2] = b != 0 ? a / b : 0; c->sp--; } break;
+            case 14: if (n >= 1) s[n - 1] = -b; break;
+            case 15: if (n >= 2) { s[n - 2] = a == b; c->sp--; } break;
+            case 18: if (n >= 1) c->sp--; break;
+            case 20: if (n >= 2) { if (b >= 0 && b < 32) c->reg[(int)b] = a; c->sp -= 2; } break;
+            case 21: if (n >= 1) s[n - 1] = b >= 0 && b < 32 ? c->reg[(int)b] : 0; break;
+            case 22: if (n >= 4) { s[n - 4] = s[n - 2] <= s[n - 1] ? s[n - 4] : s[n - 3]; c->sp -= 3; } break;
+            case 23: if (n < 48) s[c->sp++] = 0.5f; break;                       /* "random": the same glyph every time */
+            case 24: if (n >= 2) { s[n - 2] = a * b; c->sp--; } break;
+            case 26: if (n >= 1) s[n - 1] = b > 0 ? tough_sqrtf(b) : 0; break;
+            case 27: if (n >= 1 && n < 48) s[c->sp++] = b; break;
+            case 28: if (n >= 2) { s[n - 2] = b; s[n - 1] = a; } break;
+            case 29: if (n >= 2) { int k = b < 0 ? 0 : (int)b; s[n - 1] = k < n - 1 ? s[n - 2 - k] : 0; } break;
+            case 30:
+                if (n >= 2) {
+                    int cnt = (int)a, j = (int)b;
+                    c->sp -= 2;
+                    if (cnt > 0 && cnt <= c->sp) {
+                        f32 *r = s + c->sp - cnt, t[48];
+                        for (int k = 0; k < cnt; k++) t[((k + j) % cnt + cnt) % cnt] = r[k];
+                        for (int k = 0; k < cnt; k++) r[k] = t[k];
+                    }
+                }
+                break;
+            default: keep = 0; break;
+            }
+            if (keep) continue;
+            break;
+        }
+        default: break;                                                          /* nothing we know: its numbers go */
+        }
+        c->sp = 0;
+    }
+}
+
+static int cff_outline(const Font *f, int gid, TxPt *pts, int max, u16 *ends, int *ncont, int maxc) {
+    u32 len;
+    const u8 *cs = cff_item(f, f->cs, gid, &len);
+    if (!cs) return 0;
+    int fd = 0;
+    if (f->fdsel) {                                                              /* which font dict's subroutines */
+        const u8 *p = f->b + f->fdsel;
+        if (p[0] == 0) fd = gid < f->nglyphs ? p[1 + gid] : 0;
+        else {                                                                   /* ranges: a first glyph and a dict each */
+            int lo = 0, hi = be16(p + 1);
+            while (lo + 1 < hi) {
+                int mid = (lo + hi) / 2;
+                if (be16(p + 3 + 3 * mid) <= gid) lo = mid; else hi = mid;
+            }
+            fd = hi ? p[3 + 3 * lo + 2] : 0;
+        }
+    }
+    Cff c;
+    mem_set(&c, 0, sizeof c);
+    c.f = f; c.pts = pts; c.ends = ends; c.max = max; c.maxc = maxc; c.open = -1;
+    c.lsubr = fd < f->nfd ? f->lsubr[fd] : 0;
+    cff_run(&c, cs, len, 0);
+    cff_close(&c);
+    if (c.bad) return 0;
+    *ncont = c.nc;
+    return c.n;
+}
 
 /* glyph gid's outline at this style: points (font units, y up), the last point of each contour; its
  * advance in *adv */
 static int tx_outline(const Font *f, int gid, TxPt *pts, int max, u16 *ends, int *ncont, int maxc, f32 *adv, int depth) {
-    u32 len, at = tx_glyph_at(f, gid, &len);
     const u8 *b = f->b;
     const u8 *hm = b + f->hmtx;
     f32 aw = gid < f->nhm ? be16(hm + 4 * gid) : be16(hm + 4 * (f->nhm - 1));
-    f32 lsb = gid < f->nhm ? bes16(hm + 4 * gid + 2) : bes16(hm + 4 * f->nhm + 2 * (gid - f->nhm));
     *ncont = 0;
+    if (f->cs) {                                                                /* CFF: its own outlines, hmtx's advance */
+        *adv = aw;
+        return cff_outline(f, gid, pts, max, ends, ncont, maxc);
+    }
+    u32 len, at = tx_glyph_at(f, gid, &len);
+    f32 lsb = gid < f->nhm ? bes16(hm + 4 * gid + 2) : bes16(hm + 4 * f->nhm + 2 * (gid - f->nhm));
     static f32 px[TX_MAXPTS + 4], py[TX_MAXPTS + 4];
     if (!len) {                                                                 /* a space: only its advance moves */
         f32 xs[4] = {0, aw, 0, 0}, ys[4] = {0, 0, 0, 0};
@@ -410,6 +796,10 @@ static int tx_outline(const Font *f, int gid, TxPt *pts, int max, u16 *ends, int
 static f32 tx_advance(Font *f, int gid) {
     if (gid < 0 || gid >= f->nglyphs) return 0;
     if (f->adv[gid] >= 0) return f->adv[gid];
+    if (f->cs) {                                                                 /* CFF: hmtx has it, the glyph need not be run */
+        const u8 *hm = f->b + f->hmtx;
+        return f->adv[gid] = gid < f->nhm ? be16(hm + 4 * gid) : be16(hm + 4 * (f->nhm - 1));
+    }
     static TxPt pts[TX_MAXPTS];
     static u16 ends[512];
     int nc;
@@ -594,6 +984,20 @@ static void tx_quad(f32 *acc, int w, int h, f32 x0, f32 y0, f32 cx, f32 cy, f32 
     }
 }
 
+static void tx_cubic(f32 *acc, int w, int h, f32 x0, f32 y0, f32 ax, f32 ay, f32 bx, f32 by, f32 x1, f32 y1) {
+    f32 ex = x0 - 2 * ax + bx, ey = y0 - 2 * ay + by, fx = ax - 2 * bx + x1, fy = ay - 2 * by + y1;
+    f32 e = ex * ex + ey * ey, e2 = fx * fx + fy * fy;
+    int segs = 1 + (int)tough_sqrtf(tough_sqrtf(e > e2 ? e : e2) * 18);          /* as close to the curve as tx_quad's */
+    if (segs > 64) segs = 64;
+    f32 px = x0, py = y0;
+    for (int q = 1; q <= segs; q++) {
+        f32 t = (f32)q / segs, u = 1 - t, c0 = u * u * u, c1 = 3 * u * u * t, c2 = 3 * u * t * t, c3 = t * t * t;
+        f32 nx = c0 * x0 + c1 * ax + c2 * bx + c3 * x1, ny = c0 * y0 + c1 * ay + c2 * by + c3 * y1;
+        tx_line(acc, w, h, px, py, nx, ny);
+        px = nx; py = ny;
+    }
+}
+
 typedef struct { const Font *f; i32 key, gid; u8 kind; Image *img; i16 dx, dy; } TxGlyph;   /* kind: 0 plain, 1 outline, 2 shadow */
 static TxGlyph *tx_cache;
 static int tx_used;
@@ -635,20 +1039,23 @@ static TxGlyph *tx_get(Font *f, int gid, f32 px, int kind, f32 r) {
         int b = ends[c], cnt = b - a + 1;
         if (cnt < 2) continue;
         int st = -1;
-        for (int i = a; i <= b; i++) if (pts[i].on) { st = i; break; }
+        for (int i = a; i <= b; i++) if (pts[i].on == 1) { st = i; break; }
         f32 sx, sy;
         int k0, nk;
         if (st >= 0) { sx = pts[st].x - ix; sy = pts[st].y - iy; k0 = st + 1; nk = cnt - 1; }
         else { sx = (pts[a].x + pts[b].x) / 2 - ix; sy = (pts[a].y + pts[b].y) / 2 - iy; k0 = a; nk = cnt; }   /* all off */
-        f32 cx = sx, cy = sy, qx = 0, qy = 0;
-        int have_q = 0;
+        f32 cx = sx, cy = sy, qx = 0, qy = 0, ux = 0, uy = 0;
+        int have_q = 0, cubic = 0;
         for (int k = 0; k < nk; k++) {
             const TxPt *p = &pts[a + (k0 - a + k) % cnt];
             f32 tx = p->x - ix, ty = p->y - iy;
-            if (p->on) {
-                if (have_q) tx_quad(acc, w, hh, cx, cy, qx, qy, tx, ty);
+            if (p->on == 2) {                                                    /* a cubic's control points: two, then its end */
+                if (cubic++) { ux = tx; uy = ty; } else { qx = tx; qy = ty; }
+            } else if (p->on) {
+                if (cubic == 2) tx_cubic(acc, w, hh, cx, cy, qx, qy, ux, uy, tx, ty);
+                else if (have_q) tx_quad(acc, w, hh, cx, cy, qx, qy, tx, ty);
                 else tx_line(acc, w, hh, cx, cy, tx, ty);
-                cx = tx; cy = ty; have_q = 0;
+                cx = tx; cy = ty; have_q = 0; cubic = 0;
             } else {
                 if (have_q) {                                                    /* two off points: an on one between */
                     f32 mx = (qx + tx) / 2, my = (qy + ty) / 2;

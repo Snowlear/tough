@@ -172,6 +172,7 @@ engine it was last pointed at: `%APPDATA%\Tough Launcher\launcher.txt`, the line
 | `sprites.c` | Fast-scrolling parallax layers and up to 50 000 alpha-blended sprites (`--sprites=N`) | up/down sprite count, left/right scroll speed |
 | `bounce3d.c` | Bouncing beach ball: squash, roll, shadow | arrows orbit, Space kick, R reset |
 | `bounce.c` | 2D balls with collisions, pixel-art scaling | click new ball, Space jump, R reset |
+| `text.c` | Text from the machine's own fonts: both kinds of outline (TrueType, CFF), a variable font's weights, kerning, an outline, Chinese, Japanese and Korean from a collection's faces | `--font=path` the font for the lower half, `--face=N` |
 
 Keys every example has: **G** GPU / CPU renderer, **F** toggles the 60 FPS limit, **+ / -** render
 resolution, **F11** full screen (on a Mac also ⌃⌘F), **Esc** quit. The window can be resized or maximized.
@@ -272,6 +273,23 @@ A texture can be an atlas (`tiles_x` x `tiles_y` equal tiles): each vertex names
 in one draw. `mesh_free` gives a mesh back, GPU copy included, for worlds that build detail as the
 camera moves. `plat_read_file` reads a whole file, looking next to the program first.
 
+Text comes from the font files the machine already has; nothing is shipped and no library reads them.
+`font_open(path)` opens one, `text_draw` writes UTF-8 with it at any size (kerned, smooth, in any colour,
+with a soft shadow or an outline), `text_width` measures, and `font_style` gives a variable font's weights
+and widths, or a slant. Both kinds of outline are read: TrueType's (`glyf`, quadratic curves) and CFF's
+(`.otf`: cubic curves drawn by small programs, Type 2 charstrings with their subroutines; CID-keyed fonts
+too). CFF is what Android's only font with Chinese, Japanese and Korean has,
+`/system/fonts/NotoSansCJK-Regular.ttc`. That file is a collection: `font_open_face(path, n)` takes its
+face *n* (`font_faces(path)` says how many there are). Noto Sans CJK's faces are 0 Japanese, 1 Korean,
+2 Simplified Chinese, 3 Traditional Chinese: the same outlines, each face mapping a letter to the form its
+country writes. `font_glyph(font, codepoint)` says whether a font has a letter, for picking another font
+when it has not. Not read: CFF2 (a variable font with cubic outlines). Letters are placed one after
+another, left to right: there is no shaping, so no Arabic, Hindi or Thai. `examples/text.c` shows all of
+it (`text.exe --font=NotoSansCJK-Regular.ttc`): in white, Windows' TrueType fonts; in yellow, the same
+lines from Noto Sans CJK's CFF outlines.
+
+![text](docs/text.png)
+
 Input: `key_down`, `key_hit`, `mouse_x`, `mouse_y`, `mouse_down` / `mouse_hit` (left button),
 `mouse_right_down` / `mouse_right_hit` and `mouse_wheel` (notches since the last update). On a touch screen
 `touch_count`, `touch_x`, `touch_y`, `touch_down` and `touch_hit` give every finger; the first finger is
@@ -303,6 +321,7 @@ engine/base.c             memset/memcpy, strings, isqrt, random numbers (replace
 engine/core.c             main loop, thread pool, input, window size, frame limiter, stats overlay
 engine/gfx.c              command queue, band scheduler, 2D drawing, sprites, 3x5 font, BMP export
 engine/g3d.c              3D: culling, transforms, clipping, fog, SIMD z-buffer rasterizer, meshes
+engine/text.c             text from font files: TrueType and CFF outlines, collections, variable fonts, kerning
 engine/phys.c             physics in the ground plane: boxes with mass, their contacts, impulses
 engine/intro.c            the intro before every game: three seconds drawn in code, its sound made here too
 engine/platform_win32.c   Windows
@@ -313,7 +332,7 @@ engine/gpu_d3d11.c        GPU back end: Direct3D 11 called through COM tables by
 engine/gpu_metal.c        GPU back end: Metal called through objc_msgSend by hand, our Metal shaders
 engine/macos.h            what the two macOS files share: the Objective-C runtime, loaded at run time
 engine/gpu_none.c         stand-in for platforms without a GPU back end yet
-examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c
+examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c, text.c
 build_android.sh          the Android build: the libraries, the manifest, the APK and the bundle
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots),
                           launcher/ (Tough Launcher: launcher.c, its system side in sys_macos.c and
