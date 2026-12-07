@@ -505,7 +505,7 @@ extern int tough_gpu_key;                            /* 1 (default): G switches 
 extern int tough_paused;                             /* 1: the world holds still - update() still runs (for a menu), tough_ticks
                                                         stays, frames are drawn at the last step (tough_alpha = FX) */
 void tough_quit(void);                               /* end the run after this frame */
-/* The intro (intro.c): three seconds, drawn in code, before the game's init - MADE WITH TOUGH. Set these before
+/* The intro (intro.c): under five seconds, drawn in code, before the game's init - MADE WITH TOUGH. Set these before
  * tough_run. Its sound is the game's choice. A --shot run has no intro, so its steps are the game's own. */
 extern int tough_intro_sound;                        /* 1 (default): the intro has its sound; 0: it plays silent */
 extern int tough_intro;                              /* 1 (default); 0: no intro - for tools (the launcher), not games */

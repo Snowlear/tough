@@ -312,8 +312,9 @@ the program, for a settings file. With `tough_gpu_profile` on, `tough_gpu_ms[]` 
 took for each part of the frame (the shadows, the 3D, the sea, the glass, 2D, showing it). The whole API
 is in [engine/tough.h](engine/tough.h).
 
-Every game opens with the engine's intro: three seconds drawn in code at the window's own size (the
-launcher's machine coming to life, then MADE WITH TOUGH), played by `tough_run` before the game's `init`.
+Every game opens with the engine's intro: under five seconds drawn in code at the window's own size (the
+launcher's machine drafted on a blueprint stroke by stroke until the drawing becomes the thing, then MADE
+WITH TOUGH), played by `tough_run` before the game's `init`.
 Its sound is the game's choice: `tough_intro_sound = 0;` before `tough_run` and it plays silent. A `--shot`
 run has no intro, so its steps are the game's own.
 
@@ -327,7 +328,7 @@ engine/gfx.c              command queue, band scheduler, 2D drawing, sprites, 3x
 engine/g3d.c              3D: culling, transforms, clipping, fog, SIMD z-buffer rasterizer, meshes
 engine/text.c             text from font files: TrueType and CFF outlines, collections, variable fonts, kerning
 engine/phys.c             physics in the ground plane: boxes with mass, their contacts, impulses
-engine/intro.c            the intro before every game: three seconds drawn in code, its sound made here too
+engine/intro.c            the intro before every game: under five seconds drawn in code, its sound made here too
 engine/platform_win32.c   Windows
 engine/platform_linux.c   Linux / Raspberry Pi: system calls and thread start in x86-64 and ARM64 assembly
 engine/platform_macos.c   macOS: AppKit window and events, AudioQueue, threads; libSystem only, the rest dlopen'ed
