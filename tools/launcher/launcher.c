@@ -1072,38 +1072,64 @@ static void pic_check(Project *p) {
     if (a) { image_free(p->pic); p->pic = a; }       /* never drawn itself: the copies below are */
 }
 
-/* src at w x h: averaged down, or smoothly up (bilinear); darkened if dim */
-static Image *scaled_copy(const Image *src, int w, int h, int dim) {
+/* the part (sx, sy, sw, sh) of src at w x h: averaged down, or smoothly up (bilinear); darkened if dim */
+static Image *part_copy(const Image *src, int sx, int sy, int sw, int sh, int w, int h, int dim) {
     Image *img = image_new(w, h);
     img->opaque = 1;
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
             u32 r = 0, g = 0, b = 0;
-            if (w <= src->w && h <= src->h) {
-                int x0 = (int)((i64)x * src->w / w), x1 = (int)max64((i64)(x + 1) * src->w / w, x0 + 1);
-                int y0 = (int)((i64)y * src->h / h), y1 = (int)max64((i64)(y + 1) * src->h / h, y0 + 1);
+            if (w <= sw && h <= sh) {
+                int x0 = sx + (int)((i64)x * sw / w), x1 = sx + (int)max64((i64)(x + 1) * sw / w, (i64)x * sw / w + 1);
+                int y0 = sy + (int)((i64)y * sh / h), y1 = sy + (int)max64((i64)(y + 1) * sh / h, (i64)y * sh / h + 1);
                 u32 n = 0;
                 for (int yy = y0; yy < y1; yy++)
                     for (int xx = x0; xx < x1; xx++) { u32 c = src->px[yy * src->w + xx]; r += c >> 16 & 255; g += c >> 8 & 255; b += c & 255; n++; }
                 r /= n; g /= n; b /= n;
             } else {
-                f32 fx = ((f32)x + 0.5f) * src->w / w - 0.5f, fy = ((f32)y + 0.5f) * src->h / h - 0.5f;
-                int ix = (int)clamp64((i64)fx, 0, src->w - 1), iy = (int)clamp64((i64)fy, 0, src->h - 1);
-                int jx = ix + 1 < src->w ? ix + 1 : ix, jy = iy + 1 < src->h ? iy + 1 : iy;
+                f32 fx = ((f32)x + 0.5f) * sw / w - 0.5f, fy = ((f32)y + 0.5f) * sh / h - 0.5f;
+                int ix = (int)clamp64((i64)fx, 0, sw - 1), iy = (int)clamp64((i64)fy, 0, sh - 1);
+                int jx = ix + 1 < sw ? ix + 1 : ix, jy = iy + 1 < sh ? iy + 1 : iy;
                 f32 ax = fx - (f32)ix, ay = fy - (f32)iy;
                 if (ax < 0) ax = 0;
                 if (ay < 0) ay = 0;
-                u32 c00 = src->px[iy * src->w + ix], c10 = src->px[iy * src->w + jx], c01 = src->px[jy * src->w + ix], c11 = src->px[jy * src->w + jx];
-                for (int s = 16; s >= 0; s -= 8) {
-                    f32 v = ((c00 >> s & 255) * (1 - ax) + (c10 >> s & 255) * ax) * (1 - ay) + ((c01 >> s & 255) * (1 - ax) + (c11 >> s & 255) * ax) * ay;
+                const u32 *q0 = src->px + (sy + iy) * src->w + sx, *q1 = src->px + (sy + jy) * src->w + sx;
+                u32 c00 = q0[ix], c10 = q0[jx], c01 = q1[ix], c11 = q1[jx];
+                for (int k = 16; k >= 0; k -= 8) {
+                    f32 v = ((c00 >> k & 255) * (1 - ax) + (c10 >> k & 255) * ax) * (1 - ay) + ((c01 >> k & 255) * (1 - ax) + (c11 >> k & 255) * ax) * ay;
                     u32 q = (u32)(v + 0.5f);
-                    if (s == 16) r = q; else if (s == 8) g = q; else b = q;
+                    if (k == 16) r = q; else if (k == 8) g = q; else b = q;
                 }
             }
             if (dim) { r = r * 2 / 5; g = g * 2 / 5; b = b * 2 / 5; }
             img->px[y * w + x] = 0xFF000000u | r << 16 | g << 8 | b;
         }
     return img;
+}
+
+/* The picture in a frame of w x h, its shape kept. Nearly the frame's shape: it fills the frame, and what
+ * hangs over is cut. Another shape (an upright phone game in the wide frame): the whole picture, as large as
+ * fits, in the middle, over a dark and blurred fill of itself. */
+static Image *framed_copy(const Image *src, int w, int h, int dim) {
+    i64 pw = (i64)src->w * h, fw = (i64)src->h * w;          /* pw > fw: the picture is wider than the frame */
+    int cw = src->w, ch = src->h;                            /* the part of the picture that has the frame's shape */
+    if (pw > fw) cw = (int)max64((i64)src->h * w / h, 1); else ch = (int)max64((i64)src->w * h / w, 1);
+    int cx = (src->w - cw) / 2, cy = (src->h - ch) / 2;
+    if (pw * 100 <= fw * 118 && fw * 100 <= pw * 118) return part_copy(src, cx, cy, cw, ch, w, h, dim);
+    Image *tiny = part_copy(src, cx, cy, cw, ch, (int)max64(w / 24, 2), (int)max64(h / 24, 2), 1);
+    Image *out = part_copy(tiny, 0, 0, tiny->w, tiny->h, w, h, 1);        /* blurred by being made small, then large */
+    image_free(tiny);
+    int dw = w, dh = h;
+    if (pw > fw) dh = (int)max64((i64)w * src->h / src->w, 1); else dw = (int)max64((i64)h * src->w / src->h, 1);
+    Image *in = part_copy(src, 0, 0, src->w, src->h, dw, dh, dim);
+    int ox = (w - dw) / 2, oy = (h - dh) / 2;
+    for (int y = 0; y < dh; y++) mem_copy(out->px + (oy + y) * w + ox, in->px + y * dw, (usize)dw * 4);
+    for (int y = 0; y < dh; y++) {                           /* a hairline each side, so its edge reads against the fill */
+        if (ox > 0) out->px[(oy + y) * w + ox - 1] = 0xFF2A2F3A;
+        if (ox + dw < w) out->px[(oy + y) * w + ox + dw] = 0xFF2A2F3A;
+    }
+    image_free(in);
+    return out;
 }
 
 /* "2 h ago · 23 min" */
@@ -1129,7 +1155,7 @@ static void picture(Project *p, int slot, int x, int y, int w, int h, int dim) {
     if (p->pic && w > 0 && h > 0) {
         if (!p->shown[slot] || p->shown_w[slot] != w || p->shown_h[slot] != h || p->shown_dim[slot] != dim || p->shown_t[slot] != p->pic_t) {
             image_free(p->shown[slot]);                  /* last drawn in a frame already shown */
-            p->shown[slot] = scaled_copy(p->pic, w, h, dim);
+            p->shown[slot] = framed_copy(p->pic, w, h, dim);
             p->shown_w[slot] = w; p->shown_h[slot] = h; p->shown_dim[slot] = dim; p->shown_t[slot] = p->pic_t;
         }
         gfx_sprite(p->shown[slot], x, y);
