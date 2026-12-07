@@ -39,7 +39,9 @@ our own Metal source, compiled by the system when the game starts. Without Metal
 CPU's frames are shown through Core Graphics. A game's `C:\Windows\Fonts\...` paths work on the Mac too:
 the same faces from `/System/Library/Fonts/Supplemental`, Segoe UI as San Francisco, Consolas as SF Mono.
 
-On Android the game is a library the system's own `NativeActivity` loads: no Java of ours, no SDK headers.
+On Android the game is a library the system's own `NativeActivity` loads: no SDK headers, and no Java of ours
+but one empty class under that activity (`org.tough.ToughActivity`), there only so Google Play's automatic
+protection has code to put its checks in.
 It links only `libc` and `libandroid`, which every Android has; sound is AAudio, loaded at run time, and the
 few things only Java can do (hiding the system's bars, asking where the notch is) are called through the
 JNI table by hand. The frame goes straight into the window's buffer, each game pixel a whole number of

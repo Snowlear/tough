@@ -1,6 +1,7 @@
 /*
  * Tough platform layer: Android (ARM64 and x86-64), as a NativeActivity: the system's own activity loads
- * this library and calls ANativeActivity_onCreate; there is no Java of ours and no SDK header.
+ * this library and calls ANativeActivity_onCreate; there is no SDK header, and no Java of ours but the empty
+ * subclass build_android.sh gives the manifest (org.tough.ToughActivity, for Google Play's automatic protection).
  * The program links only what every Android has: libc (bionic, the system's interface, as libSystem is on
  * a Mac) and libandroid (the window, the input queue, the files packed in the APK). Sound is AAudio, loaded
  * at run time. The few things only Java can do (hiding the system's bars, asking where the screen's notch

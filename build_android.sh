@@ -24,8 +24,8 @@
 #   --vibrate                the game buzzes the phone (plat_vibrate): the manifest asks for VIBRATE
 #
 # Used only as tools, nothing of theirs ends up in the game but the packaging: the NDK's clang and linker
-# (no headers, no libraries of its: the game links the system's libc and libandroid), and the SDK's aapt2,
-# zipalign and apksigner; for a bundle, bundletool and a JDK's jarsigner. They are looked for in
+# (no headers, no libraries of its: the game links the system's libc and libandroid), the SDK's aapt2, d8,
+# zipalign and apksigner, a JDK's javac; for a bundle, bundletool and the JDK's jarsigner. They are looked for in
 # $ANDROID_NDK_HOME, $ANDROID_HOME, ~/Library/Android/sdk and a Unity editor's Android module; $BUNDLETOOL
 # names bundletool's jar, $JAVA_HOME the JDK.
 #
@@ -139,6 +139,18 @@ for abi in $(echo "$abis" | tr ',' ' '); do
     printf '%-16s %s  (%s bytes)\n' "android $abi" "lib$lib.so" "$(wc -c < "$work/lib/$abi/lib$lib.so" | tr -d ' ')" >&2
 done
 
+# ---------------------------------------------------------------- the activity: one empty class
+# The system's NativeActivity does all the work; ours only gives the APK some code (classes.dex), because
+# Google Play's automatic protection puts its checks into an app's code and refuses a bundle that has none.
+mkdir -p "$work/java/org/tough" "$work/classes" "$work/dex"
+cat > "$work/java/org/tough/ToughActivity.java" <<EOF
+package org.tough;
+public class ToughActivity extends android.app.NativeActivity {}
+EOF
+javac --release 11 -nowarn -classpath "$platform/android.jar" -d "$work/classes" "$work/java/org/tough/ToughActivity.java"
+java -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --release --min-api "$min_sdk" --lib "$platform/android.jar" \
+    --output "$work/dex" "$work/classes/org/tough/ToughActivity.class"    # the jar itself: the same on every system
+
 # ---------------------------------------------------------------- the manifest and the resources
 [ -n "$ares" ] && cp -R "$ares"/. "$work/res/"
 icon=""
@@ -166,7 +178,7 @@ cat > "$work/res/values/tough.xml" <<EOF
     </style>
 </resources>
 EOF
-# No Java of ours (hasCode false): the system's NativeActivity loads the library. It keeps the activity
+# The activity is NativeActivity under our name (org.tough.ToughActivity): it loads the library. It keeps the activity
 # through every change (turning, folding, a keyboard plugged in): the engine follows the window itself.
 # The back key comes to the game as Esc (enableOnBackInvokedCallback false: the old way, as a key).
 cat > "$work/AndroidManifest.xml" <<EOF
@@ -177,10 +189,10 @@ cat > "$work/AndroidManifest.xml" <<EOF
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     $tv_feature
     $vibrate
-    <application android:label="@string/tough_title" $icon $tv_app android:hasCode="false" android:isGame="true"
+    <application android:label="@string/tough_title" $icon $tv_app android:hasCode="true" android:isGame="true"
         android:appCategory="game" android:allowBackup="true" android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="false" android:theme="@style/Tough">
-        <activity android:name="android.app.NativeActivity" android:exported="true" android:launchMode="singleTask"
+        <activity android:name="org.tough.ToughActivity" android:exported="true" android:launchMode="singleTask"
             android:screenOrientation="$orient" android:resizeableActivity="true"
             android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|fontScale|colorMode|fontWeightAdjustment|grammaticalGender">
             <meta-data android:name="android.app.lib_name" android:value="$lib" />
@@ -201,7 +213,7 @@ find "$work/res" -name .DS_Store -delete
 if [ "$want_apk" = 1 ]; then
     "$bt/aapt2" link -o "$work/base.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip"
     # libraries stored as they are, each at a 16 KB boundary: the system maps them straight from the APK
-    (cd "$work" && zip_add -0 base.apk lib && { [ ! -d assets ] || zip_add base.apk assets; })
+    (cd "$work" && zip_add -0 base.apk lib && { [ ! -d assets ] || zip_add base.apk assets; } && cd dex && zip_add ../base.apk classes.dex)
     "$bt/zipalign" -f -P 16 4 "$work/base.apk" "$work/aligned.apk"
     if [ -n "$keystore" ]; then
         sign=(--ks "$keystore")
@@ -224,7 +236,7 @@ if [ "$want_apk" = 1 ]; then
     printf '%-16s %s  (%s bytes, signed with %s)\n' "android" "$dir/$name.apk" "$(wc -c < "$dir/$name.apk" | tr -d ' ')" "$signed" >&2
     if [ "$install" = 1 ]; then
         "$sdk/platform-tools/adb" install -r "$dir/$name.apk"
-        "$sdk/platform-tools/adb" shell am start -n "$app_id/android.app.NativeActivity"
+        "$sdk/platform-tools/adb" shell am start -n "$app_id/org.tough.ToughActivity"
     fi
 fi
 
@@ -236,7 +248,7 @@ if [ "$want_aab" = 1 ]; then
     "$bt/aapt2" link --proto-format -o "$work/proto.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip"
     rm -rf "$work/module"
     mkdir -p "$work/module/manifest"
-    (cd "$work/module" && unzip -q ../proto.apk && mv AndroidManifest.xml manifest/ && cp -R ../lib lib && { [ ! -d ../assets ] || cp -R ../assets assets; } && rm -f ../base.zip && zip_add ../base.zip .)
+    (cd "$work/module" && unzip -q ../proto.apk && mv AndroidManifest.xml manifest/ && cp -R ../lib lib && cp -R ../dex dex &&{ [ ! -d ../assets ] || cp -R ../assets assets; } && rm -f ../base.zip && zip_add ../base.zip .)
     rm -f "$dir/$name.aab"
     java -jar "$bundletool" build-bundle --modules="$work/base.zip" --output="$dir/$name.aab"
     if [ -n "$keystore" ]; then
