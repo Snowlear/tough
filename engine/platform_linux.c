@@ -100,6 +100,8 @@ const char *plat_arg(const char *prefix) {
 void plat_free(void *p, usize size) { if (p) sys3(SYS_munmap, p, size, 0); }
 
 /* from the environment, after argv: LC_ALL, then LC_MESSAGES, then LANG ("tr_TR.UTF-8" gives "tr") */
+void plat_vibrate(int ms, int strength) { (void)ms; (void)strength; }   /* no motor here */
+
 const char *plat_language(void) {
     static const char *vars[3] = {"LC_ALL=", "LC_MESSAGES=", "LANG="};
     static char code[3];

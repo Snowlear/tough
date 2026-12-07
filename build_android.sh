@@ -21,6 +21,7 @@
 #                            APK gets a debug key (fine for your own phone, refused by Google Play) and the
 #                            bundle is left unsigned.
 #   --min-sdk N              the oldest Android (default and lowest: 26, Android 8.0)
+#   --vibrate                the game buzzes the phone (plat_vibrate): the manifest asks for VIBRATE
 #
 # Used only as tools, nothing of theirs ends up in the game but the packaging: the NDK's clang and linker
 # (no headers, no libraries of its: the game links the system's libc and libandroid), and the SDK's aapt2,
@@ -30,7 +31,7 @@
 set -e
 root="$(cd "$(dirname "$0")" && pwd)"
 src=""; out=""; name=""; app_id=""; title=""; version="1.0"; vcode="1"; res=""; ares=""; orient="fullUser"
-abis="arm64-v8a,x86_64"; want_apk=0; want_aab=0; keystore=""; alias=""; min_sdk=26; install=0
+abis="arm64-v8a,x86_64"; want_apk=0; want_aab=0; keystore=""; alias=""; min_sdk=26; install=0; vibrate=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) shift 2 ;;
@@ -50,10 +51,11 @@ while [ $# -gt 0 ]; do
         --apk) want_apk=1; shift ;;
         --aab) want_aab=1; shift ;;
         --install) install=1; want_apk=1; shift ;;
+        --vibrate) vibrate='<uses-permission android:name="android.permission.VIBRATE" />'; shift ;;
         --icon|--cpu|--cc) shift 2 ;;                 # the Mac build's
         --app|--run|--all) shift ;;
         --) break ;;
-        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
         -*) echo "unknown option: $1" >&2; exit 1 ;;
         *) src="$1"; shift ;;
     esac
@@ -154,6 +156,7 @@ cat > "$work/AndroidManifest.xml" <<EOF
     <uses-sdk android:minSdkVersion="$min_sdk" android:targetSdkVersion="$target_sdk" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     $tv_feature
+    $vibrate
     <application android:label="@string/tough_title" $icon $tv_app android:hasCode="false" android:isGame="true"
         android:appCategory="game" android:allowBackup="true" android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="false" android:theme="@style/Tough">

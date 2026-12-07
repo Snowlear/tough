@@ -335,6 +335,8 @@ const char *plat_beside_exe(const char *name) {
 }
 
 /* the first of the languages the user reads Windows in: "tr-TR" gives "tr" */
+void plat_vibrate(int ms, int strength) { (void)ms; (void)strength; }   /* no motor here */
+
 const char *plat_language(void) {
     static char code[3];
     u16 buf[256];

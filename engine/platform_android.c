@@ -211,6 +211,62 @@ static void on_nothing(Activity *a) { (void)a; }
 /* The engine's state is the process's: a new activity gets a new process. The game has saved what it keeps. */
 static void on_destroy(Activity *a) { (void)a; _exit(0); }
 
+/* ---------------------------------------------------------------- a buzz (the game's thread)
+ * The motor is Java's. The game's thread joins Java's machine the first time, and keeps the Vibrator and
+ * the class that describes a buzz; after that a buzz is two calls. The manifest must ask for VIBRATE
+ * (build_android.sh --vibrate): without it Java throws, the exception is put out, and nothing happens. */
+static void *vib_env, *vib_obj, *vib_class, *vib_make, *vib_play;
+static int vib_state;                                /* 0 not tried yet, 1 ready, -1 there is none */
+
+static void vib_setup(void) {
+    void *env = 0;
+    vib_state = -1;
+    if (JNI(activity->vm, 4, i32 (*)(void *, void **, void *))(activity->vm, &env, 0) != 0 || !env) return;   /* AttachCurrentThread */
+    if (JNI(env, 19, i32 (*)(void *, i32))(env, 16) != 0) { j_failed(env); return; }                           /* PushLocalFrame */
+    JValue a;
+    a.j = 0;
+    a.l = JNI(env, 167, void *(*)(void *, const char *))(env, "vibrator");                                    /* NewStringUTF */
+    if (j_failed(env)) a.l = 0;
+    void *get = a.l ? j_method(env, activity->object, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;") : 0;
+    void *v = get ? JNI(env, 36, void *(*)(void *, void *, void *, const JValue *))(env, activity->object, get, &a) : 0;
+    if (j_failed(env)) v = 0;
+    void *cls = v ? JNI(env, 6, void *(*)(void *, const char *))(env, "android/os/VibrationEffect") : 0;      /* FindClass */
+    if (j_failed(env)) cls = 0;
+    void *make = cls ? JNI(env, 113, void *(*)(void *, void *, const char *, const char *))                   /* GetStaticMethodID */
+                           (env, cls, "createOneShot", "(JI)Landroid/os/VibrationEffect;") : 0;
+    if (j_failed(env)) make = 0;
+    void *play = make ? j_method(env, v, "vibrate", "(Landroid/os/VibrationEffect;)V") : 0;
+    if (play) {                                                             /* kept past this call: global references */
+        vib_obj = JNI(env, 21, void *(*)(void *, void *))(env, v);                                            /* NewGlobalRef */
+        vib_class = JNI(env, 21, void *(*)(void *, void *))(env, cls);
+    }
+    JNI(env, 20, void *(*)(void *, void *))(env, 0);                                                          /* PopLocalFrame */
+    if (!vib_obj || !vib_class) return;
+    vib_env = env;
+    vib_make = make;
+    vib_play = play;
+    vib_state = 1;
+}
+
+void plat_vibrate(int ms, int strength) {
+    if (ms <= 0 || tough_tv) return;
+    if (!vib_state) vib_setup();
+    if (vib_state < 0) return;
+    void *env = vib_env;
+    if (JNI(env, 19, i32 (*)(void *, i32))(env, 4) != 0) { j_failed(env); return; }                           /* PushLocalFrame */
+    JValue a[2], b;
+    a[0].j = ms > 2000 ? 2000 : ms;
+    a[1].j = 0;
+    a[1].i = strength < 1 ? 1 : strength > 255 ? 255 : strength;
+    b.j = 0;
+    b.l = JNI(env, 116, void *(*)(void *, void *, void *, const JValue *))(env, vib_class, vib_make, a);      /* CallStaticObjectMethodA */
+    if (!j_failed(env) && b.l) {
+        JNI(env, 63, void (*)(void *, void *, void *, const JValue *))(env, vib_obj, vib_play, &b);           /* CallVoidMethodA */
+        j_failed(env);
+    }
+    JNI(env, 20, void *(*)(void *, void *))(env, 0);                                                          /* PopLocalFrame */
+}
+
 /* ---------------------------------------------------------------- memory, time, files */
 void tough_crash_note(const char *s) { (void)s; }      /* a crash record: Windows only, so far */
 void plat_exit(int code) { _exit(code); }

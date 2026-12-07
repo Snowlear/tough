@@ -46,7 +46,8 @@ JNI table by hand. The frame goes straight into the window's buffer, each game p
 screen pixels, clear of the notch. On a television (`tough_tv`) the remote's d-pad and a gamepad's stick are
 the arrow keys, the centre button Enter, A Space; a 320 x 180 dp drawable named `banner` among the Android
 resources makes the APK a Google TV app as well. The back key is Esc; put aside (home, a call) the game waits, silent,
-and is told when it is back (`tough_interrupted`). `plat_read_file` finds the game's files in the APK, and
+and is told when it is back (`tough_interrupted`). `plat_vibrate(ms, strength)` buzzes the phone's motor
+(build with `--vibrate`). `plat_read_file` finds the game's files in the APK, and
 `plat_beside_exe` names a file in the app's own folder, for a save.
 
 The Linux build needs no X11 or Wayland. It runs from a plain text console and switches the console to

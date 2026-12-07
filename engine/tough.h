@@ -62,6 +62,11 @@ const char *plat_arg(const char *prefix);           /* text after "--name=" on t
 const char *plat_beside_exe(const char *name);      /* the full path of a file next to the program (static buffer) */
 usize plat_memory(void);                             /* bytes the program has in use (its own, private), 0 if unknown */
 const char *plat_language(void);                    /* the user's language, two small letters ("en", "tr"); "en" if unknown */
+/* A buzz of the phone's motor: ms long, strength 1 (faint) .. 255 (full). Nothing where there is no motor
+ * (a desktop, a television). Call it from the game's own thread (update or draw). On Android the manifest
+ * must ask for it: build with --vibrate. */
+#define TOUGH_VIBRATE 1
+void  plat_vibrate(int ms, int strength);
 void  plat_exit(int code);
 void  tough_crash_note(const char *s);               /* a line (the build, say) for crash.txt, if the game dies of a fault */
 int   plat_cpu_count(void);
