@@ -52,6 +52,16 @@ and is told when it is back (`tough_interrupted`). `plat_vibrate(ms, strength)` 
 (build with `--vibrate`). `plat_read_file` finds the game's files in the APK, and
 `plat_beside_exe` names a file in the app's own folder, for a save.
 
+A game can sell things through Google Play (`store_*` in `tough.h`: things kept for good, things used up,
+subscriptions). Google Play takes payments only through its own library, Play Billing, so that is the one
+library the engine lets in, and only into a game whose code calls `store_*`: the store's C code is an archive
+the linker takes only when called, and only then does the Android build add the library, its permission and
+the small Java class that talks to it (`engine/android/ToughStore.java`), shrunk by R8. A game that sells
+nothing has none of it. The library and everything it needs are pinned with their SHA-256 in
+`engine/android/billing.lock` (`tools/play_billing.py` moves them to a newer version). On a computer there is
+no shop, unless the game is started with `--store-test`, a pretend shop for trying its screens
+(`examples/shop.c`).
+
 The Linux build needs no X11 or Wayland. It runs from a plain text console and switches the console to
 graphics mode itself. It needs read access to `/dev/fb0` and `/dev/input` (the `video` and `input`
 groups, or `sudo`).
@@ -178,6 +188,7 @@ engine it was last pointed at: `%APPDATA%\Tough Launcher\launcher.txt`, the line
 | `sprites.c` | Fast-scrolling parallax layers and up to 50 000 alpha-blended sprites (`--sprites=N`) | up/down sprite count, left/right scroll speed |
 | `bounce3d.c` | Bouncing beach ball: squash, roll, shadow | arrows orbit, Space kick, R reset |
 | `bounce.c` | 2D balls with collisions, pixel-art scaling | click new ball, Space jump, R reset |
+| `shop.c` | The store: a thing kept for good, coins used up, a subscription; Google Play on Android, `--store-test` a pretend shop on a computer (`--store-answer=cancel\|wait\|fail`) | click or 1 / 2 / 3 buy |
 | `text.c` | Text from the machine's own fonts: both kinds of outline (TrueType, CFF), a variable font's weights, kerning, an outline, Chinese, Japanese and Korean from a collection's faces | `--font=path` the font for the lower half, `--face=N` |
 
 Keys every example has: **G** GPU / CPU renderer, **F** toggles the 60 FPS limit, **+ / -** render
@@ -339,9 +350,14 @@ engine/gpu_d3d11.c        GPU back end: Direct3D 11 called through COM tables by
 engine/gpu_metal.c        GPU back end: Metal called through objc_msgSend by hand, our Metal shaders
 engine/macos.h            what the two macOS files share: the Objective-C runtime, loaded at run time
 engine/gpu_none.c         stand-in for platforms without a GPU back end yet
-examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c, text.c
+engine/store.c            the store: products, prices, what the player owns, what is still to be handed out
+engine/store_play.c       its shop on Android: Google Play, through engine/android/ToughStore.java (JNI)
+engine/store_try.c        its shop on a computer: none, or a pretend one (--store-test)
+engine/android/           the store's Java class, and Google Play Billing pinned: billing.lock, .xml, .pro
+examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c, text.c, shop.c
 build_android.sh          the Android build: the libraries, the manifest, the APK and the bundle
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots),
+                          play_billing.py (pins Google Play Billing and what it needs),
                           launcher/ (Tough Launcher: launcher.c, its system side in sys_macos.c and
                           sys_windows.c, its backdrop in backdrop.c, its icon drawn by make_icon.py into
                           launcher.icns, launcher.ico and logo.h; build.ps1 makes the Windows exe;

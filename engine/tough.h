@@ -496,6 +496,37 @@ void  audio_close(void);
  * the platform's; 0 if there is no device */
 int   plat_audio_open(int rate, int frames, void (*fill)(i16 *out, int frames));
 
+/* ---------------------------------------------------------------- the store (store*.c): what the player buys
+ * A game that sells nothing calls none of these, and then nothing of a store is in it: the store's code is
+ * linked only into a game that calls it, and only then does an Android build add Google Play Billing, its
+ * permission and its classes to the package.
+ * On Android the shop is Google Play. On a computer there is none (store_ready() is -1) unless the game is
+ * started with --store-test: a pretend shop that sells at once, for trying the game's own screens;
+ * --store-answer=cancel|wait|fail makes it answer otherwise (wait: paid 5 s later), it keeps what it sold in
+ * store-test.txt next to the program, and --store-reset forgets that.
+ * The products are made in Play Console, each with an id; the game names them once, at its start, with
+ * their kinds. Call these from the game's own thread (init, update, draw). */
+enum { STORE_ONCE = 1,                               /* bought once, kept for good: no more ads, a set of levels */
+       STORE_USES,                                   /* used up, bought again and again: a bag of coins */
+       STORE_SUB };                                  /* a subscription (its base plan) */
+typedef struct { const char *id; int kind; } StoreItem;
+void store_start(const StoreItem *items, int count); /* at most 64, ids under 64 letters */
+int  store_ready(void);                              /* 1 the shop is open, 0 still asking, -1 there is none here */
+const char *store_price(const char *id);             /* in the player's money, as the shop writes it ("49,99 TL"),
+                                                        UTF-8; 0 until the shop has said */
+int  store_buy(const char *id);                      /* shows the shop's sheet; 0 when it cannot now (not open, price
+                                                        not known yet, another purchase going on, already owned) */
+enum { STORE_BOUGHT = 1, STORE_CANCELLED, STORE_WAITING, STORE_FAILED };
+int  store_result(void);                             /* how the last purchase ended, said once; 0: nothing new.
+                                                        STORE_WAITING: to be paid later (cash at a shop): it comes in
+                                                        by itself once paid, even days later */
+int  store_owned(const char *id);                    /* STORE_ONCE, STORE_SUB: 1 while the player has it (remembered
+                                                        for a phone with no connection) */
+/* STORE_USES: how many were bought and not handed out yet. A purchase may come in at any time (a later payment,
+ * one made while the game was away), so ask now and then. From this call on they count as handed out: give
+ * them and save the game at once. */
+int  store_take(const char *id);
+
 /* ---------------------------------------------------------------- core (core.c) */
 extern int tough_fps;
 extern i64 tough_ticks;                              /* update steps since start */

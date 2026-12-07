@@ -35,24 +35,37 @@ function Build-One($src, $target) {
         $arch = if ($target -eq "windows-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $dir "$name.exe"
         $plat = @((Join-Path $root "engine\platform_win32.c"), (Join-Path $root "engine\gpu_d3d11.c")) + $WinExtra
-        $extra = "-target", "$arch-windows-gnu", "-mno-stack-arg-probe", "-Wl,--subsystem,windows",
-                 "-Wl,--entry,tough_entry", "-lkernel32", "-luser32", "-lgdi32", "-lwinmm",
-                 "-lapi-ms-win-core-synch-l1-2-0"
+        $code = "-target", "$arch-windows-gnu", "-mno-stack-arg-probe"
+        $link = "-Wl,--subsystem,windows", "-Wl,--entry,tough_entry", "-lkernel32", "-luser32", "-lgdi32", "-lwinmm",
+                "-lapi-ms-win-core-synch-l1-2-0"
     } elseif ($target -like "macos-*") {
         $arch = if ($target -eq "macos-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $dir $name
         $plat = (Join-Path $root "engine\platform_macos.c"), (Join-Path $root "engine\gpu_metal.c")
-        $extra = "-target", "$arch-macos", "-lSystem"   # the rest (AppKit, Metal, ...) is loaded when it starts
+        $code = "-target", "$arch-macos"
+        $link = @("-lSystem")                          # the rest (AppKit, Metal, ...) is loaded when it starts
     } else {
         $arch = if ($target -eq "linux-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $dir $name
         $plat = (Join-Path $root "engine\platform_linux.c"), (Join-Path $root "engine\gpu_none.c")
-        $extra = "-target", "$arch-linux-none", "-static", "-fno-pie", "-no-pie", "-s", "-Wl,--gc-sections"
+        $code = "-target", "$arch-linux-none", "-fno-pie"
+        $link = "-static", "-no-pie", "-s", "-Wl,--gc-sections"
     }
-    if ($arch -eq "x86_64") { $extra += "-mcpu=" + $(if ($Cpu -eq "modern") { "x86_64_v3" } else { "x86_64" }) }
+    if ($arch -eq "x86_64") { $code += "-mcpu=" + $(if ($Cpu -eq "modern") { "x86_64_v3" } else { "x86_64" }) }
     New-Item -ItemType Directory -Force $dir | Out-Null
-    & $zig cc @common @extra @engine @plat $src -o $out
-    if ($LASTEXITCODE -ne 0) { throw "build failed: $src ($target)" }
+    # the store (store.c, store_try.c) in an archive: the linker takes it only into a game that calls store_*
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("tough-store-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    try {
+        foreach ($f in "store", "store_try") {
+            & $zig cc @common @code -c (Join-Path $root "engine\$f.c") -o (Join-Path $tmp "$f.o")
+            if ($LASTEXITCODE -ne 0) { throw "build failed: engine\$f.c ($target)" }
+        }
+        & $zig ar rcs (Join-Path $tmp "store.a") (Join-Path $tmp "store.o") (Join-Path $tmp "store_try.o")
+        if ($LASTEXITCODE -ne 0) { throw "build failed: the store's archive ($target)" }
+        & $zig cc @common @code @link @engine @plat $src (Join-Path $tmp "store.a") -o $out
+        if ($LASTEXITCODE -ne 0) { throw "build failed: $src ($target)" }
+    } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
     Write-Host ("{0,-14} {1}  ({2:N0} bytes)" -f $target, $out, (Get-Item $out).Length)
     return $out
 }

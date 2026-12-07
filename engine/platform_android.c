@@ -108,7 +108,8 @@ i32  AConfiguration_getUiModeType(void *config);
 void AConfiguration_delete(void *config);
 
 /* ---------------------------------------------------------------- what the two threads share */
-static Activity *activity;
+Activity *tough_android_activity;                    /* not static: the store (store_play.c) calls Java itself */
+#define activity tough_android_activity
 static volatile i32 gate;                            /* a lock round the window and the input queue */
 static void *window, *queue;                         /* the main thread sets them, the game thread uses them: both under `gate` */
 static volatile i32 resumed, focused;
