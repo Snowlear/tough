@@ -113,6 +113,10 @@ Android NDK's clang (as a compiler only) and the SDK's packers; a Unity editor's
 The libraries are built for 16 KB pages, the APK targets the newest Android the SDK has, and
 `./build_android.sh --help` lists the rest (version, icon, files, orientation, CPUs).
 
+The same build runs on Windows in Git's bash (`bash build.sh src/main.c --target android ...`): the SDK, a JDK
+and bundletool are found by themselves when they are unpacked under `%USERPROFILE%\Android` (`sdk`, `jdk`,
+`bundletool`), and the JDK's `jar` stands in for `zip`, which that bash does not have.
+
 A game kept in its own folder or repository builds with the same script: give it the game's main
 file, an output folder and a name. The engine compiles one C file next to its own, so a bigger game
 includes its other files from there.

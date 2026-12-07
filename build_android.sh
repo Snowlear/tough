@@ -28,6 +28,11 @@
 # zipalign and apksigner; for a bundle, bundletool and a JDK's jarsigner. They are looked for in
 # $ANDROID_NDK_HOME, $ANDROID_HOME, ~/Library/Android/sdk and a Unity editor's Android module; $BUNDLETOOL
 # names bundletool's jar, $JAVA_HOME the JDK.
+#
+# On Windows the script runs in Git's bash (bash build.sh ... --target android). There the SDK is also looked
+# for in %LOCALAPPDATA%\Android\Sdk and ~/Android/sdk, a JDK in ~/Android/jdk and bundletool's jar in
+# ~/Android/bundletool, so nothing has to be set if they are unpacked there. Git's bash has no zip: the
+# JDK's jar writes the archives instead.
 set -e
 root="$(cd "$(dirname "$0")" && pwd)"
 src=""; out=""; name=""; app_id=""; title=""; version="1.0"; vcode="1"; res=""; ares=""; orient="fullUser"
@@ -77,7 +82,7 @@ work="$dir/$name.work"
 newest() { ls -d "$@" 2>/dev/null | sort -V | tail -1; }
 unity="$(newest /Applications/Unity/Hub/Editor/*/PlaybackEngines/AndroidPlayer)"
 sdk=""
-for d in "$ANDROID_HOME" "$ANDROID_SDK_ROOT" "$HOME/Library/Android/sdk" "$unity/SDK"; do
+for d in "$ANDROID_HOME" "$ANDROID_SDK_ROOT" "$HOME/Library/Android/sdk" "$unity/SDK" "$HOME/Android/sdk" "$LOCALAPPDATA/Android/Sdk"; do
     [ -n "$d" ] && [ -d "$d/build-tools" ] && { sdk="$d"; break; }
 done
 ndk=""
@@ -94,8 +99,23 @@ llvm="$(newest "$ndk"/toolchains/llvm/prebuilt/*)/bin"
 java_home="$JAVA_HOME"
 [ -z "$java_home" ] && [ -x "$unity/OpenJDK/bin/java" ] && java_home="$unity/OpenJDK"
 [ -z "$java_home" ] && java_home="$(/usr/libexec/java_home 2>/dev/null || true)"
+[ -z "$java_home" ] && java_home="$(newest "$HOME"/Android/jdk/*)"
 [ -x "$java_home/bin/java" ] || { echo "no JDK: install one and set JAVA_HOME" >&2; exit 1; }
 export JAVA_HOME="$java_home" PATH="$java_home/bin:$PATH"
+
+# zip_add [-0] ARCHIVE FILES...: put files (folders whole) into an archive, made if it is not there; -0 stores
+# them as they are. Where there is no zip program (Git's bash on Windows) the JDK's jar does the same.
+zip_add() {
+    local store="" ar mode
+    [ "$1" = "-0" ] && { store=1; shift; }
+    ar="$1"; shift
+    if command -v zip >/dev/null 2>&1; then
+        if [ -n "$store" ]; then zip -q -r -0 "$ar" "$@"; else zip -q -r "$ar" "$@"; fi
+    else
+        mode=--update; [ -f "$ar" ] || mode=--create
+        jar $mode --file "$ar" --no-manifest ${store:+--no-compress} "$@"
+    fi
+}
 
 # ---------------------------------------------------------------- the game: one library for each CPU
 rm -rf "$work"
@@ -116,7 +136,7 @@ for abi in $(echo "$abis" | tr ',' ' '); do
         -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
         -Wl,-soname,"lib$lib.so" -landroid -lc -ldl -o "$work/symbols/$abi/lib$lib.so"
     "$llvm/llvm-strip" --strip-unneeded -o "$work/lib/$abi/lib$lib.so" "$work/symbols/$abi/lib$lib.so"
-    printf '%-16s %s  (%s bytes)\n' "android $abi" "lib$lib.so" "$(stat -f %z "$work/lib/$abi/lib$lib.so" 2>/dev/null || stat -c %s "$work/lib/$abi/lib$lib.so")" >&2
+    printf '%-16s %s  (%s bytes)\n' "android $abi" "lib$lib.so" "$(wc -c < "$work/lib/$abi/lib$lib.so" | tr -d ' ')" >&2
 done
 
 # ---------------------------------------------------------------- the manifest and the resources
@@ -181,7 +201,7 @@ find "$work/res" -name .DS_Store -delete
 if [ "$want_apk" = 1 ]; then
     "$bt/aapt2" link -o "$work/base.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip"
     # libraries stored as they are, each at a 16 KB boundary: the system maps them straight from the APK
-    (cd "$work" && zip -q -r -0 base.apk lib && { [ ! -d assets ] || zip -q -r base.apk assets; })
+    (cd "$work" && zip_add -0 base.apk lib && { [ ! -d assets ] || zip_add base.apk assets; })
     "$bt/zipalign" -f -P 16 4 "$work/base.apk" "$work/aligned.apk"
     if [ -n "$keystore" ]; then
         sign=(--ks "$keystore")
@@ -199,7 +219,7 @@ if [ "$want_apk" = 1 ]; then
         sign=(--ks "$dbg" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey)
         signed="a debug key: for your own phone, not for Google Play"
     fi
-    "$bt/apksigner" sign "${sign[@]}" --out "$dir/$name.apk" "$work/aligned.apk"
+    java -jar "$bt/lib/apksigner.jar" sign "${sign[@]}" --out "$dir/$name.apk" "$work/aligned.apk"   # the jar itself: the same on every system
     rm -f "$dir/$name.apk.idsig"
     printf '%-16s %s  (%s bytes, signed with %s)\n' "android" "$dir/$name.apk" "$(wc -c < "$dir/$name.apk" | tr -d ' ')" "$signed" >&2
     if [ "$install" = 1 ]; then
@@ -211,12 +231,12 @@ fi
 # ---------------------------------------------------------------- the bundle, for Google Play
 if [ "$want_aab" = 1 ]; then
     bundletool="$BUNDLETOOL"
-    [ -z "$bundletool" ] && bundletool="$(newest "$unity"/Tools/bundletool-all-*.jar "$sdk"/bundletool*.jar)"
+    [ -z "$bundletool" ] && bundletool="$(newest "$unity"/Tools/bundletool-all-*.jar "$sdk"/bundletool*.jar "$HOME"/Android/bundletool/bundletool-all-*.jar)"
     [ -f "$bundletool" ] || { echo "no bundletool: download bundletool-all.jar (github.com/google/bundletool) and set BUNDLETOOL to it" >&2; exit 1; }
     "$bt/aapt2" link --proto-format -o "$work/proto.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip"
     rm -rf "$work/module"
     mkdir -p "$work/module/manifest"
-    (cd "$work/module" && unzip -q ../proto.apk && mv AndroidManifest.xml manifest/ && cp -R ../lib lib && { [ ! -d ../assets ] || cp -R ../assets assets; } && zip -q -r ../base.zip .)
+    (cd "$work/module" && unzip -q ../proto.apk && mv AndroidManifest.xml manifest/ && cp -R ../lib lib && { [ ! -d ../assets ] || cp -R ../assets assets; } && rm -f ../base.zip && zip_add ../base.zip .)
     rm -f "$dir/$name.aab"
     java -jar "$bundletool" build-bundle --modules="$work/base.zip" --output="$dir/$name.aab"
     if [ -n "$keystore" ]; then
@@ -230,6 +250,6 @@ if [ "$want_aab" = 1 ]; then
         signed="NOT signed: Google Play needs --keystore and --key-alias"
     fi
     # the libraries with their symbols, for Google Play's crash reports (App bundle explorer > Downloads > upload)
-    (cd "$work/symbols" && rm -f "$dir/$name-symbols.zip" && zip -q -r "$dir/$name-symbols.zip" .)
+    (cd "$work/symbols" && rm -f "$dir/$name-symbols.zip" && zip_add "$dir/$name-symbols.zip" .)
     printf '%-16s %s  (%s bytes, version %s, code %s, %s)\n' "android" "$dir/$name.aab" "$(wc -c < "$dir/$name.aab" | tr -d ' ')" "$version" "$vcode" "$signed" >&2
 fi
