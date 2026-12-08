@@ -82,6 +82,10 @@ frame (`image_capture`). Draw it with `gfx_sprite(img, x, y)` (alpha-blended), `
 `gfx_sprite_tint` or `gfx_blit`; `image_free` gives it back. On the GPU all images share one texture
 atlas, so thousands of sprites are a handful of draws.
 
+When the frame changes size (a resized window, a phone turned round) the old picture is lost, unless the
+game sets `gfx_keep_old = 1`: then the last frame drawn at the old size is left in `gfx_old`, for passing
+from the old picture to the new one. The game owns it: `image_free(gfx_old); gfx_old = 0;` when done.
+
 ## Text
 
 Text comes from the font files the machine already has; nothing is shipped and no library reads them.

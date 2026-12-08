@@ -58,6 +58,24 @@ void gfx_init(int w, int h) {
     gfx_fb = plat_framebuffer();
 }
 
+int gfx_keep_old;
+Image *gfx_old;
+
+/* The frame takes another size: the window was resized, a phone was turned. What was drawn is lost with the
+ * old memory, unless the game asked for it (gfx_keep_old): then the last frame is left in gfx_old. */
+int gfx_resize(int w, int h) {
+    if (w == gfx_w && h == gfx_h && gfx_fb) return 1;
+    if (gfx_keep_old && gfx_fb && gfx_w > 0 && gfx_h > 0) {
+        if (gfx_old) image_free(gfx_old);
+        gfx_old = image_new(gfx_w, gfx_h);
+        mem_copy(gfx_old->px, gfx_fb, (usize)gfx_w * gfx_h * 4);
+        gfx_old->opaque = 1;
+    }
+    if (!plat_resize_framebuffer(w, h)) return 0;
+    gfx_init(w, h);
+    return 1;
+}
+
 /* ---------------------------------------------------------------- command queue */
 
 static void *grow(void *old, usize old_size, usize new_size) {

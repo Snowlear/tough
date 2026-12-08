@@ -150,6 +150,12 @@ extern int gfx_w, gfx_h;
 typedef struct { int w, h, opaque; u32 *px; int gpu_x, gpu_y, gpu_ok; void *gpu_tex; int tiles_x, tiles_y; } Image;
 
 void gfx_init(int w, int h);
+/* The frame at another size (the engine calls it when the window changes, a tool may). With gfx_keep_old set,
+ * the last frame drawn at the old size is left in gfx_old, opaque, for a game that wants to pass from the old
+ * picture to the new one: the game owns it, and gives it back with image_free and gfx_old = 0. */
+int  gfx_resize(int w, int h);
+extern int gfx_keep_old;
+extern Image *gfx_old;
 void gfx_flush(void);                                /* draw every queued command now */
 u32  rgb(i64 r, i64 g, i64 b);
 u32  gfx_lerp_color(u32 a, u32 b, i64 t, i64 tmax);

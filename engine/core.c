@@ -131,10 +131,7 @@ static int sync_size(void) {
     int h = tough_pixel_scale ? (int)max64(vh / tough_pixel_scale, 1) : base_h;
     int rs = (int)clamp64(tough_render_scale, 25, 100);
     if (tough_pixel_scale && rs < 100) { w = (int)max64(w * rs / 100, 1); h = (int)max64(h * rs / 100, 1); }
-    if (w != gfx_w || h != gfx_h) {
-        if (!plat_resize_framebuffer(w, h)) return 0;
-        gfx_init(w, h);
-    }
+    if (w != gfx_w || h != gfx_h) return gfx_resize(w, h);
     return 1;
 }
 
