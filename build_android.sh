@@ -70,7 +70,14 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -z "$src" ] && src="$root/examples/bounce.c"
-case "$src" in /*) ;; *) src="$(pwd)/$src" ;; esac
+# paths as given are from the folder the script was started in; the script changes folder as it packs, so the
+# ones it uses there are made whole first (--out build)
+whole() { case "$1" in /*|[A-Za-z]:[\\/]*) printf '%s' "$1" ;; *) printf '%s' "$(pwd)/$1" ;; esac; }
+src="$(whole "$src")"
+[ -n "$out" ] && out="$(whole "$out")"
+[ -n "$res" ] && res="$(whole "$res")"
+[ -n "$ares" ] && ares="$(whole "$ares")"
+[ -n "$keystore" ] && keystore="$(whole "$keystore")"
 [ -z "$name" ] && name="$(basename "$src" .c)"
 [ -z "$title" ] && title="$name"
 lib="$(echo "$name" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_\n' '_')"            # the library's name: libNAME.so
