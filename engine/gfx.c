@@ -100,12 +100,46 @@ static void band_job(void *ctx, int i) {
     }
 }
 
+/* Images freed while commands are queued. A queued command holds only the image's address and the bands read
+ * the pixels in gfx_flush(), so image_free() then keeps the image here until the queue has run. (A picture a
+ * game remakes at another size in the middle of a frame was freed under its own queued sprite: on Android,
+ * where memory goes back to the system at once, the band threads crashed on it.) */
+static Image **dead;
+static int ndead, dead_cap;
+static int flushing;                 /* the program draws its queue (gfx_flush has run): only then is a free put off */
+
+static void image_release(Image *img) {
+    gpu_texture_free(img->gpu_tex);
+    plat_free(img->px, (usize)img->w * img->h * 4);
+    plat_free(img, sizeof *img);
+}
+
+static int dead_keep(Image *img) {
+    if (ndead == dead_cap) {
+        int ncap = dead_cap ? dead_cap * 2 : 64;
+        Image **d = plat_alloc(sizeof *d * (usize)ncap);
+        if (!d) return 0;
+        if (dead) { mem_copy(d, dead, sizeof *d * (usize)ndead); plat_free(dead, sizeof *d * (usize)dead_cap); }
+        dead = d;
+        dead_cap = ncap;
+    }
+    dead[ndead++] = img;
+    return 1;
+}
+
+static void dead_release(void) {
+    for (int i = 0; i < ndead; i++) image_release(dead[i]);
+    ndead = 0;
+}
+
 void gfx_flush(void) {
-    if (ncmds == 0) { g3d_frame_reset(); return; }
+    flushing = 1;
+    if (ncmds == 0) { dead_release(); g3d_frame_reset(); return; }
     if (tough_gpu) {
         gpu_run();
         ncmds = 0;
         arena_used = 0;
+        dead_release();
         g3d_frame_reset();
         return;
     }
@@ -136,6 +170,7 @@ void gfx_flush(void) {
     tough_parallel(band_job, 0, nb);
     ncmds = 0;
     arena_used = 0;
+    dead_release();
     g3d_frame_reset();
 }
 
@@ -306,9 +341,9 @@ Image *image_new(int w, int h) {
 
 void image_free(Image *img) {
     if (!img) return;
-    gpu_texture_free(img->gpu_tex);
-    plat_free(img->px, (usize)img->w * img->h * 4);
-    plat_free(img, sizeof *img);
+    /* a queued command may still draw it; a program that never flushes (a windowless test) frees at once */
+    if (flushing && ncmds > 0 && dead_keep(img)) return;
+    image_release(img);
 }
 
 void image_capture(Image *img, int x, int y) {
