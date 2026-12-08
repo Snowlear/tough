@@ -74,20 +74,22 @@ build_one() {   # $1 source, $2 target (macos-arm64 or macos-x64), $3 output fil
         set -- "$cc"
     fi
     mkdir -p "$(dirname "$o")"
-    # the store (store.c, store_try.c) in an archive: the linker takes it only into a game that calls store_*
-    local tmp f
+    # the store and the ads (store.c, store_try.c, ads.c, ads_try.c) in an archive: the linker takes each only
+    # into a game that calls store_* or ads_*
+    local tmp f parts=()
     tmp="$(mktemp -d)"
-    for f in store store_try; do
+    for f in store store_try ads ads_try; do
         "$@" -O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin \
             -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" -c "$root/engine/$f.c" -o "$tmp/$f.o"
+        parts+=("$tmp/$f.o")
     done
-    if [ "$cc" = "zig" ]; then zig ar rcs "$tmp/store.a" "$tmp/store.o" "$tmp/store_try.o"
-    else ar rcs "$tmp/store.a" "$tmp/store.o" "$tmp/store_try.o"; fi
+    if [ "$cc" = "zig" ]; then zig ar rcs "$tmp/parts.a" "${parts[@]}"
+    else ar rcs "$tmp/parts.a" "${parts[@]}"; fi
     "$@" -O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin \
         -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" \
         "$root/engine/base.c" "$root/engine/core.c" "$root/engine/gfx.c" "$root/engine/g3d.c" \
         "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" "$root/engine/intro.c" \
-        "$root/engine/platform_macos.c" "$root/engine/gpu_metal.c" "$s" "$tmp/store.a" \
+        "$root/engine/platform_macos.c" "$root/engine/gpu_metal.c" "$s" "$tmp/parts.a" \
         -lSystem -Wl,-dead_strip -o "$o"
     rm -rf "$tmp"
 }

@@ -53,17 +53,20 @@ function Build-One($src, $target) {
     }
     if ($arch -eq "x86_64") { $code += "-mcpu=" + $(if ($Cpu -eq "modern") { "x86_64_v3" } else { "x86_64" }) }
     New-Item -ItemType Directory -Force $dir | Out-Null
-    # the store (store.c, store_try.c) in an archive: the linker takes it only into a game that calls store_*
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("tough-store-" + [guid]::NewGuid().ToString("N"))
+    # the store and the ads (store.c, store_try.c, ads.c, ads_try.c) in an archive: the linker takes each only
+    # into a game that calls store_* or ads_*
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("tough-parts-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force $tmp | Out-Null
     try {
-        foreach ($f in "store", "store_try") {
+        $parts = @()
+        foreach ($f in "store", "store_try", "ads", "ads_try") {
             & $zig cc @common @code -c (Join-Path $root "engine\$f.c") -o (Join-Path $tmp "$f.o")
             if ($LASTEXITCODE -ne 0) { throw "build failed: engine\$f.c ($target)" }
+            $parts += Join-Path $tmp "$f.o"
         }
-        & $zig ar rcs (Join-Path $tmp "store.a") (Join-Path $tmp "store.o") (Join-Path $tmp "store_try.o")
-        if ($LASTEXITCODE -ne 0) { throw "build failed: the store's archive ($target)" }
-        & $zig cc @common @code @link @engine @plat $src (Join-Path $tmp "store.a") -o $out
+        & $zig ar rcs (Join-Path $tmp "parts.a") @parts
+        if ($LASTEXITCODE -ne 0) { throw "build failed: the archive of the store and the ads ($target)" }
+        & $zig cc @common @code @link @engine @plat $src (Join-Path $tmp "parts.a") -o $out
         if ($LASTEXITCODE -ne 0) { throw "build failed: $src ($target)" }
     } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
     Write-Host ("{0,-14} {1}  ({2:N0} bytes)" -f $target, $out, (Get-Item $out).Length)

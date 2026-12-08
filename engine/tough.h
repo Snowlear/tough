@@ -527,6 +527,48 @@ int  store_owned(const char *id);                    /* STORE_ONCE, STORE_SUB: 1
  * them and save the game at once. */
 int  store_take(const char *id);
 
+/* ---------------------------------------------------------------- ads (ads*.c): what pays for a free game
+ * A game that shows no ads calls none of these, and then nothing of ads is in it: the ads' code is linked only
+ * into a game that calls it, and only then does an Android build add Google's ads library (AdMob), its consent
+ * form, their permissions and their classes to the package (that build needs --admob-id: the app's id in AdMob).
+ * Before the first ad the player is asked what the law where they live wants asked (in Europe: consent, with
+ * Google's form, made in AdMob under Privacy & messaging). ads_start does all of it by itself - the form, then
+ * the ads library, then one ad of each kind kept loaded, the next loaded as one is shown - and the game only
+ * asks whether one is ready. On a computer there are no ads (ads_state() is -1) unless the game is started
+ * with --ads-test: pretend ones, nothing drawn, for trying the game's own flow (a full screen ad "shows" for
+ * 2 seconds and a reward is earned; --ads-answer=close|fail|none: closed early, not shown, never ready).
+ * The units are made in AdMob, each with an id; while the game is being made, use Google's test units
+ * (docs/ads.md). Call these from the game's own thread (init, update, draw). */
+enum { ADS_FULL = 1,                                 /* a full screen at a pause: between two levels (an interstitial) */
+       ADS_REWARD,                                   /* a full screen the player chooses to watch, for a reward */
+       ADS_BANNER };                                 /* a strip along an edge of the screen */
+typedef struct { int kind; const char *unit; } AdsUnit;   /* the unit's id in AdMob: "ca-app-pub-.../..." */
+/* One unit for each kind the game uses. options: words with spaces between, or 0:
+ *   children          every ad as for a child (a game children play too: Google Play's Families rules)
+ *   rating=G          the oldest audience an ad may be made for: G, PG, T or MA
+ *   test-device=ID    this phone gets test ads, also from real units (its id is in the phone's log)
+ *   test-europe       a test device counts as being in Europe: the consent form shows wherever the phone is */
+void ads_start(const AdsUnit *units, int count, const char *options);
+int  ads_state(void);                                /* 1 ads may be shown; 0 not yet (the player is being asked, or
+                                                        cannot be reached now); -1 there are none here */
+int  ads_ready(int kind);                            /* one is loaded: ads_show would show it now (ADS_BANNER: it is
+                                                        on the screen) */
+int  ads_show(int kind);                             /* ADS_FULL, ADS_REWARD: over the game, which the system holds
+                                                        until the ad is closed; 0 when none is ready */
+int  ads_showing(void);                              /* 1 from ads_show until that ad is gone */
+enum { ADS_CLOSED = 1, ADS_REWARDED, ADS_FAILED };
+int  ads_result(void);                               /* how the ad shown last ended, said once; 0: nothing new.
+                                                        ADS_REWARDED: watched to its end: give the reward.
+                                                        ADS_CLOSED: an ADS_FULL ended, or an ADS_REWARD was closed
+                                                        early. ADS_FAILED: it could not be shown */
+enum { ADS_BOTTOM = 1, ADS_TOP };
+void ads_banner(int where);                          /* the strip: ADS_BOTTOM, ADS_TOP; 0 takes it away */
+int  ads_banner_height(void);                        /* framebuffer pixels it covers from that edge now (0: it is not
+                                                        there): keep the game's buttons out of them */
+int  ads_privacy(void);                              /* 1: the player has choices they may change (Europe): the game
+                                                        must offer a button for it, in its settings */
+void ads_privacy_show(void);                         /* that button: Google's form again */
+
 /* ---------------------------------------------------------------- core (core.c) */
 extern int tough_fps;
 extern i64 tough_ticks;                              /* update steps since start */

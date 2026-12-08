@@ -22,10 +22,17 @@
 #                            bundle is left unsigned.
 #   --min-sdk N              the oldest Android (default and lowest: 26, Android 8.0)
 #   --vibrate                the game buzzes the phone (plat_vibrate): the manifest asks for VIBRATE
+#   --admob-id ID            the app's id in AdMob (ca-app-pub-...~...): needed by a game that shows ads, and
+#                            only by it
+#   --no-ad-id               a game with ads that must not read the phone's advertising id (one made for
+#                            children alone): the manifest does not ask for it
 #   A game whose code calls store_* (tough.h) sells through Google Play: the build adds Google Play Billing, its
-#   permission and our class that talks to it, shrunk by R8 (NAME-mapping.txt beside the APK; the bundle carries
-#   it). The library's files are named in engine/android/billing.lock and downloaded once into ~/Android/billing
-#   (on a Mac ~/Library/Android/billing; $TOUGH_BILLING_CACHE). A game that calls none of them gets none of it.
+#   permission and our class that talks to it. A game whose code calls ads_* shows ads: the build adds Google's
+#   ads library (AdMob) and its consent form, their permissions and our class that talks to them. Either way
+#   the added code is shrunk by R8 (NAME-mapping.txt beside the APK; the bundle carries it). The libraries'
+#   files are named in engine/android/billing.lock, ads.lock or both.lock and downloaded once into
+#   ~/Android/billing (on a Mac ~/Library/Android/billing; $TOUGH_BILLING_CACHE). A game that calls none of
+#   them gets none of it: no library, no class, no permission.
 #
 # Used only as tools, nothing of theirs ends up in the game but the packaging: the NDK's clang and linker
 # (no headers, no libraries of its: the game links the system's libc and libandroid), the SDK's aapt2, d8,
@@ -41,6 +48,7 @@ set -e
 root="$(cd "$(dirname "$0")" && pwd)"
 src=""; out=""; name=""; app_id=""; title=""; version="1.0"; vcode="1"; res=""; ares=""; orient="fullUser"
 abis="arm64-v8a,x86_64"; want_apk=0; want_aab=0; keystore=""; alias=""; min_sdk=26; install=0; vibrate=""
+admob_id=""; ad_id=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) shift 2 ;;
@@ -57,6 +65,8 @@ while [ $# -gt 0 ]; do
         --keystore) keystore="$2"; shift 2 ;;
         --key-alias) alias="$2"; shift 2 ;;
         --min-sdk) min_sdk="$2"; shift 2 ;;
+        --admob-id) admob_id="$2"; shift 2 ;;
+        --no-ad-id) ad_id=0; shift ;;
         --apk) want_apk=1; shift ;;
         --aab) want_aab=1; shift ;;
         --install) install=1; want_apk=1; shift ;;
@@ -64,7 +74,7 @@ while [ $# -gt 0 ]; do
         --icon|--cpu|--cc) shift 2 ;;                 # the Mac build's
         --app|--run|--all) shift ;;
         --) break ;;
-        -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
         -*) echo "unknown option: $1" >&2; exit 1 ;;
         *) src="$1"; shift ;;
     esac
@@ -137,17 +147,21 @@ for abi in $(echo "$abis" | tr ',' ' '); do
         x86_64) flags=(--target=x86_64-linux-android$min_sdk -march=x86-64-v2) ;;     # what every Android x86-64 has
         *) echo "unknown ABI: $abi (arm64-v8a, x86_64)" >&2; exit 1 ;;
     esac
-    mkdir -p "$work/lib/$abi" "$work/symbols/$abi" "$work/store/$abi"
+    mkdir -p "$work/lib/$abi" "$work/symbols/$abi" "$work/parts/$abi"
     cflags=(-O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden
             -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}")
-    # the store in an archive: the linker takes it only into a game that calls store_*
-    for f in store store_play; do "$llvm/clang" "${cflags[@]}" -c "$root/engine/$f.c" -o "$work/store/$abi/$f.o"; done
-    "$llvm/llvm-ar" rcs "$work/store/$abi/libstore.a" "$work/store/$abi/store.o" "$work/store/$abi/store_play.o"
+    # the store and the ads in an archive: the linker takes each only into a game that calls store_* or ads_*
+    parts=()
+    for f in store store_play ads ads_admob; do
+        "$llvm/clang" "${cflags[@]}" -c "$root/engine/$f.c" -o "$work/parts/$abi/$f.o"
+        parts+=("$work/parts/$abi/$f.o")
+    done
+    "$llvm/llvm-ar" rcs "$work/parts/$abi/libparts.a" "${parts[@]}"
     # 16 KB pages: what Android 15's new phones use, and Google Play asks for
     "$llvm/clang" "${cflags[@]}" -shared \
         "$root/engine/base.c" "$root/engine/core.c" "$root/engine/gfx.c" "$root/engine/g3d.c" \
         "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" "$root/engine/intro.c" \
-        "$root/engine/platform_android.c" "$root/engine/gpu_none.c" "$src" "$work/store/$abi/libstore.a" \
+        "$root/engine/platform_android.c" "$root/engine/gpu_none.c" "$src" "$work/parts/$abi/libparts.a" \
         -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
         -Wl,-soname,"lib$lib.so" -landroid -lc -ldl -o "$work/symbols/$abi/lib$lib.so"
     "$llvm/llvm-strip" --strip-unneeded -o "$work/lib/$abi/lib$lib.so" "$work/symbols/$abi/lib$lib.so"
@@ -163,24 +177,39 @@ package org.tough;
 public class ToughActivity extends android.app.NativeActivity {}
 EOF
 
-# ---------------------------------------------------------------- the store: Google Play Billing, for a game that sells
-# Only when the game's code called store_* did the linker take the store in; then, and only then, the package gets
-# Google's library (the one way Google Play takes payments), our class that talks to it (engine/android), the
-# library's permission and its part of the manifest. The library and what it needs are named, with their SHA-256,
-# in engine/android/billing.lock (tools/play_billing.py writes it): downloaded once into a cache, checked each time.
-store=""; store_top=""; store_app=""; link_extra=()
-if "$llvm/llvm-nm" "$work/symbols/$abi/lib$lib.so" | tr -d '\r' | grep -q ' [tT] store_start$'; then
-    store="$work/billing"
-    lock="$root/engine/android/billing.lock"
+# ---------------------------------------------------------------- Google's libraries: for a game that sells, or shows ads
+# Only when the game's code called store_* or ads_* did the linker take that part in; then, and only then, the
+# package gets Google's library for it (Google Play takes payments only through Play Billing; AdMob's ads come
+# only through Google's ads library, with its consent form), our class that talks to it (engine/android), the
+# library's permissions and its part of the manifest. The libraries and what they need are named, with their
+# SHA-256, in engine/android/billing.lock, ads.lock or both.lock (tools/play_libs.py writes them): downloaded
+# once into a cache, checked each time.
+play=""; play_top=""; play_app=""; link_extra=(); has_store=""; has_ads=""; libs=""
+syms="$("$llvm/llvm-nm" "$work/symbols/$abi/lib$lib.so" | tr -d '\r')"
+printf '%s\n' "$syms" | grep -q ' [tT] store_start$' && { has_store=1; libs="billing"; }
+printf '%s\n' "$syms" | grep -q ' [tT] ads_start$' && { has_ads=1; libs="${has_store:+both}"; libs="${libs:-ads}"; }
+if [ -z "$has_ads" ] && [ -n "$admob_id" ]; then
+    echo "--admob-id: the game calls no ads_*, so it has no ads and the id is left out" >&2
+fi
+if [ -n "$libs" ]; then
+    if [ -n "$has_ads" ]; then
+        case "$admob_id" in
+        ca-app-pub-*~*) ;;
+        '') echo "the game shows ads (it calls ads_start): --admob-id ca-app-pub-...~... is needed, the app's id in AdMob" >&2; exit 1 ;;
+        *) echo "--admob-id must look like ca-app-pub-1234567890123456~1234567890 (the app's id, not a unit's)" >&2; exit 1 ;;
+        esac
+    fi
+    play="$work/play"
+    lock="$root/engine/android/$libs.lock"
     need="$(tr -d '\r' < "$lock" | awk '$1 == "min-sdk" { print $2 }')"      # (a Windows checkout may have CRLF lines)
-    [ "$min_sdk" -lt "$need" ] && { echo "--min-sdk: Google Play Billing needs $need" >&2; exit 1; }
+    [ "$min_sdk" -lt "$need" ] && { echo "--min-sdk: Google's libraries need $need" >&2; exit 1; }
     cache="$TOUGH_BILLING_CACHE"
     [ -z "$cache" ] && { if [ "$(uname -s)" = Darwin ]; then cache="$HOME/Library/Android/billing"; else cache="$HOME/Android/billing"; fi; }
     sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
     native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }   # a path for Java
     case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) sep=';' ;; *) sep=':' ;; esac
-    rm -rf "$store"
-    mkdir -p "$store/res"
+    rm -rf "$play"
+    mkdir -p "$play/res"
     jars=(); packages=(); n=0
     while read -r hash repo path pkg; do
         case "$hash" in ''|'#'*|min-sdk) continue ;; esac
@@ -189,34 +218,52 @@ if "$llvm/llvm-nm" "$work/symbols/$abi/lib$lib.so" | tr -d '\r' | grep -q ' [tT]
             case "$repo" in google) url="https://dl.google.com/dl/android/maven2/$path" ;; *) url="https://repo1.maven.org/maven2/$path" ;; esac
             mkdir -p "$(dirname "$file")"
             curl -fsSL -o "$file.part" "$url" || { echo "cannot download $url" >&2; exit 1; }
-            [ "$(sha "$file.part")" = "$hash" ] || { rm -f "$file.part"; echo "$url is not the file billing.lock names" >&2; exit 1; }
+            [ "$(sha "$file.part")" = "$hash" ] || { rm -f "$file.part"; echo "$url is not the file $libs.lock names" >&2; exit 1; }
             mv "$file.part" "$file"
         fi
         n=$((n + 1))
         case "$path" in
         *.jar) jars+=("$(native "$file")") ;;
         *.aar)
-            mkdir -p "$store/aar/$n"
-            (cd "$store/aar/$n" && unzip -q -o "$file")
-            [ -f "$store/aar/$n/classes.jar" ] && jars+=("$(native "$store/aar/$n/classes.jar")")
-            for j in "$store/aar/$n"/libs/*.jar; do [ -f "$j" ] && jars+=("$(native "$j")"); done
+            mkdir -p "$play/aar/$n"
+            (cd "$play/aar/$n" && unzip -q -o "$file")
+            [ -f "$play/aar/$n/classes.jar" ] && jars+=("$(native "$play/aar/$n/classes.jar")")
+            for j in "$play/aar/$n"/libs/*.jar; do [ -f "$j" ] && jars+=("$(native "$j")"); done
             case "$pkg" in
             *:nores) packages+=("${pkg%:nores}") ;;
             -) ;;
             *) packages+=("$pkg")
-               "$bt/aapt2" compile --dir "$store/aar/$n/res" -o "$store/res/$n.zip"
-               link_extra+=(-R "$store/res/$n.zip") ;;
+               "$bt/aapt2" compile --dir "$play/aar/$n/res" -o "$play/res/$n.zip"
+               link_extra+=(-R "$play/res/$n.zip") ;;
             esac ;;
         esac
     done < <(tr -d '\r' < "$lock")
     link_extra+=(--auto-add-overlay)
-    # its part of the manifest, with the game's id
-    part="$store/billing.xml"
-    tr -d '\r' < "$root/engine/android/billing.xml" > "$part"
-    store_top="$(printf '\n'; sed -n '/^<!-- application -->$/q;p' "$part" | sed '1,/-->$/d' | sed "s/\${applicationId}/$app_id/g")"
-    store_app="$(printf '\n'; sed '1,/^<!-- application -->$/d' "$part" | sed -e "s/\${applicationId}/$app_id/g" -e 's/^/    /')"
-    cp "$root/engine/android/ToughStore.java" "$work/java/org/tough/"
-    printf '%s %s\n' "android" "a store: Google Play Billing $(sed -n 's/.*billingclient.version" android:value="\([^"]*\)".*/\1/p' "$part")" >&2
+    # their part of the manifest, with the game's id
+    part="$play/play.xml"
+    tr -d '\r' < "$root/engine/android/$libs.xml" > "$part"
+    # a game that must not read the advertising id does not ask for it
+    [ "$ad_id" = 1 ] || { grep -v 'AD_ID"' "$part" > "$part.new"; mv "$part.new" "$part"; }
+    play_top="$(printf '\n'; sed -n '/^<!-- application -->$/q;p' "$part" | sed '1,/-->$/d' | sed "s/\${applicationId}/$app_id/g")"
+    play_app="$(printf '\n'; sed '1,/^<!-- application -->$/d' "$part" | sed -e "s/\${applicationId}/$app_id/g" -e 's/^/    /')"
+    play_java=(); play_keep=""
+    if [ -n "$has_store" ]; then
+        cp "$root/engine/android/ToughStore.java" "$work/java/org/tough/"
+        play_java+=("$work/java/org/tough/ToughStore.java"); play_keep="$play_keep
+-keep class org.tough.ToughStore { *; }"
+        printf '%s %s\n' "android" "a store: Google Play Billing $(sed -n 's/.*billingclient.version" android:value="\([^"]*\)".*/\1/p' "$part")" >&2
+    fi
+    if [ -n "$has_ads" ]; then
+        cp "$root/engine/android/ToughAds.java" "$work/java/org/tough/"
+        play_java+=("$work/java/org/tough/ToughAds.java"); play_keep="$play_keep
+-keep class org.tough.ToughAds { *; }"
+        # the app's id in AdMob, which the ads library reads as it starts; nothing is measured before the player
+        # has been asked (the library is started only after the form)
+        play_app="$play_app
+        <meta-data android:name=\"com.google.android.gms.ads.APPLICATION_ID\" android:value=\"$admob_id\" />
+        <meta-data android:name=\"com.google.android.gms.ads.DELAY_APP_MEASUREMENT_INIT\" android:value=\"true\" />"
+        printf '%s %s\n' "android" "ads: Google Mobile Ads $(sed -n 's#.*/play-services-ads/\([^/]*\)/.*#\1#p' "$lock"), consent form $(sed -n 's#.*/user-messaging-platform/\([^/]*\)/.*#\1#p' "$lock")$([ "$ad_id" = 1 ] || echo ', no advertising id')" >&2
+    fi
 else       # the empty class alone
     javac --release 11 -nowarn -classpath "$platform/android.jar" -d "$work/classes" "$work/java/org/tough/ToughActivity.java"
     java -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --release --min-api "$min_sdk" --lib "$platform/android.jar" \
@@ -260,7 +307,7 @@ cat > "$work/AndroidManifest.xml" <<EOF
     <uses-sdk android:minSdkVersion="$min_sdk" android:targetSdkVersion="$target_sdk" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     $tv_feature
-    $vibrate$store_top
+    $vibrate$play_top
     <application android:label="@string/tough_title" $icon $tv_app android:hasCode="true" android:isGame="true"
         android:appCategory="game" android:allowBackup="true" android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="false" android:theme="@style/Tough">
@@ -273,7 +320,7 @@ cat > "$work/AndroidManifest.xml" <<EOF
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             $tv_launcher
-        </activity>$store_app
+        </activity>$play_app
     </application>
 </manifest>
 EOF
@@ -281,38 +328,36 @@ EOF
 find "$work/res" -name .DS_Store -delete
 "$bt/aapt2" compile --dir "$work/res" -o "$work/res.zip"
 
-# ---------------------------------------------------------------- the store's code: ours and the library's, shrunk
-if [ -n "$store" ]; then
+# ---------------------------------------------------------------- Google's libraries' code: ours and theirs, shrunk
+if [ -n "$play" ]; then
     # the resources linked once, for the R classes the libraries' code finds its resources by; every later link
     # keeps the same numbers (--stable-ids)
-    "$bt/aapt2" link -o "$store/r.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip" \
-        "${link_extra[@]}" --java "$store/gen" --extra-packages "$(IFS=:; echo "${packages[*]}")" \
-        --proguard "$store/manifest.pro" --emit-ids "$store/ids.txt"
-    link_extra+=(--stable-ids "$store/ids.txt")
+    "$bt/aapt2" link -o "$play/r.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip" \
+        "${link_extra[@]}" --java "$play/gen" --extra-packages "$(IFS=:; echo "${packages[*]}")" \
+        --proguard "$play/manifest.pro" --emit-ids "$play/ids.txt"
+    link_extra+=(--stable-ids "$play/ids.txt")
     cp=""
     for j in "$(native "$platform/android.jar")" "${jars[@]}"; do cp="$cp${cp:+$sep}$j"; done
-    srcs=("$work/java/org/tough/ToughActivity.java" "$work/java/org/tough/ToughStore.java")
-    while IFS= read -r f; do srcs+=("$f"); done < <(find "$store/gen" -name R.java)
+    srcs=("$work/java/org/tough/ToughActivity.java" "${play_java[@]}")
+    while IFS= read -r f; do srcs+=("$f"); done < <(find "$play/gen" -name R.java)
     javac --release 11 -nowarn -XDsuppressNotes -encoding UTF-8 -classpath "$cp" -d "$work/classes" "${srcs[@]}"
-    jar --create --file "$store/app.jar" -C "$work/classes" .
-    cat > "$store/tough.pro" <<'EOF'
-# the engine's own classes: C calls them, and gives their native methods, by name
--keep class org.tough.ToughStore { *; }
-EOF
-    # R8 keeps only what is used, from our class on, and puts it into dex; mapping.txt turns its short names in a
+    jar --create --file "$play/app.jar" -C "$work/classes" .
+    # the engine's own classes: C calls them, and gives their native methods, by name
+    printf '%s\n' "$play_keep" > "$play/tough.pro"
+    # R8 keeps only what is used, from our classes on, and puts it into dex; mapping.txt turns its short names in a
     # crash report back into the real ones (the bundle carries it to Google Play)
-    mkdir -p "$store/dex" "$store/root"
+    mkdir -p "$play/dex" "$play/root"
     if ! java -cp "$bt/lib/d8.jar" com.android.tools.r8.R8 --release --min-api "$min_sdk" --lib "$platform/android.jar" \
-        --output "$store/dex" --pg-conf "$root/engine/android/billing.pro" --pg-conf "$store/manifest.pro" \
-        --pg-conf "$store/tough.pro" --pg-map-output "$store/mapping.txt" "$store/app.jar" "${jars[@]}" > "$store/r8.log" 2>&1; then
-        cat "$store/r8.log" >&2
+        --output "$play/dex" --pg-conf "$root/engine/android/$libs.pro" --pg-conf "$play/manifest.pro" \
+        --pg-conf "$play/tough.pro" --pg-map-output "$play/mapping.txt" "$play/app.jar" "${jars[@]}" > "$play/r8.log" 2>&1; then
+        cat "$play/r8.log" >&2
         exit 1
     fi
-    cp "$store/dex"/classes*.dex "$work/dex/"
+    cp "$play/dex"/classes*.dex "$work/dex/"
     # the libraries' version files go to the package's root, where Gradle puts them (Kotlin's descriptions and a
     # debugger's probe, which R8 also passes on, nothing reads)
-    for f in "$store/dex"/*.properties; do [ -f "$f" ] && cp "$f" "$store/root/"; done
-    cp "$store/mapping.txt" "$dir/$name-mapping.txt"
+    for f in "$play/dex"/*.properties; do [ -f "$f" ] && cp "$f" "$play/root/"; done
+    cp "$play/mapping.txt" "$dir/$name-mapping.txt"
 fi
 
 # ---------------------------------------------------------------- the APK
@@ -320,7 +365,7 @@ if [ "$want_apk" = 1 ]; then
     "$bt/aapt2" link -o "$work/base.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip" "${link_extra[@]}"
     # libraries stored as they are, each at a 16 KB boundary: the system maps them straight from the APK
     (cd "$work" && zip_add -0 base.apk lib && { [ ! -d assets ] || zip_add base.apk assets; } && cd dex && zip_add ../base.apk classes*.dex)
-    [ -z "$store" ] || (cd "$store/root" && zip_add "$work/base.apk" .)
+    [ -z "$play" ] || (cd "$play/root" && zip_add "$work/base.apk" .)
     "$bt/zipalign" -f -P 16 4 "$work/base.apk" "$work/aligned.apk"
     if [ -n "$keystore" ]; then
         sign=(--ks "$keystore")
@@ -355,10 +400,10 @@ if [ "$want_aab" = 1 ]; then
     "$bt/aapt2" link --proto-format -o "$work/proto.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip" "${link_extra[@]}"
     rm -rf "$work/module"
     mkdir -p "$work/module/manifest"
-    (cd "$work/module" && unzip -q ../proto.apk && mv AndroidManifest.xml manifest/ && cp -R ../lib lib && cp -R ../dex dex && { [ -z "$store" ] || cp -R "$store/root" root; } &&{ [ ! -d ../assets ] || cp -R ../assets assets; } && rm -f ../base.zip && zip_add ../base.zip .)
+    (cd "$work/module" && unzip -q ../proto.apk && mv AndroidManifest.xml manifest/ && cp -R ../lib lib && cp -R ../dex dex && { [ -z "$play" ] || cp -R "$play/root" root; } && { [ ! -d ../assets ] || cp -R ../assets assets; } && rm -f ../base.zip && zip_add ../base.zip .)
     rm -f "$dir/$name.aab"
-    meta=()     # the store's shrunk names, for Google Play's crash reports
-    [ -n "$store" ] && meta=(--metadata-file="com.android.tools.build.obfuscation/proguard.map:$(native "$store/mapping.txt")")
+    meta=()     # the shrunk names of Google's libraries, for Google Play's crash reports
+    [ -n "$play" ] && meta=(--metadata-file="com.android.tools.build.obfuscation/proguard.map:$(native "$play/mapping.txt")")
     java -jar "$bundletool" build-bundle --modules="$work/base.zip" --output="$dir/$name.aab" "${meta[@]}"
     if [ -n "$keystore" ]; then
         sign=(-keystore "$keystore")

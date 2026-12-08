@@ -1,5 +1,5 @@
-# The shrinker's rules that come with Google Play Billing 9.1.0 and what it needs.
-# Written by tools/play_billing.py from each library's proguard.txt, not by hand.
+# The shrinker's rules that come with Google Play Billing 9.1.0 and the libraries beneath.
+# Written by tools/play_libs.py from each library's proguard.txt, not by hand.
 
 # ---- androidx.core:core:1.15.0
 # Never inline methods, but allow shrinking and obfuscation.

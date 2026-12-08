@@ -1,4 +1,4 @@
-# Google Play Billing 9.1.0 and what it needs: written by tools/play_billing.py, not by hand.
+# Google Play Billing 9.1.0 and the libraries beneath: written by tools/play_libs.py, not by hand.
 # sha256 repository path package (':nores': the library has no resources). The oldest Android: 23
 min-sdk 23
 1dce0705c334a6b2ef03382418dc7586f4e57ee23817267b403ea8cfc36c824e google androidx/activity/activity/1.2.3/activity-1.2.3.aar androidx.activity:nores

@@ -1,5 +1,5 @@
-<!-- What Google Play Billing 9.1.0 and its libraries add to the manifest: written by
-     tools/play_billing.py, not by hand. build_android.sh puts the part above the line in <manifest>,
+<!-- What Google Play Billing 9.1.0 and the libraries beneath add to the manifest: written by
+     tools/play_libs.py, not by hand. build_android.sh puts the part above the line in <manifest>,
      the part below it in <application>, with the game's id for ${applicationId}. -->
     <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature" />
     <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />

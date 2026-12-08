@@ -52,7 +52,7 @@ static void update(void) {
     }
     int pick = -1;
     for (int i = 0; i < 3; i++)
-        if (key_hit('1' + i)) pick = i;
+        if (key_hit(KEY_1 + i)) pick = i;
     if (mouse_hit())
         for (int i = 0; i < 3; i++)
             if (mouse_y() >= row_y(i) && mouse_y() < row_y(i) + 100 && mouse_x() >= 20 && mouse_x() < gfx_w - 20) pick = i;

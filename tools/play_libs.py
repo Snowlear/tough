@@ -1,26 +1,31 @@
-"""Pin Google Play Billing, and everything it needs, for build_android.sh.
+"""Pin Google's libraries, and everything they need, for build_android.sh.
 
-Google Play takes payments in an app only through its own library (Play Billing); the engine uses it the way
-it uses Direct3D: as the one door, and only in a game that sells something. This tool is run by hand, when the
-library is to be moved to a newer version (Google Play asks for one every year or so):
+Two things on Google Play go only through Google's own libraries: payments (Play Billing) and AdMob's ads, with
+the consent form Europe's law asks for before them (the User Messaging Platform). The engine uses them the way
+it uses Direct3D: as the one door, and only in a game that sells something or shows ads. This tool is run by
+hand, when a library is to be moved to a newer version (Google Play asks for a newer Billing every year or so):
 
-    python tools/play_billing.py            # the version below
-    python tools/play_billing.py 9.2.0
+    python tools/play_libs.py                        # the versions below
+    python tools/play_libs.py billing=9.2.0 ads=25.6.0 consent=4.1.0   # then write them below too
 
-It works out what the library depends on (Gradle's way: each module's .module file when it has one, its
-.pom otherwise; the highest version asked for wins, and a module's constraints line its family up), downloads
-the files into the cache build_android.sh uses, and writes three files the build reads, to be looked over and
-committed:
-    engine/android/billing.lock   every file: its SHA-256, where it comes from, its package (for its R class)
-    engine/android/billing.xml    what the libraries add to the manifest (permissions, activities, services)
-    engine/android/billing.pro    the libraries' own rules for the shrinker (R8)
+A game has the store, ads, or both, so there are three sets: billing, ads, both. For each the tool works out what
+the libraries depend on (Gradle's way: each module's .module file when it has one, its .pom otherwise; the
+highest version asked for wins, and a module's constraints line its family up), downloads the files into the
+cache build_android.sh uses, and writes three files the build reads, to be looked over and committed:
+    engine/android/SET.lock   every file: its SHA-256, where it comes from, its package (for its R class)
+    engine/android/SET.xml    what the libraries add to the manifest (permissions, activities, services)
+    engine/android/SET.pro    the libraries' own rules for the shrinker (R8)
 The build downloads only what the lock names, and only a file whose SHA-256 matches.
 """
 import hashlib, io, json, os, re, sys, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 
-VERSION = "9.1.0"
-ROOT = ("com.android.billingclient", "billing")
+VERSIONS = {"billing": "9.1.0", "ads": "25.5.0", "consent": "4.0.0"}
+LIBS = {"billing": ("com.android.billingclient", "billing"),
+        "ads": ("com.google.android.gms", "play-services-ads"),
+        "consent": ("com.google.android.ump", "user-messaging-platform")}
+NAMES = {"billing": "Google Play Billing", "ads": "Google Mobile Ads", "consent": "the consent form (UMP)"}
+SETS = {"billing": ["billing"], "ads": ["ads", "consent"], "both": ["billing", "ads", "consent"]}
 REPOS = {"google": "https://dl.google.com/dl/android/maven2/", "central": "https://repo1.maven.org/maven2/"}
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(HERE, "engine", "android")
@@ -122,11 +127,37 @@ def from_module(repo, g, a, v, m):
     return (repo, [d for d in deps if d[2]], [c for c in cons if c[2]], files[0] if files else None)
 
 
+def inherited(p, props, versions):
+    """A .pom's parents, nearest first: their properties, and the versions they set for the modules under them."""
+    for _ in range(8):
+        par = re.search(r"<parent>(.*?)</parent>", p, re.S)
+        if not par:
+            return
+        f = lambda t: (re.search(f"<{t}>(.*?)</{t}>", par.group(1), re.S) or [None, ""])[1].strip()
+        path = f"{f('groupId').replace('.', '/')}/{f('artifactId')}/{f('version')}/{f('artifactId')}-{f('version')}.pom"
+        for base in REPOS.values():
+            data = fetch(base + path)
+            if data:
+                break
+        else:
+            return
+        p = re.sub(r"<!--.*?-->", "", data.decode("utf8", "replace"), flags=re.S)
+        for k, val in re.findall(r"<([\w.-]+)>([^<]*)</\1>", (re.search(r"<properties>(.*?)</properties>", p, re.S) or [None, ""])[1]):
+            props.setdefault(k, val)
+        managed = re.search(r"<dependencyManagement>(.*?)</dependencyManagement>", p, re.S)
+        for d in re.findall(r"<dependency>(.*?)</dependency>", managed.group(1) if managed else "", re.S):
+            g = lambda t: (re.search(f"<{t}>(.*?)</{t}>", d, re.S) or [None, None])[1]
+            if g("version"):
+                versions.setdefault((g("groupId").strip(), g("artifactId").strip()), g("version").strip())
+
+
 def from_pom(repo, a, v, p):
     p = re.sub(r"<!--.*?-->", "", p, flags=re.S)
     managed = re.search(r"<dependencyManagement>(.*?)</dependencyManagement>", p, re.S)
+    whole = p
     p = re.sub(r"<dependencyManagement>.*?</dependencyManagement>", "", p, flags=re.S)
     props = dict(re.findall(r"<([\w.-]+)>([^<]*)</\1>", (re.search(r"<properties>(.*?)</properties>", p, re.S) or [None, ""])[1]))
+    above = {}
     pk = re.search(r"<packaging>(\w+)</packaging>", p)
     pk = pk.group(1) if pk else "jar"
     deps = []
@@ -136,6 +167,12 @@ def from_pom(repo, a, v, p):
         if (f("scope") or "compile") in ("test", "provided", "system") or f("optional") == "true":
             continue
         dv = re.sub(r"\$\{([^}]+)\}", lambda m: props.get(m.group(1), m.group(0)), f("version") or "")
+        if not dv or "$" in dv:                      # left to a parent
+            if not above:
+                inherited(whole, props, above)
+                above[None] = 1
+            dv = f("version") or above.get((f("groupId").strip(), f("artifactId").strip()), "")
+            dv = re.sub(r"\$\{([^}]+)\}", lambda m: props.get(m.group(1), m.group(0)), dv)
         if not dv or "$" in dv:
             sys.exit(f"{a}:{v}: no version for {f('groupId')}:{f('artifactId')}")
         deps.append((f("groupId").strip(), f("artifactId").strip(), plain(dv)))
@@ -150,10 +187,11 @@ def from_pom(repo, a, v, p):
     return (repo, deps, [], f"{a}-{v}.{ext}")
 
 
-def resolve(version):
-    selected = {ROOT: version}
+def resolve(roots):
+    """roots: {(group, name): version}, the libraries asked for by name"""
+    selected = dict(roots)
     while True:
-        asked, cons, seen, todo = {}, {}, set(), [ROOT]
+        asked, cons, seen, todo = {}, {}, set(), list(roots)
         while todo:
             ga = todo.pop()
             if ga in seen:
@@ -167,9 +205,9 @@ def resolve(version):
                 todo.append((g, a))
             for g, a, v in cs:
                 cons.setdefault((g, a), []).append(v)
-        new = {ROOT: version}
+        new = dict(roots)
         for ga, vs in asked.items():
-            new[ga] = max(vs + cons.get(ga, []), key=vkey)
+            new[ga] = max(vs + cons.get(ga, []) + ([roots[ga]] if ga in roots else []), key=vkey)
         # Kotlin's standard library took its jdk7/jdk8 parts into itself in 1.8, and before 1.9.20 publishes no
         # constraint for it: lined up by hand, as Kotlin's documentation says (else their classes are there twice)
         std = new.get(("org.jetbrains.kotlin", "kotlin-stdlib"))
@@ -182,8 +220,19 @@ def resolve(version):
 
 
 def main():
-    version = sys.argv[1] if len(sys.argv) > 1 else VERSION
-    modules = resolve(version)
+    versions = dict(VERSIONS)
+    for arg in sys.argv[1:]:
+        lib, _, v = arg.partition("=")
+        if lib not in versions or not v:
+            sys.exit("usage: play_libs.py [billing=VERSION] [ads=VERSION] [consent=VERSION]")
+        versions[lib] = v
+    for name, libs in SETS.items():
+        write(name, " and ".join(f"{NAMES[lib]} {versions[lib]}" for lib in libs),
+              {LIBS[lib]: versions[lib] for lib in libs})
+
+
+def write(set_name, title, roots):
+    modules = resolve(roots)
     cache = cache_dir()
     lock, manifests, rules, min_sdk = [], [], [], 1
     for (g, a), v in sorted(modules.items()):
@@ -222,21 +271,21 @@ def main():
                 pkg = pkg + ":nores"
         lock.append(f"{sha} {repo} {path} {pkg}")
     os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, "billing.lock"), "w", newline="\n") as f:
-        f.write(f"# Google Play Billing {version} and what it needs: written by tools/play_billing.py, not by hand.\n")
+    with open(os.path.join(OUT, set_name + ".lock"), "w", newline="\n") as f:
+        f.write(f"# {title} and the libraries beneath: written by tools/play_libs.py, not by hand.\n")
         f.write(f"# sha256 repository path package (':nores': the library has no resources). The oldest Android: {min_sdk}\n")
         f.write(f"min-sdk {min_sdk}\n")
         f.write("\n".join(lock) + "\n")
-    with open(os.path.join(OUT, "billing.pro"), "w", newline="\n") as f:
-        f.write(f"# The shrinker's rules that come with Google Play Billing {version} and what it needs.\n")
-        f.write("# Written by tools/play_billing.py from each library's proguard.txt, not by hand.\n\n")
+    with open(os.path.join(OUT, set_name + ".pro"), "w", newline="\n") as f:
+        f.write(f"# The shrinker's rules that come with {title} and the libraries beneath.\n")
+        f.write("# Written by tools/play_libs.py from each library's proguard.txt, not by hand.\n\n")
         f.write("\n".join(rules))
-    with open(os.path.join(OUT, "billing.xml"), "w", newline="\n") as f:
-        f.write(merge(manifests, version))
-    print(f"billing {version}: {len(lock)} files, oldest Android {min_sdk}; cache {cache}")
+    with open(os.path.join(OUT, set_name + ".xml"), "w", newline="\n") as f:
+        f.write(merge(manifests, title))
+    print(f"{set_name}: {title}: {len(lock)} files, oldest Android {min_sdk}; cache {cache}")
 
 
-def merge(manifests, version):
+def merge(manifests, title):
     """The libraries' manifests as one: what goes in <manifest>, then what goes in <application>.
     The same element from two libraries (by its tag and android:name) is one, its children joined."""
     ET.register_namespace("android", A[1:-1])
@@ -296,8 +345,8 @@ def merge(manifests, version):
             out.append("    " + s.replace(' xmlns:android="http://schemas.android.com/apk/res/android"', ""))
         return "\n".join(out)
 
-    return (f"<!-- What Google Play Billing {version} and its libraries add to the manifest: written by\n"
-            f"     tools/play_billing.py, not by hand. build_android.sh puts the part above the line in <manifest>,\n"
+    return (f"<!-- What {title} and the libraries beneath add to the manifest: written by\n"
+            f"     tools/play_libs.py, not by hand. build_android.sh puts the part above the line in <manifest>,\n"
             f"     the part below it in <application>, with the game's id for ${{applicationId}}. -->\n"
             + text(top) + "\n<!-- application -->\n" + text(app) + "\n")
 
