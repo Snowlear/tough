@@ -1,0 +1,170 @@
+# Building
+
+One script builds a game for every system, from one machine. It compiles the engine and the game together
+each time (a second or two), so there is nothing to install into, no project file and no makefile.
+
+- [The idea](#the-idea)
+- [On Windows: build.ps1](#on-windows-buildps1)
+- [On a Mac: build.sh](#on-a-mac-buildsh)
+- [Linux and Raspberry Pi](#linux-and-raspberry-pi)
+- [Android](#android)
+- [A game in its own folder](#a-game-in-its-own-folder)
+- [The Tough Launcher](#the-tough-launcher)
+
+## The idea
+
+The compiler is used **only as a compiler**: `-nostdlib -ffreestanding`, no C library, no headers but
+`tough.h`. On Windows that compiler is the one inside [Zig](https://ziglang.org), which also
+cross-compiles to every other target; on a Mac it is the system's clang.
+
+| Target | Made on | With |
+|---|---|---|
+| `windows-x64`, `windows-arm64` | Windows | `build.ps1` |
+| `linux-x64`, `linux-arm64` (Raspberry Pi) | Windows | `build.ps1 -Target ...` |
+| `macos-arm64`, `macos-x64`, `macos-universal` | a Mac | `build.sh` (from Windows: `build.ps1 -Target macos-arm64`, not yet tested) |
+| `android` (APK, Google Play bundle) | a Mac, Linux, Windows (Git's bash) | `build.sh --target android` |
+
+Output goes to `build/<target>/`.
+
+## On Windows: build.ps1
+
+```powershell
+winget install zig.zig
+```
+
+```powershell
+.\build.ps1 examples\city.c -Run
+```
+
+```powershell
+.\build.ps1 examples\city.c -Run -RunArgs "--threads=1", "--cpu"
+```
+
+```powershell
+.\build.ps1 examples\city.c -Target linux-arm64
+```
+
+```powershell
+.\build.ps1 -All
+```
+
+| Option | Meaning |
+|---|---|
+| `-Target` | `windows-x64` (default), `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64` |
+| `-Cpu baseline` | x86-64 builds for CPUs older than 2013 (no AVX2). The default, `modern`, needs AVX2 |
+| `-OutDir`, `-Name` | Where the program goes and what it is called |
+| `-Run`, `-RunArgs` | Start it after building, with these arguments |
+| `-WinExtra file.rc` | Added to Windows builds only: a `.rc` whose `ICON 1` becomes the exe's and the window's icon |
+| `-All` | Every example for every target |
+
+ARM64 builds use NEON, which every 64-bit ARM CPU has.
+
+## On a Mac: build.sh
+
+```bash
+xcode-select --install
+```
+
+```bash
+./build.sh examples/city.c --run
+```
+
+```bash
+./build.sh examples/city.c --run -- --threads=1 --cpu
+```
+
+```bash
+./build.sh examples/glider.c --app
+```
+
+| Option | Meaning |
+|---|---|
+| `--target` | `macos-arm64`, `macos-x64` (Intel; Apple silicon runs it under Rosetta), `macos-universal` (both in one program), `android` |
+| `--cpu baseline` | x86-64 builds for CPUs without AVX2 |
+| `--out`, `--name` | Where the program goes and what it is called |
+| `--run`, `-- ARGS` | Start it after building; what follows `--` goes to the game |
+| `--app` | A `.app` bundle, signed for this Mac. With it: `--icon file.icns` (or a `.icns` named as the main file), `--resources DIR` (the game's files, found by `plat_read_file`), `--id com.you.game` |
+| `--cc clang` / `--cc zig` | Which compiler. Default: the system's clang, else Zig's |
+| `--all` | Every example for both CPUs |
+
+The program links only `libSystem`; AppKit, Metal and the sound system are loaded when it starts.
+
+## Linux and Raspberry Pi
+
+```powershell
+.\build.ps1 examples\city.c -Target linux-x64
+```
+
+The Linux build needs no X11 or Wayland: it runs from a plain text console and switches the console to
+graphics mode itself. It needs read access to `/dev/fb0` and `/dev/input` (the `video` and `input` groups,
+or `sudo`). It builds; it has not been tried on real hardware yet.
+
+## Android
+
+```bash
+./build.sh examples/bounce.c --target android --install
+```
+
+`--target android` hands over to `build_android.sh`. Everything about it (the tools, signing, Google Play,
+televisions) is in [android.md](android.md).
+
+## A game in its own folder
+
+The engine compiles one C file next to its own. A game kept anywhere else passes its main file, an output
+folder and a name:
+
+```powershell
+..\tough\build.ps1 C:\games\mygame\src\main.c -OutDir C:\games\mygame\build -Name mygame -Run
+```
+
+```bash
+../tough/build.sh src/main.c --out build --name mygame --app
+```
+
+On Windows give `build.ps1` full paths: it reads a relative path from the engine's folder, not from where
+you are. `build.sh` and the Android build read them from where you are.
+
+Most games keep a two-line `build.ps1` / `build.sh` of their own that calls the engine's with these
+options, so the whole team builds the same way.
+
+Two parts of the engine are linked **only into a game that calls them**: the [store](store.md) (`store_*`)
+and [ads](ads.md) (`ads_*`). The scripts build both into an archive and the linker takes what the game's
+code asks for. A game that uses neither is not a byte bigger for them.
+
+## The Tough Launcher
+
+A window for the examples and the games on the machine: build, run and stop them with a click (or Enter /
+B / R / Esc), the compiler's and the game's output beside them, errors in red, warnings in yellow. A click
+on an error opens the file at that line in VS Code (or Cursor; otherwise the default text editor). It is a
+Tough program itself.
+
+On a Mac:
+
+```bash
+./build.sh tools/launcher/launcher.c --app --name "Tough Launcher"
+```
+
+```bash
+open "build/macos-arm64/Tough Launcher.app"
+```
+
+On Windows:
+
+```powershell
+.\tools\launcher\build.ps1
+```
+
+```powershell
+.\tools\launcher\build.ps1 -Install C:\Tools\Tough
+```
+
+The first leaves `ToughLauncher.exe` in `build\windows-x64\`; `-Install` also copies it to a folder that
+stays, for a shortcut.
+
+It finds the engine it was built from, its examples, and the games around it: a folder whose `src/main.c`
+calls `tough_run`, up to two folders away from the engine's. Others are added with its **+** button. A game
+is built with this engine's script into its own `build/` folder and runs from its own folder, so its files
+are found. The target, the renderer (GPU, CPU, no GPU) and a `.app` bundle are chosen in the window.
+Started outside an engine's folder on Windows, it finds the engine it was last pointed at
+(`%APPDATA%\Tough Launcher\launcher.txt`). Its look is described in
+[tools/launcher/DESIGN.md](../tools/launcher/DESIGN.md).
