@@ -146,8 +146,15 @@ On the command line:
 | `--cpu` | Start on the CPU renderer; `--gdi`: do not use the GPU at all |
 | `--shot` | Play 150 steps, save `tough_shot.bmp`, exit. For tests and pictures; also `--shotstep=N`, `--shots=K --shotgap=G`, `--shot --live` |
 | `--nosound` | Silent; `--wav=file.wav` writes the sound to a file instead |
+| `--guard` | Windows, for tests: memory that faults when it is touched after it was freed, or past its end |
 
 `python tools\bmp2png.py tough_shot.bmp shot.png` turns a screenshot into a PNG.
+
+A fault on Windows leaves a record in `crash.txt` beside the program; `python tools\crashaddr.py crash.txt`
+names the function and the line. A bug that reads freed memory may pass unseen for a long time and then
+crash on another machine (on Android every block is its own mapping, so it shows there first). Run the game,
+or a test that drives it without a window, with `--guard` and such a bug stops where it happens. It is slow
+and uses a great many addresses: not for playing.
 
 ## Where next
 

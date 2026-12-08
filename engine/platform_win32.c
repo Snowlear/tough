@@ -297,7 +297,22 @@ i64 plat_now_us(void) {
 
 void plat_sleep_ms(int ms) { Sleep((u32)ms); }
 static void crash_no_memory(usize size);
+/* --guard: memory for a test. Every block ends where its pages end, with a page behind it that may not be
+ * touched, and a freed block keeps its addresses, which are never given out again: a read or a write past
+ * a block's end, or of memory that was freed, faults there and then (crash.txt names the place) instead of
+ * passing unseen until some other day. Slow and hungry for addresses: for tests only. */
+static int guard_mode(void) {
+    static int g = -1;
+    if (g < 0) g = str_find(GetCommandLineA(), "--guard") >= 0;
+    return g;
+}
 void *plat_alloc(usize size) {
+    if (guard_mode()) {
+        usize body = ((size ? size : 1) + 4095) & ~(usize)4095;
+        u8 *g = VirtualAlloc(0, body + 4096, 0x2000, 1);    /* reserved, nothing of it may be touched */
+        if (!g || !VirtualAlloc(g, body, 0x1000, 4)) crash_no_memory(size);   /* ... but the block's own pages */
+        return g + ((body - size) & ~(usize)15);
+    }
     void *p = VirtualAlloc(0, size, 0x3000, 4);
     for (int i = 0; !p && size && i < 100; i++) {      /* the machine's memory all taken (RAM and page file): */
         Sleep(100);                                     /* another program may give some back */
@@ -306,7 +321,15 @@ void *plat_alloc(usize size) {
     if (!p && size) crash_no_memory(size);              /* not back in 10 s: the game ends, saying why */
     return p;
 }
-void plat_free(void *p, usize size) { (void)size; if (p) VirtualFree(p, 0, 0x8000); }
+void plat_free(void *p, usize size) {
+    if (!p) return;
+    if (guard_mode()) {                                 /* its pages go back, its addresses stay taken */
+        usize base = (usize)p & ~(usize)4095;
+        VirtualFree((void *)base, ((usize)p - base + size + 4095) & ~(usize)4095, 0x4000);
+        return;
+    }
+    VirtualFree(p, 0, 0x8000);
+}
 void plat_exit(int code) { ExitProcess((u32)code); }
 int plat_has_arg(const char *flag) { return str_find(GetCommandLineA(), flag) >= 0; }
 
