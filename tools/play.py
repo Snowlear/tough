@@ -7,10 +7,20 @@
   python tools/play.py upload --package com.you.game --aab build/android/game.aab --track NAME
         [--notes release-notes.txt] [--name "1.0.2 (7)"] [--status completed|draft] [--hold-review]
         the bundle is published to that track
+  python tools/play.py listings --package com.you.game --file listing.txt [--dry] [--only cs-CZ,da-DK]
+        the store page's words (title, short and full description), a language a block; only what differs
+        from what Google Play has is sent. It needs the permission to manage the store presence.
 
 The key is the .json file of a service account that the Play Console has let release to testing tracks:
 --key FILE, else $TOUGH_PLAY_KEY, else ~/keys/play-service-account.json. It is read and used here and never
 printed. Production is refused: a release to everyone is made in the Play Console, by a person.
+
+--file for listings is a text file, a language a block:
+    === en-US
+    title: My Game
+    short: What it is, in a line.
+
+    The full description, as many lines as it takes.
 
 --notes is a file as the Play Console takes it: <en-US> text </en-US> <tr-TR> text </tr-TR> ...
 --status draft leaves the release in the Console for a person to send out (an app that has never been
@@ -163,6 +173,58 @@ def read_notes(path):
     return notes
 
 
+def read_listings(path):
+    with open(path, encoding='utf-8') as f:
+        text = f.read().replace('\r\n', '\n')
+    pages = {}
+    for block in text.split('\n=== ')[1:]:
+        head, _, full = block.partition('\n\n')
+        lines = head.split('\n')
+        title = [l[6:].strip() for l in lines if l.startswith('title:')]
+        short = [l[6:].strip() for l in lines if l.startswith('short:')]
+        code = lines[0].strip()
+        if not title or not short or not full.strip():
+            fail('%s: the %s block lacks a title, a short line or a description' % (path, code))
+        if len(title[0]) > 30 or len(short[0]) > 80 or len(full.strip()) > 4000:
+            fail('%s: too long (title 30, short 80, full 4000 characters at most)' % code)
+        pages[code] = {'language': code, 'title': title[0], 'shortDescription': short[0], 'fullDescription': full.strip()}
+    if not pages:
+        fail('%s holds no pages ("=== en-US", "title:", "short:", an empty line, the description)' % path)
+    return pages
+
+
+def listings(args, package, base):
+    pages = read_listings(arg(args, '--file') or fail('--file listing.txt is needed'))
+    only = arg(args, '--only')
+    if only:
+        pages = {k: v for k, v in pages.items() if k in only.split(',')}
+    dry = '--dry' in args
+    token = sign_in(read_account(arg(args, '--key')))
+    edit = call('POST', base, token, body={})['id']
+    have = {l['language']: l for l in call('GET', '%s/%s/listings' % (base, edit), token).get('listings', [])}
+    sent = 0
+    print('%s: the store page in %d languages%s' % (package, len(pages), ', a dry run' if dry else ''))
+    for code, page in pages.items():
+        old = have.get(code)
+        same = old and all((old.get(k) or '').replace('\r\n', '\n').strip() == page[k] for k in ('title', 'shortDescription', 'fullDescription'))
+        if same:
+            continue
+        call('PUT', '%s/%s/listings/%s' % (base, edit, urllib.parse.quote(code, safe='')), token, body=page)
+        print('  %-7s %s' % (code, 'changed' if old else 'new'))
+        sent += 1
+    if not sent:
+        call('DELETE', '%s/%s' % (base, edit), token)
+        print('  Google Play has all of it already: nothing to send')
+        return
+    if dry:
+        call('POST', '%s/%s:validate' % (base, edit), token)
+        call('DELETE', '%s/%s' % (base, edit), token)
+        print('  Google Play accepts them. Nothing was changed (a dry run).')
+        return
+    call('POST', '%s/%s:commit%s' % (base, edit, '?changesNotSentForReview=true' if '--hold-review' in args else ''), token)
+    print('  sent: %d pages changed' % sent)
+
+
 def show_tracks(tracks):
     for t in tracks:
         rel = t.get('releases') or []
@@ -182,10 +244,13 @@ def arg(args, name, default=None):
 
 
 def main(args):
-    if not args or args[0] not in ('tracks', 'upload'):
+    if not args or args[0] not in ('tracks', 'upload', 'listings'):
         fail(__doc__)
     package = arg(args, '--package') or fail('--package com.you.game is needed')
     base = API + package + '/edits'
+    if args[0] == 'listings':
+        listings(args, package, base)
+        return
     if args[0] == 'tracks':
         token = sign_in(read_account(arg(args, '--key')))
         edit = call('POST', base, token, body={})['id']

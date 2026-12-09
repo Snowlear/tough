@@ -108,6 +108,36 @@ python tools/play.py upload --package com.you.mygame --aab build/android/mygame.
 Google takes the bundle and checks the release; nothing is published. The same line without `--dry`
 publishes it to the track's testers.
 
+## 5. The store page's words, in every language
+
+The same tool sends the store page (title, short and full description) from a text file, a language a block:
+
+```
+=== en-US
+title: My Game
+short: What it is, in a line.
+
+The full description, as many lines as it takes.
+
+=== cs-CZ
+title: ...
+```
+
+```bash
+python tools/play.py listings --package com.you.mygame --file listing.txt --dry    # Google checks them; nothing changes
+python tools/play.py listings --package com.you.mygame --file listing.txt          # only the pages that differ are sent
+```
+
+It needs one more permission for the service account, given as in step 3 (Users and permissions, the service
+account, its app, the arrow at the right of the app's row): **Manage store presence** (in Turkish: Mağazadaki
+varlığı yönetme; it brings "manage policy declarations" with it). Save, and confirm.
+
+A page in a language Google Play does not have yet is made by sending it. Language names that were taken
+as written here: en-US, tr-TR, de-DE, es-ES, es-419, es-US, fr-FR, fr-CA, it-IT, nl-NL, pl-PL, pt-BR, pt-PT,
+ru-RU, sv-SE, ja-JP, ko-KR, zh-CN, az-AZ, id, vi, uk, cs-CZ, da-DK, el-GR, fi-FI, hu-HU, no-NO, ro, sk, bg, hr,
+ms, sr. Changed pages go through Google's review like any change to the store page; pictures are not sent
+by this tool, and a language without its own uses the default language's.
+
 ## What can go wrong
 
 | What it says | What it means |

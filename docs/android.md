@@ -145,6 +145,11 @@ each). `--status draft` leaves the release in Play Console for you to send out; 
 published takes only drafts. A closed test's track has the name it was given in Play Console (`alpha` on
 many apps); `tracks` shows the names.
 
+`python tools/play.py listings --package com.you.mygame --file listing.txt` sends the store page's words
+(title, short and full description, a language a block; the tool's first lines show the form), and only
+the pages that differ from what Google Play has. For this the service account also needs the permission
+to manage the store presence.
+
 It signs in as a **service account**, which you make once:
 
 1. In Google Cloud Console, in any project of yours, enable the **Google Play Android Developer API**.
