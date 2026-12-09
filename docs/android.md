@@ -113,6 +113,52 @@ automatic protection has something to work on.
 A new personal developer account must first run a closed test (12 testers for 14 days) before the game
 may go public; an internal test needs no waiting and is the quick way to put a build on your own phone.
 
+### A build that does not ask (Windows)
+
+To let a script, or a helper working for you, make the signed bundle without the password being typed each
+time, keep the password on the PC once:
+
+```powershell
+.\tools\keypass.ps1 -Keystore C:\Users\you\keys\upload.jks
+```
+
+It asks for the password without showing it, tries the keystore with it, and keeps it beside the keystore
+in `upload.jks.pass`, encrypted by Windows for your account: another account or another PC cannot read it,
+any program your account runs can. A build script then calls `& tools\keypass.ps1 -Keystore ... -Use` before
+the build, which puts the password in `$TOUGH_KS_PASS` of that process only. `-Forget` removes it. If the
+key ever leaks, Play Console can give the app a new upload key: the key Google signs with for players is
+not this one.
+
+### Sending the bundle to a testing track
+
+`tools/play.py` uploads a bundle to a testing track through Google Play's publishing API. It needs Python
+and nothing else. Production is refused on purpose: a release to everyone is made in Play Console.
+
+```bash
+python tools/play.py tracks --package com.you.mygame                                    # the app's tracks; nothing changes
+python tools/play.py upload --package com.you.mygame --aab build/android/mygame.aab --track NAME --dry   # Google checks it; nothing is published
+python tools/play.py upload --package com.you.mygame --aab build/android/mygame.aab --track NAME --notes notes.txt --name "1.0.2 (7)"
+```
+
+`--notes` is a file as Play Console takes it (`<en-US> text </en-US>`, one block a language, 500 characters
+each). `--status draft` leaves the release in Play Console for you to send out; an app that has never been
+published takes only drafts. A closed test's track has the name it was given in Play Console (`alpha` on
+many apps); `tracks` shows the names.
+
+It signs in as a **service account**, which you make once:
+
+1. In Google Cloud Console, in any project of yours, enable the **Google Play Android Developer API**.
+2. There, under IAM and Admin, Service Accounts, create a service account (it needs no roles), then in its
+   Keys tab add a key of type JSON. A `.json` file is downloaded: that file is the account's password.
+   Keep it out of every repository, for example in `~/keys/play-service-account.json`, which is where the
+   tool looks (or `--key FILE`, or `$TOUGH_PLAY_KEY`).
+3. In Play Console, Users and permissions, invite the service account's e-mail address (it ends in
+   `gserviceaccount.com`). Give it the app, and only what it needs: seeing the app's information and
+   releasing to testing tracks. Leave releasing to production out.
+
+The first bundle of an app, the testers of a track and everything about the store page are still done by
+hand in Play Console.
+
 ## Tablets and televisions
 
 The framebuffer follows the screen, so read `gfx_w` and `gfx_h` every frame and lay the game out from them;
