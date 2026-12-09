@@ -14,7 +14,8 @@
 #   --android-res DIR        Android resources; a mipmap named ic_launcher in it is the icon, and a drawable
 #                            named banner (320 x 180 dp) makes it a Google TV / Android TV app as well
 #   --orientation fullUser   or portrait, landscape, sensorLandscape, ... (the manifest's screenOrientation)
-#   --abis arm64-v8a,x86_64  the CPUs (default: both; phones are arm64-v8a, x86_64 is Chromebooks and emulators)
+#   --abis arm64-v8a,armeabi-v7a,x86_64  the CPUs (default: all three; phones are arm64-v8a, the cheaper ones that run a
+#                            32-bit Android armeabi-v7a, x86_64 is Chromebooks and emulators)
 #   --apk / --aab            what to make (default: the APK; both may be given)
 #   --keystore FILE --key-alias NAME    the key that signs it. The passwords are asked for, or read from
 #                            $TOUGH_KS_PASS (and $TOUGH_KEY_PASS if the key has its own). Without a keystore the
@@ -47,7 +48,7 @@
 set -e
 root="$(cd "$(dirname "$0")" && pwd)"
 src=""; out=""; name=""; app_id=""; title=""; version="1.0"; vcode="1"; res=""; ares=""; orient="fullUser"
-abis="arm64-v8a,x86_64"; want_apk=0; want_aab=0; keystore=""; alias=""; min_sdk=26; install=0; vibrate=""
+abis="arm64-v8a,armeabi-v7a,x86_64"; want_apk=0; want_aab=0; keystore=""; alias=""; min_sdk=26; install=0; vibrate=""
 admob_id=""; ad_id=1
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -142,10 +143,15 @@ zip_add() {
 rm -rf "$work"
 mkdir -p "$work/res/values"
 for abi in $(echo "$abis" | tr ',' ' '); do
+    rt=()                                             # the compiler's own helpers, where a CPU needs them
     case "$abi" in
         arm64-v8a) flags=(--target=aarch64-linux-android$min_sdk -mno-outline-atomics) ;;
+        armeabi-v7a)                                  # a 32-bit Android: 64-bit division and the like are calls into the compiler's library
+            flags=(--target=armv7a-linux-androideabi$min_sdk -mthumb -mfpu=neon)
+            crt="$(newest "$ndk"/toolchains/llvm/prebuilt/*/lib/clang/*/lib/linux)"
+            rt=("$crt/libclang_rt.builtins-arm-android.a" "$crt/arm/libunwind.a" -lm) ;;   # -lm: bionic's own maths, for the fminf the compiler makes of a float minimum here
         x86_64) flags=(--target=x86_64-linux-android$min_sdk -march=x86-64-v2) ;;     # what every Android x86-64 has
-        *) echo "unknown ABI: $abi (arm64-v8a, x86_64)" >&2; exit 1 ;;
+        *) echo "unknown ABI: $abi (arm64-v8a, armeabi-v7a, x86_64)" >&2; exit 1 ;;
     esac
     mkdir -p "$work/lib/$abi" "$work/symbols/$abi" "$work/parts/$abi"
     cflags=(-O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden
@@ -161,7 +167,7 @@ for abi in $(echo "$abis" | tr ',' ' '); do
     "$llvm/clang" "${cflags[@]}" -shared \
         "$root/engine/base.c" "$root/engine/core.c" "$root/engine/gfx.c" "$root/engine/g3d.c" \
         "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" "$root/engine/intro.c" \
-        "$root/engine/platform_android.c" "$root/engine/gpu_none.c" "$src" "$work/parts/$abi/libparts.a" \
+        "$root/engine/platform_android.c" "$root/engine/gpu_none.c" "$src" "$work/parts/$abi/libparts.a" ${rt[@]+"${rt[@]}"} \
         -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
         -Wl,-soname,"lib$lib.so" -landroid -lc -ldl -o "$work/symbols/$abi/lib$lib.so"
     "$llvm/llvm-strip" --strip-unneeded -o "$work/lib/$abi/lib$lib.so" "$work/symbols/$abi/lib$lib.so"

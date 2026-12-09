@@ -1,5 +1,5 @@
 /*
- * Tough platform layer: Android (ARM64 and x86-64), as a NativeActivity: the system's own activity loads
+ * Tough platform layer: Android (ARM64, 32-bit ARM and x86-64), as a NativeActivity: the system's own activity loads
  * this library and calls ANativeActivity_onCreate; there is no SDK header, and no Java of ours but the empty
  * subclass build_android.sh gives the manifest (org.tough.ToughActivity, for Google Play's automatic protection).
  * The program links only what every Android has: libc (bionic, the system's interface, as libSystem is on
@@ -17,16 +17,20 @@
 #include "tough.h"
 
 /* ---------------------------------------------------------------- the system: bionic's libc */
+/* The system's own sizes: its size_t, ssize_t, off_t and time_t are a machine word, 32 bits on a phone that
+ * runs a 32-bit Android (many cheap ones do, on a 64-bit chip) and 64 elsewhere: C's long is exactly that
+ * there. The engine's usize is always 64 bits and must not stand in for them in these declarations. */
+typedef unsigned long sys_size;
 int   open(const char *path, int flags, ...);
-i64   read(int fd, void *buf, usize n);
-i64   write(int fd, const void *buf, usize n);
+long  read(int fd, void *buf, sys_size n);
+long  write(int fd, const void *buf, sys_size n);
 int   close(int fd);
-i64   lseek(int fd, i64 off, int whence);
+long  lseek(int fd, long off, int whence);
 int   mkdir(const char *path, u32 mode);
-void *mmap(void *addr, usize len, int prot, int flags, int fd, i64 off);
-int   munmap(void *addr, usize len);
-int   clock_gettime(int clock, i64 *ts);
-int   nanosleep(const i64 *req, i64 *rem);
+void *mmap(void *addr, sys_size len, int prot, int flags, int fd, long off);
+int   munmap(void *addr, sys_size len);
+int   clock_gettime(int clock, long *ts);
+int   nanosleep(const long *req, long *rem);
 long  syscall(long number, ...);
 long  sysconf(int name);
 int   getpagesize(void);
@@ -34,7 +38,7 @@ void  _exit(int code) __attribute__((noreturn));
 void *dlopen(const char *name, int flags);
 void *dlsym(void *lib, const char *name);
 int   pthread_attr_init(void *attr);
-int   pthread_attr_setstacksize(void *attr, usize size);
+int   pthread_attr_setstacksize(void *attr, sys_size size);
 int   pthread_attr_setdetachstate(void *attr, int state);
 int   pthread_create(long *thread, const void *attr, void *(*fn)(void *), void *arg);
 
@@ -43,8 +47,10 @@ enum { O_RDONLY = 0, O_WRONLY = 1, O_CREAT = 0x40, O_TRUNC = 0x200, O_CLOEXEC = 
 enum { SYS_futex = 98 };
 #elif defined(__x86_64__)
 enum { SYS_futex = 202 };
+#elif defined(__arm__)
+enum { SYS_futex = 240 };
 #else
-#error "platform_android.c: unsupported CPU (64-bit ARM and x86 only)"
+#error "platform_android.c: unsupported CPU (ARM, 64-bit or 32-bit, and 64-bit x86 only)"
 #endif
 
 /* ---------------------------------------------------------------- the system: libandroid */
@@ -52,7 +58,7 @@ typedef struct Activity Activity;
 typedef struct {
     void  (*on_start)(Activity *);
     void  (*on_resume)(Activity *);
-    void *(*on_save_state)(Activity *, usize *size);
+    void *(*on_save_state)(Activity *, sys_size *size);
     void  (*on_pause)(Activity *);
     void  (*on_stop)(Activity *);
     void  (*on_destroy)(Activity *);
@@ -92,14 +98,14 @@ i32  AInputEvent_getSource(const void *e);
 i32  AKeyEvent_getAction(const void *e);
 i32  AKeyEvent_getKeyCode(const void *e);
 i32  AMotionEvent_getAction(const void *e);
-usize AMotionEvent_getPointerCount(const void *e);
-i32  AMotionEvent_getPointerId(const void *e, usize i);
-f32  AMotionEvent_getX(const void *e, usize i);
-f32  AMotionEvent_getY(const void *e, usize i);
-f32  AMotionEvent_getAxisValue(const void *e, i32 axis, usize i);
+sys_size AMotionEvent_getPointerCount(const void *e);
+i32  AMotionEvent_getPointerId(const void *e, sys_size i);
+f32  AMotionEvent_getX(const void *e, sys_size i);
+f32  AMotionEvent_getY(const void *e, sys_size i);
+f32  AMotionEvent_getAxisValue(const void *e, i32 axis, sys_size i);
 void *AAssetManager_open(void *mgr, const char *name, int mode);
 i64  AAsset_getLength64(void *asset);
-int  AAsset_read(void *asset, void *buf, usize n);
+int  AAsset_read(void *asset, void *buf, sys_size n);
 void AAsset_close(void *asset);
 void *AConfiguration_new(void);
 void AConfiguration_fromAssetManager(void *config, void *mgr);
@@ -208,7 +214,7 @@ static void on_content_rect(Activity *a, const void *rect) { (void)rect; screen_
 static void on_config(Activity *a) { screen_setup(a); }                     /* turned round: the notch is on another side */
 static void on_input_created(Activity *a, void *q) { (void)a; gate_in(); queue = q; gate_out(); }
 static void on_input_destroyed(Activity *a, void *q) { (void)a; (void)q; gate_in(); queue = 0; gate_out(); }
-static void *on_save_state(Activity *a, usize *size) { (void)a; *size = 0; return 0; }
+static void *on_save_state(Activity *a, sys_size *size) { (void)a; *size = 0; return 0; }
 static void on_nothing(Activity *a) { (void)a; }
 /* The engine's state is the process's: a new activity gets a new process. The game has saved what it keeps. */
 static void on_destroy(Activity *a) { (void)a; _exit(0); }
@@ -282,12 +288,12 @@ void *plat_alloc(usize size) {
 void plat_free(void *p, usize size) { if (p) munmap(p, size); }
 
 i64 plat_now_us(void) {
-    i64 ts[2];
+    long ts[2];
     clock_gettime(1, ts);                                                   /* CLOCK_MONOTONIC */
-    return ts[0] * 1000000 + ts[1] / 1000;
+    return (i64)ts[0] * 1000000 + ts[1] / 1000;
 }
 void plat_sleep_ms(int ms) {
-    i64 ts[2] = {ms / 1000, (i64)(ms % 1000) * 1000000};
+    long ts[2] = {ms / 1000, (long)(ms % 1000) * 1000000};
     nanosleep(ts, 0);
 }
 

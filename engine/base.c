@@ -2,27 +2,30 @@
 #include "tough.h"
 
 /* The compiler may emit calls to these for struct copies and zeroing, so they keep their C names. */
-void *memset(void *dst, int value, usize n) {
+void *memset(void *dst, int value, __SIZE_TYPE__ n) {   /* the compiler's own size: 32 bits on a 32-bit phone */
     u8 *d = (u8 *)dst;
     while (n--) *d++ = (u8)value;
     return dst;
 }
 
-void *memcpy(void *dst, const void *src, usize n) {
+void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
     u8 *d = (u8 *)dst;
     const u8 *s = (const u8 *)src;
     while (n--) *d++ = *s++;
     return dst;
 }
 
-void *mem_set(void *dst, int value, usize n) { return memset(dst, value, n); }
+void *mem_set(void *dst, int value, usize n) { return memset(dst, value, (__SIZE_TYPE__)n); }
 
+/* eight bytes at a time, wherever they lie: a 32-bit ARM chip refuses a 64-bit load from an address the
+ * compiler was told is aligned when it is not, so it is told the truth */
+typedef u64 __attribute__((aligned(1), may_alias)) u64_anywhere;
 void *mem_copy(void *dst, const void *src, usize n) {
-    u64 *d = (u64 *)dst;
-    const u64 *s = (const u64 *)src;
+    u64_anywhere *d = (u64_anywhere *)dst;
+    const u64_anywhere *s = (const u64_anywhere *)src;
     usize words = n / 8;
     while (words--) *d++ = *s++;
-    return memcpy(d, s, n % 8);
+    return memcpy(d, s, (__SIZE_TYPE__)(n % 8));
 }
 
 void mem_fill32(u32 *dst, u32 value, usize count) {
