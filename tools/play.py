@@ -124,8 +124,10 @@ def call(method, url, token=None, body=None, kind='application/json', form=None)
             hint = '\n(an app that has never been published takes only drafts: add --status draft, and send the release out in the Play Console)'
         if 'changesNotSentForReview' in text:
             hint = '\n(add --hold-review)'
-        if e.code in (401, 403):
-            hint = '\n(the service account is not let do this: Play Console, Users and permissions, its rights for this app)'
+        if 'already been used' in text:
+            hint = '\n(a build with this number is on Google Play already: make a new build, its number one higher)'
+        elif e.code in (401, 403) and not hint:
+            hint = '\n(the service account is not let do this: Play Console, Users and permissions, its rights for this app; new rights can take a while to work)'
         fail('Google Play said no (%d): %s%s' % (e.code, text, hint))
     except urllib.error.URLError as e:
         fail('Google Play could not be reached: %s' % e.reason)

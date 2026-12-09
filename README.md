@@ -107,6 +107,7 @@ screen, **Esc** quit.
 | [Building](docs/building.md) | Every target, every option, a game in its own folder, the Tough Launcher |
 | [Android](docs/android.md) | Phones, tablets, Google TV; signing; what Google Play asks for |
 | [The store](docs/store.md) | Selling things through Google Play |
+| [Runbooks](runbooks/) | Jobs done step by step, for a person or an agent: [signed builds without a prompt, uploads to a Play testing track](runbooks/play-test-track.md) |
 | [Ads](docs/ads.md) | AdMob ads and the consent form; what the engine does and what is yours to do |
 | [How it works](docs/how-it-works.md) | The renderers, the frame, performance, each system, each file |
 

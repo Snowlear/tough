@@ -157,7 +157,8 @@ It signs in as a **service account**, which you make once:
    releasing to testing tracks. Leave releasing to production out.
 
 The first bundle of an app, the testers of a track and everything about the store page are still done by
-hand in Play Console.
+hand in Play Console. [runbooks/play-test-track.md](../runbooks/play-test-track.md) walks through all of
+this click by click, and says which steps are a person's and which an agent may do.
 
 ## Tablets and televisions
 
