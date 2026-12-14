@@ -269,6 +269,9 @@ void  g3d_sun(i64 strength);                         /* FX: how strong the direc
 /* the sky's colours for what reflects it (water, gloss): the sun's light (white at noon, red low down), the
  * sky overhead and at the horizon (GPU; by default white and from the fog's colour) */
 void  g3d_sky(u32 sun_color, u32 zenith, u32 horizon);
+/* what paint, glass and chrome mirror (OpenGL ES): 0 the street - sky, a town's roofline, the road; 1 a studio -
+ * a dark room, strips of light overhead (a showroom) */
+void  g3d_env(int studio);
 /* the fog where the sky behind it is a gradient down the screen: top at the screen's top row, the fog's
  * colour from horizon_y (a share of the screen's height, from the top) down; horizon_y 0: one colour (GPU) */
 void  g3d_fog_sky(u32 top, f32 horizon_y);

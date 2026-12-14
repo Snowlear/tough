@@ -403,6 +403,38 @@ static const char fs3d_src[] =
     "    s += lc[i].rgb * att * spot * clamp(dot(n, L) * 0.5 + 0.5, 0.0, 1.0); }\n"
     "  return s; }\n"
     "#endif\n"
+    /* What a shining surface mirrors, by the way the mirrored ray goes (world): the sky from the horizon up,
+       the road and its dusk below, between them a town's roofline (dark blocks, lit windows at night); in a
+       studio (skyz.w) a dark room with long strips of light overhead. */
+    "float hash1(float x) { return fract(sin(x * 91.7) * 43758.5); }\n"
+    "vec3 env_at(vec3 r, float rough) { float day = clamp(ambient / 190.0 + sun * 0.25, 0.0, 1.0);\n"
+    "  if (skyz.w > 0.5) { float a = atan(r.x, r.z);\n"
+    "    float strips = smoothstep(0.50 - rough, 0.56 + rough, r.y) * (1.0 - smoothstep(0.90 - rough, 0.96 + rough, r.y)) * smoothstep(0.25, 0.4 + rough, abs(sin(a * 1.5 + 0.6)));\n"
+    "    float box = smoothstep(0.10 - rough, 0.14 + rough, r.y) * (1.0 - smoothstep(0.30 - rough, 0.36 + rough, r.y)) * smoothstep(0.55, 0.7 + rough, sin(a * 2.0 + 1.1));\n"
+    "    vec3 room = mix(vec3(0.015, 0.017, 0.02), vec3(0.07, 0.08, 0.095), smoothstep(-0.3, 0.6, r.y));\n"
+    "    vec3 flr = vec3(0.05, 0.055, 0.062) * smoothstep(-0.9, 0.0, r.y);\n"
+    "    return (r.y < 0.0 ? flr : room) + vec3(1.0, 0.98, 0.95) * (strips * 4.0 + box * 2.0); }\n"
+    "  vec3 sk = mix(skyh.rgb, skyz.rgb, pow(clamp(r.y, 0.0, 1.0), 0.45));\n"
+    "  vec3 gnd = (vec3(0.10, 0.10, 0.105) + fog_color.rgb * 0.10) * (0.25 + 0.75 * day);\n"
+    "  float a = atan(r.x, r.z) * 9.0, cell = floor(a), top = 0.03 + 0.12 * hash1(cell) * step(0.25, hash1(cell + 7.0));\n"
+    "  float town = (1.0 - smoothstep(top - 0.01 - rough, top + 0.01 + rough, r.y)) * step(0.0, r.y);\n"
+    "  vec3 wall = (vec3(0.16, 0.15, 0.14) + fog_color.rgb * 0.25) * (0.2 + 0.8 * day);\n"
+    "  float win = step(0.72, hash1(cell * 3.1 + floor(r.y * 90.0))) * step(0.3, fract(a)) * step(fract(a), 0.8) * (1.0 - day) * (1.0 - rough * 4.0);\n"
+    "  wall += vec3(1.0, 0.78, 0.45) * max(win, 0.0) * 0.9;\n"
+    "  vec3 c = mix(sk, wall, town * 0.85);\n"
+    "  c += sunc.rgb * sun * pow(clamp(dot(r, lightw.xyz * inversesqrt(max(dot(lightw.xyz, lightw.xyz), 1e-6))), 0.0, 1.0), 24.0) * 0.25;\n"
+    "  return mix(gnd, c, smoothstep(-0.02 - rough, 0.02 + rough, r.y)); }\n"
+    /* the frame's lights glancing off it: a lamp's glint on the paint as the car passes under */
+    "#ifdef LIGHTS\n"
+    "vec3 own_glints(vec3 P, vec3 n, vec3 Vd, uint m, float pw) { vec3 s = vec3(0.0); int cnt = int(nl.x);\n"
+    "  if (dot(P, P) > nl.y * nl.y) return s;\n"
+    "  for (int i = 0; i < cnt; i++) { if (m == 0u) break; uint bit = m & 1u; m = m >> 1u; if (bit == 0u) continue;\n"
+    "    vec3 d = lp[i].xyz - P; float dd = dot(d, d), r = lp[i].w;\n"
+    "    if (dd > r * r) continue;\n"
+    "    float dist = sqrt(dd); vec3 L = d / max(dist, 0.001); float att = 1.0 - dist / r;\n"
+    "    s += lc[i].rgb * att * pow(clamp(dot(n, normalize(L + Vd)), 0.0, 1.0), pw); }\n"
+    "  return s; }\n"
+    "#endif\n"
     "void main() { float mat = v_flag.y, sh = 1.0;\n"
     "#ifdef SHADOWS\n"
     "  if (mat < 1.5 || mat > 2.5) sh = sun_share();\n"
@@ -430,23 +462,26 @@ static const char fs3d_src[] =
     "    vec3 n = normalize(v_vn), Vd = normalize(-v_vpos), L = sunv.xyz;\n"
     "    if (mat > 3.5 && mat < 4.5 && dot(n, Vd) < 0.0) n = -n;\n"
     "    float nh = clamp(dot(n, normalize(L + Vd)), 0.0, 1.0), nv = clamp(dot(n, Vd), 0.0, 1.0);\n"
-    "    float up = clamp(dot(reflect(-Vd, n), vi1.xyz), 0.0, 1.0);\n"
-    "    vec3 sky = mix(fog_color.rgb, vec3(0.42, 0.6, 0.85), up);\n"
-    "    if (mat < 3.5) {\n"                         /* gloss: the sun's highlight, the sky at a glance */
-    "      c = mix(c, sky * (0.35 + 0.65 * sun), pow(1.0 - nv, 4.0) * 0.35);\n"
-    "      c += sunc.rgb * (pow(nh, 90.0) * 0.9 + pow(nh, 18.0) * 0.08) * sun * sh;\n"
-    "    } else if (mat < 4.5) {\n"                  /* glass: what is behind shows through its tint; the sky mirrored
+    "    vec3 Rv = reflect(-Vd, n), Rw = vec3(dot(vi0.xyz, Rv), dot(vi1.xyz, Rv), dot(vi2.xyz, Rv));\n"
+    "    float F = 0.045 + 0.955 * pow(1.0 - nv, 5.0);\n"
+    "    vec3 glint = vec3(0.0);\n"
+    "#ifdef LIGHTS\n"
+    "    glint = own_glints(v_vpos, n, Vd, v_lmask, mat > 3.5 && mat < 4.5 ? 180.0 : 70.0);\n"
+    "#endif\n"
+    "    if (mat < 3.5) {\n"                         /* gloss: solid paint under a clear coat, chrome, plastics */
+    "      float lum = dot(alb, vec3(0.3, 0.59, 0.11)), k = 0.35 + 0.65 * smoothstep(0.02, 0.2, lum);\n"   /* black plastic mirrors less */
+    "      c = c * (1.0 - F * 0.6) + env_at(Rw, 0.03) * (F * 0.9 + 0.05) * k;\n"
+    "      c += sunc.rgb * (pow(nh, 220.0) * 1.6 + pow(nh, 30.0) * 0.12) * sun * sh * k + glint * 0.5 * k;\n"
+    "    } else if (mat < 4.5) {\n"                  /* glass: what is behind shows through its tint; the world mirrored
                                                         as Fresnel's law gives, the sun's sharp glint; premultiplied */
-    "      float F = 0.04 + 0.96 * pow(1.0 - nv, 5.0);\n"
     "      float dk = clamp((0.28 - dot(alb, vec3(0.3, 0.59, 0.11))) * 4.0, 0.0, 1.0);\n"
     "      alpha = min(0.34 + 0.55 * dk + 0.6 * F, 0.97);\n"
-    "      c = c * (0.34 + 0.55 * dk) + sky * (0.2 + 0.8 * sun) * (0.05 + 0.85 * F) + sunc.rgb * pow(nh, 600.0) * 4.0 * sun * sh;\n"
+    "      c = c * (0.34 + 0.55 * dk) + env_at(Rw, 0.0) * (0.06 + 0.9 * F) + sunc.rgb * pow(nh, 600.0) * 4.0 * sun * sh + glint * 0.8;\n"
     "    } else if (mat < 6.5) {\n"                  /* metallic and pearl paint: flakes under a clear coat */
-    "      sky *= 0.3 + 0.7 * sun;\n"
-    "      float F = 0.05 + 0.95 * pow(1.0 - nv, 5.0);\n"
-    "      c = c * (0.72 + 0.4 * nv) + alb * sky * 0.3 * (0.4 + 0.6 * nv);\n"
-    "      c = mix(c, sky, F * 0.55);\n"
-    "      c += sunc.rgb * (pow(nh, 260.0) * 1.8 + pow(nh, 22.0) * 0.35 * alb + pow(nh, 6.0) * 0.06) * sun * sh;\n"
+    "      vec3 e0 = env_at(Rw, 0.0), e1 = env_at(Rw, 0.12);\n"
+    "      c = c * (0.62 + 0.45 * nv) + alb * e1 * (0.35 + 0.35 * nv);\n"   /* the flakes: the world, coloured and blurred */
+    "      c = c * (1.0 - F * 0.7) + e0 * (F + 0.06);\n"                   /* the coat: the world, sharp */
+    "      c += sunc.rgb * (pow(nh, 400.0) * 2.2 + pow(nh, 22.0) * 0.4 * alb + pow(nh, 6.0) * 0.06) * sun * sh + glint * (0.5 + alb);\n"
     "      if (mat > 5.5) c += pow(1.0 - nv, 2.2) * vec3(0.05, 0.03, 0.085) * (0.35 + 0.65 * sun);\n"   /* pearl: violet at the edges */
     "    } else { c = alb; alpha = 0.0; }\n"         /* glow: its colour added to what is behind */
     "  }\n"

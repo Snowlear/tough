@@ -118,6 +118,8 @@ void g3d_ambient(int a) { ambient = clamp64(a, 0, 256); }
 void g3d_sun(i64 strength) { sun_k = clamp64(strength, 0, FX); }
 static u32 sky_sun = 0xFFFFFF, sky_zen = 0, sky_hor = 0;
 void g3d_sky(u32 sun_color, u32 zenith, u32 horizon) { sky_sun = sun_color; sky_zen = zenith; sky_hor = horizon; }
+static int env_studio;
+void g3d_env(int studio) { env_studio = studio; }
 static int shadows_on;
 f32 tough_shadow_far = 420;
 int tough_prefetch_us = 2000;
@@ -522,6 +524,7 @@ void g3d_gpu_params(GpuParams *p) {
     for (int k = 0; k < 3; k++) {
         ds[k][0] = (f32)(cs[k] >> 16 & 255) / 255; ds[k][1] = (f32)(cs[k] >> 8 & 255) / 255; ds[k][2] = (f32)(cs[k] & 255) / 255; ds[k][3] = 1;
     }
+    p->skyz[3] = env_studio ? 1.0f : 0;                  /* what shining things mirror: the street, or a studio */
     for (int i = 0; i < G3D_FOG_BANKS; i++)
         for (int k = 0; k < 4; k++) p->fbank[i][k] = fog_banks[i][k];
     p->fbramp[0] = fog_bank_ramp;
