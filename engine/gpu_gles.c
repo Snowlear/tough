@@ -483,7 +483,8 @@ static const char fs3d_src[] =
     "      c = c * (1.0 - F * 0.7) + e0 * (F + 0.06);\n"                   /* the coat: the world, sharp */
     "      c += sunc.rgb * (pow(nh, 400.0) * 2.2 + pow(nh, 22.0) * 0.4 * alb + pow(nh, 6.0) * 0.06) * sun * sh + glint * (0.5 + alb);\n"
     "      if (mat > 5.5) c += pow(1.0 - nv, 2.2) * vec3(0.05, 0.03, 0.085) * (0.35 + 0.65 * sun);\n"   /* pearl: violet at the edges */
-    "    } else { c = alb; alpha = 0.0; }\n"         /* glow: its colour added to what is behind */
+    "    } else if (mat < 7.5) { c = alb; alpha = 0.0; }\n"   /* glow: its colour added to what is behind */
+    "    else { c = vec3(0.0); alpha = alb.r; }\n"   /* shade: what is behind, darkened */
     "  }\n"
     "  o = fogged(c, alpha, v_wxz); }\n"
     "#endif\n"
@@ -1316,7 +1317,7 @@ void gpu_instances(const GpuInstance *inst, int n) {
 static void mesh_draw(Mesh *m, u32 index0, u32 count, int first, int n) {
     if (!inst_ok || n <= 0 || m->ntris <= 0) return;
     u32 mat = m->material & 255;
-    if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || mat == MAT_GLASS || mat == MAT_GLOW_ADD || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, glass, the ground cast none */
+    if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || mat == MAT_GLASS || mat >= MAT_GLOW_ADD || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, glass, the ground cast none */
     GpuMesh *g = m->gpu;
     if (!g || g->gen != ctx_gen) {                   /* first use (or a new context): its copy, unless this frame's copies are spent */
         if (tough_upload_us > 0 && !tough_shot && upload_spent >= tough_upload_us) { upload_deferred++; return; }

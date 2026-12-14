@@ -259,7 +259,7 @@ static const char shader_src[] =
     "    alpha = min(0.34 + 0.55 * dk + 0.6 * F, 0.97);\n"
     "    c = c * (0.34 + 0.55 * dk) + sky * (0.05 + 0.85 * F) + P.sunc.rgb * pow(nh, 600.0) * 4.0 * P.sun * sh;\n"
     "  }\n"
-    "  if (v.mat > 6.5) { c = v.alb; alpha = 0.0; }\n"   /* glow: its colour added to what is behind */
+    "  if (v.mat > 6.5) { c = v.mat > 7.5 ? float3(0.0) : v.alb; alpha = 0.0; }\n"   /* glow: its colour added to what is behind */
     "  float bank = 0.0;\n"                          /* the fog banks: how deep in one, thin near the eye */
     "  for (int b = 0; b < " STR(G3D_FOG_BANKS) "; b++) { float4 r = P.fbank[b];\n"
     "    bank = max(bank, min(min(v.wpos.x - r.x, r.z - v.wpos.x), min(v.wpos.z - r.y, r.w - v.wpos.z))); }\n"
@@ -921,7 +921,7 @@ void gpu_mesh_draw_part(Mesh *m, u32 index0, u32 count, int in) { if (count) mes
 static void mesh_draw(Mesh *m, u32 index0, u32 count, int first, int n) {
     if (!inst_ok || n <= 0 || m->ntris <= 0 || !rt_tex) return;
     u32 mat = m->material & 255;
-    if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || mat == MAT_GLASS || mat == MAT_GLOW_ADD || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, glass, the ground cast none */
+    if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || mat == MAT_GLASS || mat >= MAT_GLOW_ADD || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, glass, the ground cast none */
     if (!m->gpu) m->gpu = upload_mesh(m);                                       /* first use */
     GpuMesh *g = m->gpu;
     if (!g->vb || !g->ib) return;

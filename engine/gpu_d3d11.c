@@ -323,7 +323,7 @@ static const char shader_src[] =
     "    alpha = min(0.34 + 0.55 * dk + 0.6 * F, 0.97);\n"
     "    c = c * (0.34 + 0.55 * dk) + sky * (0.05 + 0.85 * F) + sunc.rgb * pow(nh, 600) * 4 * sun * sh;\n"
     "  }\n"
-    "  if (v.mat > 6.5) { c = v.alb; alpha = 0; }\n"   /* glow: its colour added to what is behind (the blend is premultiplied) */
+    "  if (v.mat > 6.5) { c = v.mat > 7.5 ? float3(0, 0, 0) : v.alb; alpha = 0; }\n"   /* glow: its colour added to what is behind (the blend is premultiplied) */
     "  if (hdr.w > 0.5) c *= (v.mat > 1.5 && v.mat < 2.5) || v.mat > 6.5 ? hdr.y : pow(max(hdr.x, 1e-3), 1 / 2.2);\n"   /* glows; the rest */
     "  float bank = 0;\n"                            /* the fog banks: how deep in one, thin near the eye */
     "  [unroll] for (int b = 0; b < 6; b++) { float4 r = fbank[b];\n"
@@ -1167,7 +1167,7 @@ void gpu_mesh_draw_part(Mesh *m, u32 index0, u32 count, int inst) { if (count) m
 static void mesh_draw(Mesh *m, u32 index0, u32 count, int first, int n) {
     if (!inst_ok || n <= 0 || m->ntris <= 0) return;
     u32 mat = m->material & 255;
-    if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || mat == MAT_GLASS || mat == MAT_GLOW_ADD || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, glass, the ground cast none */
+    if (shadow_casc >= 0 && (mat == MAT_WATER || mat == MAT_EMISSIVE || mat == MAT_GLASS || mat >= MAT_GLOW_ADD || m->material & MAT_NO_SHADOW)) return;   /* water, lamps, glass, the ground cast none */
     if (!m->gpu) {                                   /* first use: its copy, unless this frame's copies are spent */
         if (tough_upload_us > 0 && !tough_shot && upload_spent >= tough_upload_us) { upload_deferred++; return; }
         i64 t = plat_now_us();

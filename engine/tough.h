@@ -249,7 +249,9 @@ typedef struct {
  * sun's highlight and a little of the sky in it (GPU; the CPU draws it plain) */
 enum { MAT_PLAIN = 0, MAT_WATER = 1, MAT_EMISSIVE = 2, MAT_GLOSS = 3, MAT_GLASS = 4,   /* glass: see-through, drawn last */
        MAT_METAL = 5, MAT_PEARL = 6,                       /* paint: metallic flakes under a clear coat; pearl, its colour turning at a glance */
-       MAT_GLOW_ADD = 7 };                                     /* glow: its colour added over what is behind it - a lamp's pool of
+       MAT_GLOW_ADD = 7,
+       MAT_SHADE = 8 };                                        /* a soft shadow laid on the ground: what is behind darkened by the
+                                                              vertex's red, 0 none .. 1 black (GPU only; the CPU draws none) */                                     /* glow: its colour added over what is behind it - a lamp's pool of
                                                               light on the street (GPU only; the CPU draws none) */
 #define MAT_NO_SHADOW 0x100u                         /* or'ed in: the mesh casts no shadow (ground, flat things) */
 /* Where and how a mesh is drawn: m = model->world matrix (with scale), n = rotation for normals,
