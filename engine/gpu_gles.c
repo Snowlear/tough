@@ -612,10 +612,12 @@ static void rest(void) {                             /* current without a window
 static int context_make(void) {
     static const i32 ctx_attr[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE}, pb_attr[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
     egl_ctx = eglCreateContext(egl_dpy, egl_cfg, 0, ctx_attr);
-    if (!egl_ctx) return 0;
+    if (!egl_ctx) { say("EGL: no ES 3 context, error ", str_int(eglGetError())); return 0; }
     egl_pbuf = eglCreatePbufferSurface(egl_dpy, egl_cfg, pb_attr);
-    if (!egl_pbuf && !egl_surfaceless) return 0;
-    return eglMakeCurrent(egl_dpy, egl_pbuf, egl_pbuf, egl_ctx) != 0;
+    if (!egl_pbuf && !egl_surfaceless) { say("EGL: no pbuffer for the context to rest on, error ", str_int(eglGetError())); return 0; }
+    if (eglMakeCurrent(egl_dpy, egl_pbuf, egl_pbuf, egl_ctx)) return 1;
+    say("EGL: the context would not be made current, error ", str_int(eglGetError()));
+    return 0;
 }
 
 static void context_drop(void) {
@@ -629,7 +631,7 @@ static void context_drop(void) {
 
 static int egl_up(void) {
     egl_dpy = eglGetDisplay(0);
-    if (!egl_dpy || !eglInitialize(egl_dpy, 0, 0)) return 0;
+    if (!egl_dpy || !eglInitialize(egl_dpy, 0, 0)) { say("EGL: no display", 0); return 0; }
     eglBindAPI(EGL_OPENGL_ES_API);
     egl_surfaceless = has_word(eglQueryString(egl_dpy, EGL_EXTENSIONS), "EGL_KHR_surfaceless_context");
 #ifdef __ANDROID__
@@ -656,7 +658,7 @@ static int egl_up(void) {
             eglGetConfigAttrib(egl_dpy, cfgs[i], EGL_ALPHA_SIZE, &a);
             if (r == 8 && g == 8 && b == 8 && (pass || a == 0)) egl_cfg = cfgs[i];
         }
-    if (!egl_cfg) return 0;
+    if (!egl_cfg) { say("EGL: no ES 3 config with 8 bits a colour; configs looked at: ", str_int(n)); return 0; }
     eglGetConfigAttrib(egl_dpy, egl_cfg, EGL_NATIVE_VISUAL_ID, &egl_visual);
     return context_make();
 }
@@ -760,7 +762,7 @@ static int objects_make(void) {
     i32 major = 0, minor = 0, n = 0;
     glGetIntegerv(GL_MAJOR_VERSION, &major);
     glGetIntegerv(GL_MINOR_VERSION, &minor);
-    if (major < 3) return 0;
+    if (major < 3) { say("OpenGL ES: older than 3.0, version ", str_int(major)); return 0; }
     es31 = (major > 3 || minor >= 1) && glBindVertexBuffer && glVertexAttribFormat && glVertexAttribBinding && glVertexBindingDivisor && !plat_has_arg("--es30");
     revz = has_word(ext, "GL_EXT_clip_control") && glClipControlEXT && !plat_has_arg("--noclipcontrol");
     has_aniso = has_word(ext, "GL_EXT_texture_filter_anisotropic");
@@ -781,7 +783,7 @@ static int objects_make(void) {
 
     G.prog[P_2D] = program("", vs2d_src, fs2d_src);
     G.prog[P_BLIT] = program("", vsblit_src, fsblit_src);
-    if (!G.prog[P_2D] || !G.prog[P_BLIT] || !prog3d(P_3D)) return 0;
+    if (!G.prog[P_2D] || !G.prog[P_BLIT] || !prog3d(P_3D)) { say("OpenGL ES: a shader the driver would not take (see above); the GPU is ", gpu_name); return 0; }
     G.u_flip = glGetUniformLocation(G.prog[P_BLIT], "flip");
     G.u_swap = glGetUniformLocation(G.prog[P_BLIT], "swap");
 
@@ -823,7 +825,9 @@ static int objects_make(void) {
     glVertexAttribPointer(2, 4, GL_FLOAT, 0, 40, (void *)16);
     glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, 1, 40, (void *)32);
     glVertexAttribIPointer(4, 1, GL_UNSIGNED_INT, 40, (void *)36);
-    return glGetError() == 0;
+    u32 err = glGetError();                          /* (1280: a name the driver does not know, 1281: a value, 1282: not now, 1285: no memory) */
+    if (err) say("OpenGL ES: an error while the GPU's things were made, ", str_int(err));
+    return err == 0;
 }
 
 /* a lost context: a new one, the window's surface again; GPU copies follow as they are drawn */
@@ -878,9 +882,10 @@ int gpu_gles_window(void *window) {
 void gpu_gles_view(int x, int y, int w, int h) { view_x = x; view_y = y; view_w = w; view_h = h; }
 
 int gpu_init(void *window) {
-    if (!load_libs()) return 0;
-    if (!egl_up() || !objects_make() || (window && !gpu_gles_window(window))) {
+    if (!load_libs()) { say("GPU: libEGL or libGLESv3 is not there, or lacks a function; the CPU draws", 0); return 0; }
+    if (!egl_up() || !objects_make() || (window && !gpu_gles_window(window))) {   /* (each has said why) */
         context_drop();
+        say("GPU: not to be had; the CPU draws", 0);
         return 0;
     }
     tough_gpu_name = gpu_name[0] ? gpu_name : "GPU OpenGL ES";
