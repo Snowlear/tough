@@ -187,8 +187,16 @@ game. (In Play Console the television form factor is switched on separately.)
 - **Text**: Android has its own fonts under `/system/fonts`; Chinese, Japanese and Korean come from
   `NotoSansCJK-Regular.ttc` with `font_open_face` (see the [API tour](api.md#text)).
 - **The language** of the phone: `plat_language()`.
-- **The frame** is drawn by the CPU renderer on Android today, each game pixel a whole number of screen
-  pixels, clear of the notch. `tough_set_pixel_scale` chooses how fine.
+- **The frame** is drawn by the phone's GPU (OpenGL ES 3.0 or newer), each game pixel a whole number of
+  screen pixels, clear of the notch. `tough_set_pixel_scale` chooses how fine. A phone without ES 3 is
+  drawn by the CPU renderer as before; `tough_gpu_ready` says which, and `tough_gpu = 0` asks for the CPU.
+- **What the phone's GPU leaves out**: HDR and bloom (`tough_hdr`, `tough_bloom`: the light is clipped at
+  white), the light grid (each mesh takes its nearest lights instead), and the sea's reflections of the
+  land (it mirrors the sky). The defaults are a phone's:
+  `tough_msaa` 2, `tough_shadow_size` 1024, `tough_vsync` 1. `g3d_shadows(0)` and a render scale under
+  100 are the two big savings on a slow phone.
+- **The GPU renderer has not been tried on a real phone yet.** Its pictures were checked on a desktop
+  OpenGL ES driver against the CPU renderer's.
 
 ## What is inside the package
 

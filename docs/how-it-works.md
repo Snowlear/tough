@@ -25,7 +25,7 @@ depends on nothing that can change under it, and can be read from top to bottom.
 ## Two renderers, one queue
 
 When there is a graphics card, the engine draws on it, through the door the operating system itself
-provides (Direct3D 11 on Windows, Metal on macOS), used only to run our own shaders. Without one, every
+provides (Direct3D 11 on Windows, Metal on macOS, OpenGL ES 3 on Android), used only to run our own shaders. Without one, every
 CPU core draws, 8 pixels at a time. A game does not change between the two: both execute the same command
 queue, and **G** switches between them while the game runs.
 
@@ -87,7 +87,7 @@ which is much faster than GDI (the 2D `bounce.c` went from 574 to ~3500 FPS on t
 |---|---|---|---|---|
 | Windows x64 / ARM64 | GPU (Direct3D 11), CPU fallback | DXGI flip swap chain, GDI without a GPU | window messages | `CreateThread`, `WaitOnAddress` |
 | macOS (Apple silicon / Intel) | GPU (Metal), CPU fallback | `CAMetalLayer`, Core Graphics without a GPU | AppKit events | `pthread`, `os_sync_wait_on_address` |
-| Android 8.0+ (ARM64 / x86-64) | CPU | the window's own buffer (`ANativeWindow`) | fingers, keys, a remote, a gamepad | bionic `pthread`, `futex` |
+| Android 8.0+ (ARM64 / x86-64) | GPU (OpenGL ES 3), CPU fallback | an EGL surface on the window, the window's own buffer (`ANativeWindow`) without a GPU | fingers, keys, a remote, a gamepad | bionic `pthread`, `futex` |
 | Linux x64, Raspberry Pi | CPU | `/dev/fb0` via raw system calls | `/dev/input/event*` | raw `clone` + `futex` |
 
 **Windows.** `d3d11.dll` and `d3dcompiler_47.dll` ship with Windows; they are loaded at run time, and if
@@ -104,9 +104,18 @@ Segoe UI as San Francisco, Consolas as SF Mono.
 **Android.** The game is a library the system's own `NativeActivity` loads: no SDK headers, and no Java of
 ours but one empty class under that activity (`org.tough.ToughActivity`), there only so Google Play's
 automatic protection has code to put its checks in. It links only `libc` and `libandroid`; sound is AAudio,
-loaded at run time, and the few things only Java can do are called through the JNI table by hand. The frame
-goes straight into the window's buffer, each game pixel a whole number of screen pixels, clear of the
-notch. More in [android.md](android.md).
+loaded at run time, and the few things only Java can do are called through the JNI table by hand.
+`libEGL.so` and `libGLESv3.so` are loaded at run time too, and called through declarations written by hand;
+the shaders are our own GLSL ES, compiled by the phone when the game starts. A phone without OpenGL ES 3
+gets the CPU renderer, whose frame goes straight into the window's buffer. Either way each
+game pixel is a whole number of screen pixels, clear of the notch. When Android takes the window away
+(home, the screen off) only the EGL surface is dropped; if it takes the graphics memory too, meshes and
+pictures are sent again when they are next drawn. The Android renderer is the cheap one: two samples per
+pixel, 1024-texel shadows with four taps, the nearest lights per mesh and no light grid, no bloom, and a
+sea that mirrors the sky only. More in [android.md](android.md).
+
+The ES renderer can be run on a Linux desktop for testing (`engine/test/platform_linux_egl.c`, a test
+file that uses libc, never part of a game): that is how its pictures were compared with the CPU's.
 
 **Linux.** No X11 or Wayland: the program runs from a plain text console and switches it to graphics mode
 itself. System calls and thread start are written in x86-64 and ARM64 assembly.
@@ -149,7 +158,9 @@ engine/platform_macos.c   macOS: AppKit window and events, AudioQueue, threads; 
 engine/platform_android.c Android: a NativeActivity's library; libc and libandroid only, JNI by its table
 engine/gpu_d3d11.c        GPU back end: Direct3D 11 through COM tables by hand, our HLSL shaders
 engine/gpu_metal.c        GPU back end: Metal through objc_msgSend by hand, our Metal shaders
+engine/gpu_gles.c         GPU back end: OpenGL ES 3 and EGL declared by hand, our GLSL ES shaders (Android)
 engine/gpu_none.c         stand-in for platforms without a GPU back end yet
+engine/test/              test only: the ES back end on a Linux desktop, without a window
 engine/macos.h            what the two macOS files share: the Objective-C runtime, loaded at run time
 
 engine/store.c, store.h   the store: products, prices, what the player owns, what is still to be handed out

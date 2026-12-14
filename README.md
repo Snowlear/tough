@@ -7,7 +7,7 @@ routines, math, the font reader, the thread pool, 2D drawing, the 3D rasterizer,
 are all written here. A game is one small program that starts at once and depends on nothing.
 
 **Two renderers, one engine.** With a graphics card the engine draws on it (Direct3D 11 on Windows, Metal
-on macOS, running our own shaders). Without one, every CPU core draws, 8 pixels at a time. Games don't
+on macOS, OpenGL ES 3 on Android, running our own shaders). Without one, every CPU core draws, 8 pixels at a time. Games don't
 change between the two, and **G** switches between them while the game runs.
 
 | `examples/city.c` — 4096 buildings | `examples/sprites.c` — thousands of sprites |
@@ -77,7 +77,7 @@ One header, three functions, no project file. → [The API tour](docs/api.md)
 |---|---|---|
 | Windows x64 / ARM64 | **GPU (Direct3D 11)**, CPU fallback | ✅ builds, x64 tested |
 | macOS (Apple silicon / Intel) | **GPU (Metal)**, CPU fallback | ✅ builds, Apple silicon tested |
-| Android 8.0+: phones, tablets, Google TV | CPU | ✅ APK and Google Play bundle; tested on a phone and on the emulator |
+| Android 8.0+: phones, tablets, Google TV | **GPU (OpenGL ES 3)**, CPU fallback | ✅ APK and Google Play bundle; the CPU path tested on a phone and on the emulator, the GPU path not yet tried on a phone |
 | Linux x64, Raspberry Pi | CPU | ✅ builds, not yet tested on hardware |
 
 Every target is built from one machine. → [Building](docs/building.md) · [Android](docs/android.md)
@@ -123,7 +123,8 @@ advertising id permission, nothing for Google Play to find. → [How it works](d
 
 ## Roadmap
 
-* GPU on Linux / Raspberry Pi (the kernel's DRM interface) and Android (Vulkan)
+* GPU on Linux / Raspberry Pi (the kernel's DRM interface)
+* Try the Android GPU renderer on real phones; then the light grid, bloom and the sea's reflections there
 * Try the ads on real phones; try Android on more phones, tablets and televisions
 * Faster sprite submission on the GPU (write quads directly instead of through commands)
 * Transform and cull meshes on every core too (today that part runs on the main thread)

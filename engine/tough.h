@@ -364,7 +364,7 @@ void  g3d_frame_reset(void);                         /* called by the engine aft
 extern int tough_gpu;                                /* 1: the GPU draws this frame (key G toggles) */
 extern int tough_gpu_ready;                          /* a GPU device exists; it also shows CPU frames */
 extern const char *tough_gpu_name;
-extern int tough_msaa;                               /* samples per pixel on the GPU: 1, 2, 4 (the default) or 8; may change any time */
+extern int tough_msaa;                               /* samples per pixel on the GPU: 1, 2, 4 (the default; 2 on Android) or 8; may change any time */
 int  gpu_msaa_max(void);                             /* the most samples this GPU smooths edges with (1: none) */
 extern f32 tough_shadow_far;                         /* the far shadow cascade reaches this far round the camera, metres (420;
                                                         more up high): nearer, fewer things cast shadows into it */
@@ -375,7 +375,7 @@ int  gpu_uploads_deferred(void);                     /* meshes the last frame le
 int  g3d_prefetch_full(void);                        /* the last frame's prefetch ran out of its time: there was more */
 extern int tough_prefetch_us;                        /* each frame up to this long (2000) goes to making GPU copies of meshes
                                                         out of view but within reach, so turning round finds them ready */
-extern int tough_shadow_size;                        /* texels across each of the sun's two shadow cascades: 1024, 2048 (default), 4096 */
+extern int tough_shadow_size;                        /* texels across each of the sun's two shadow cascades: 1024 (default on Android), 2048 (default), 4096 */
 extern int tough_wireframe;                          /* 1: the 3D drawn as its triangles' edges (GPU; a test) */
 extern int gpu_draw_calls;                           /* draw calls the GPU was given for the last frame */
 extern int gpu_atlas_fill;                           /* how full the 2D pictures' atlas is, % of its rows (D3D11; else 0) */
