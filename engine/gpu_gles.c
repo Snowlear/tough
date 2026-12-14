@@ -182,7 +182,7 @@ enum { GL_TRIANGLES = 4, GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x40
        GL_RENDERBUFFER = 0x8D41, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_DEPTH_ATTACHMENT = 0x8D00, GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
        GL_COLOR = 0x1800, GL_MAX_SAMPLES = 0x8D57, GL_MAX_TEXTURE_SIZE = 0xD33, GL_MAJOR_VERSION = 0x821B,
        GL_MINOR_VERSION = 0x821C, GL_RENDERER = 0x1F01, GL_EXTENSIONS = 0x1F03, GL_LOWER_LEFT_EXT = 0x8CA1,
-       GL_ZERO_TO_ONE_EXT = 0x935F, GL_MAX_SAMPLES_EXT = 0x9135 };
+       GL_ZERO_TO_ONE_EXT = 0x935F };
 
 /* ---------------------------------------------------------------- shaders (ours)
  * GLSL ES 3.00, each put together from: the version line, the #defines of its kind, and the texts below.
@@ -770,7 +770,8 @@ static int objects_make(void) {
     if (has_aniso) glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max_aniso);
     if (max_aniso > 4) max_aniso = 4;                /* four is most of what there is to gain; Direct3D takes eight */
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
-    glGetIntegerv(has_ms_tex ? GL_MAX_SAMPLES_EXT : GL_MAX_SAMPLES, &n);
+    glGetIntegerv(GL_MAX_SAMPLES, &n);               /* (the extension's MAX_SAMPLES_EXT is the same number, 0x8D57; 0x9135 is
+                                                        PowerVR's own, and an error on every other GPU) */
     msaa_best = n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
     const char *r = (const char *)glGetString(GL_RENDERER);
     usize k = r ? str_len(r) : 0;
