@@ -444,6 +444,10 @@ void gpu_screen_image(const u32 *pixels, int w, int h);
 int  gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1);
 void gpu_present(const u32 *cpu_pixels, int w, int h, int client_w, int client_h);   /* cpu_pixels 0: GPU frame */
 int  gpu_readback(u32 *dst, int w, int h);
+/* OpenGL ES (gpu_gles.c) and its platform: the window is another one, or gone (0; the game's thread says so,
+ * between frames; 0 back: it cannot be drawn on); the part of the window the frame is shown in, the rest black */
+int  gpu_gles_window(void *window);
+void gpu_gles_view(int x, int y, int w, int h);
 
 void g3d_exec_zclear(const Band *b, const void *p);  /* command markers the GPU translator recognizes */
 void g3d_exec_gpu_mesh(const Band *b, const void *p);
