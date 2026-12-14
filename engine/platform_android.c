@@ -7,9 +7,12 @@
  * at run time. The few things only Java can do (hiding the system's bars, asking where the screen's notch
  * is) are called through the JNI table by hand, the way the Direct3D back end calls COM tables.
  *
- * The activity's callbacks arrive on the system's main thread; the game runs on a thread of its own and
- * draws with the CPU renderer straight into the window's buffer, each game pixel a whole number of screen
- * pixels. The frame is kept clear of the notch: what is left over round it stays black.
+ * The activity's callbacks arrive on the system's main thread; the game runs on a thread of its own. It
+ * draws on the phone's GPU (gpu_gles.c: OpenGL ES 3.0 through EGL, both loaded at run time), and where there
+ * is none to be had, with the CPU renderer straight into the window's buffer. Either way each game pixel is a
+ * whole number of screen pixels, and the frame is kept clear of the notch: what is left over round it stays
+ * black. EGL is the game thread's alone: the main thread only says that the window came or went, and the
+ * game's thread makes or drops its surface at its next look (see "the window and the GPU" below).
  * When the program is put aside (home, a call) the game thread waits, the sound pauses, and the game is
  * told once it is back (tough_interrupted). When the activity is destroyed the process ends.
  * On a television (tough_tv) there are no fingers: the remote and a gamepad come as keys.
@@ -85,6 +88,8 @@ typedef struct { i32 w, h, stride, format; void *bits; u32 reserved[6]; } Window
 
 void ANativeActivity_finish(Activity *a);
 void ANativeActivity_setWindowFlags(Activity *a, u32 add, u32 remove);
+void ANativeWindow_acquire(void *w);
+void ANativeWindow_release(void *w);
 i32  ANativeWindow_getWidth(void *w);
 i32  ANativeWindow_getHeight(void *w);
 i32  ANativeWindow_setBuffersGeometry(void *w, i32 width, i32 height, i32 format);
@@ -118,6 +123,14 @@ Activity *tough_android_activity;                    /* not static: the store (s
 #define activity tough_android_activity
 static volatile i32 gate;                            /* a lock round the window and the input queue */
 static void *window, *queue;                         /* the main thread sets them, the game thread uses them: both under `gate` */
+/* The window and the GPU. A window is held (ANativeWindow_acquire) from the moment it is given until whoever
+ * holds it lets go: the main thread when it is taken back, unless the game's thread has made an EGL surface
+ * on it (window_taken) - then that thread, once it has dropped the surface. So the window outlives every
+ * use of it, whichever thread is slow. window_gen counts the comings and goings; surf_gen is the count the
+ * game's thread has acted on. Both under `gate`; the main thread also reads surf_gen as it waits. */
+static volatile i32 window_gen, surf_gen;
+static int window_taken;
+static void *surf_window;                            /* the game thread's: the window its EGL surface is on */
 static volatile i32 resumed, focused;
 static volatile i32 inset_l, inset_t, inset_r, inset_b;   /* the notch's share of each side of the window, screen pixels */
 
@@ -196,18 +209,34 @@ static void on_focus(Activity *a, int has) {
     __atomic_store_n(&focused, has, __ATOMIC_RELEASE);
     if (has) screen_setup(a);                                               /* the bars come back with a dialog or the keyboard */
 }
+static void window_let_go(void) {                                           /* under `gate`: the window is no longer ours to hand out */
+    if (!window) return;
+    if (!window_taken) ANativeWindow_release(window);                       /* else the game's thread does, after its surface */
+    window = 0;
+    window_taken = 0;
+    window_gen++;
+}
 static void on_window_created(Activity *a, void *w) {
     gate_in();
+    window_let_go();                                                        /* (never seen: a second one before the first went) */
+    ANativeWindow_acquire(w);
     window = w;
-    ANativeWindow_setBuffersGeometry(w, 0, 0, 2);                           /* the window's own size, RGBX 8888 */
+    window_gen++;
+    if (!tough_gpu_ready) ANativeWindow_setBuffersGeometry(w, 0, 0, 2);     /* the CPU's way: the window's own size, RGBX 8888 */
     gate_out();
     screen_setup(a);
 }
-static void on_window_destroyed(Activity *a, void *w) {                     /* once we return it is gone: the game thread is out of it */
+/* Once we return the system takes the window's buffers away. The CPU's way is out of it at once: it draws
+ * under `gate`. The GPU's surface is dropped by the game's thread at its next look, a frame or 20 ms away,
+ * and we wait for that - but not for ever: a game deep in a long step must not hold the system's thread,
+ * and what it draws meanwhile goes to a window that is still held, and simply fails. */
+static void on_window_destroyed(Activity *a, void *w) {
     (void)a; (void)w;
     gate_in();
-    window = 0;
+    window_let_go();
+    i32 gen = window_gen;
     gate_out();
+    for (int i = 0; tough_gpu_ready && i < 200 && __atomic_load_n(&surf_gen, __ATOMIC_ACQUIRE) != gen; i++) plat_sleep_ms(2);
 }
 static void on_window_changed(Activity *a, void *w) { (void)w; screen_setup(a); }
 static void on_content_rect(Activity *a, const void *rect) { (void)rect; screen_setup(a); }
@@ -482,7 +511,7 @@ int plat_audio_open(int rate, int frames, void (*fill)(i16 *out, int frames)) {
 static u32 *pixels;
 static int fb_w, fb_h;
 static int win_w, win_h;                             /* the window, screen pixels */
-static int show_scale = 1, show_x, show_y;           /* where the last frame went: for the fingers */
+static int show_x, show_y, show_w = 1, show_h = 1, shown_cols = 1, shown_rows = 1;   /* where the last frame went, and how much of it: for the fingers */
 
 u32 *plat_framebuffer(void) { return pixels; }
 
@@ -555,8 +584,32 @@ static void show_rows(void *ctx, int i) {
     }
 }
 
+/* The GPU's way: the frame is in a texture of the GPU's, stretched over the same part of the window the CPU's
+ * way fills - a whole number of screen pixels for each of the game's, in the middle of what the notch leaves;
+ * a frame drawn smaller on purpose (tough_render_scale) is stretched smoothly over all of that instead. */
+static void present_gpu(void) {
+    if (!surf_window || fb_w < 1 || fb_h < 1) { plat_sleep_ms(5); return; }
+    int sx, sy, sw, sh;
+    safe_rect(win_w, win_h, &sx, &sy, &sw, &sh);
+    shown_cols = fb_w;
+    shown_rows = fb_h;
+    if (tough_render_scale < 100 && tough_pixel_scale) {
+        if ((i64)sw * fb_h <= (i64)sh * fb_w) { show_w = sw; show_h = (int)max64((i64)fb_h * sw / fb_w, 1); }
+        else { show_h = sh; show_w = (int)max64((i64)fb_w * sh / fb_h, 1); }
+    } else {
+        int scale = (int)max64(min64(sw / fb_w, sh / fb_h), 1);
+        show_w = fb_w * scale;
+        show_h = fb_h * scale;
+    }
+    show_x = sx + (int)max64(sw - show_w, 0) / 2;                           /* (a window that just shrank: the frame's corner is cut off) */
+    show_y = sy + (int)max64(sh - show_h, 0) / 2;
+    gpu_gles_view(show_x, show_y, show_w, show_h);
+    gpu_present(tough_gpu ? 0 : pixels, fb_w, fb_h, win_w, win_h);          /* waits for the screen (tough_vsync) */
+}
+
 void plat_present(void) {
     Show s;
+    if (tough_gpu_ready) { present_gpu(); return; }
     gate_in();
     if (!window || !pixels || ANativeWindow_lock(window, &s.b, 0) != 0) {
         gate_out();
@@ -570,9 +623,12 @@ void plat_present(void) {
     s.rows = (int)min64(fb_h, sh / s.scale);
     s.x0 = sx + (sw - s.cols * s.scale) / 2;
     s.y0 = sy + (sh - s.rows * s.scale) / 2;
-    show_scale = s.scale;
     show_x = s.x0;
     show_y = s.y0;
+    shown_cols = s.cols;
+    shown_rows = s.rows;
+    show_w = s.cols * s.scale;
+    show_h = s.rows * s.scale;
     tough_parallel(show_rows, &s, (s.b.h + SHOW_ROWS - 1) / SHOW_ROWS);
     ANativeWindow_unlockAndPost(window);                                    /* waits for the screen when we are ahead of it */
     gate_out();
@@ -597,8 +653,8 @@ static int map_key(int code) {                                              /* A
     return KEY_NONE;                                                        /* the volume keys and the rest: the system's */
 }
 
-static int fb_x(f32 x) { return (int)(((int)x - show_x) / show_scale); }
-static int fb_y(f32 y) { return (int)(((int)y - show_y) / show_scale); }
+static int fb_x(f32 x) { return (int)((i64)((int)x - show_x) * shown_cols / show_w); }
+static int fb_y(f32 y) { return (int)((i64)((int)y - show_y) * shown_rows / show_h); }
 
 /* a gamepad's left stick and its d-pad (which comes as a "hat", two axes): the arrow keys */
 static void handle_stick(void *e) {
@@ -640,6 +696,24 @@ static int handle_event(void *e) {
     return 1;
 }
 
+/* The window came, went or was changed for another since the game's thread last looked (under `gate`): its
+ * EGL surface follows. Always dropped and made again, even for a window at the same address: the system may
+ * hand the same one back with new buffers behind it. A window EGL will not take ends the GPU's part: from
+ * then on the CPU draws, and shows its frames itself. */
+static void window_follow(void) {
+    gpu_gles_window(0);
+    if (surf_window) ANativeWindow_release(surf_window);
+    surf_window = 0;
+    if (window) {
+        if (gpu_gles_window(window)) { surf_window = window; window_taken = 1; }
+        else {
+            tough_gpu_ready = tough_gpu = 0;
+            ANativeWindow_setBuffersGeometry(window, 0, 0, 2);
+        }
+    }
+    __atomic_store_n(&surf_gen, window_gen, __ATOMIC_RELEASE);
+}
+
 /* the events waiting, and the window's size; 1 if there is a window to draw on and we are in front */
 static int pump_once(void) {
     void *e;
@@ -648,6 +722,7 @@ static int pump_once(void) {
         if (AInputQueue_preDispatchEvent(queue, e)) continue;               /* the keyboard on the screen took it */
         AInputQueue_finishEvent(queue, e, handle_event(e));
     }
+    if (tough_gpu_ready && surf_gen != window_gen) window_follow();
     int have = window != 0;
     if (have) {
         win_w = ANativeWindow_getWidth(window);
@@ -688,6 +763,15 @@ int plat_init(const char *title, int w, int h) {
     (void)title;
     if (!plat_resize_framebuffer(w, h)) return 0;
     while (!pump_once()) plat_sleep_ms(10);                                 /* the window comes a moment after the activity */
+    /* The GPU, before anything has touched the window: one drawn into the CPU's way cannot be given to EGL
+     * afterwards, nor the other way round. The context is made with no window at all; pump_once then puts its
+     * surface on the one that is there, as it will on every later one. --gdi (were there a command line): none. */
+    if (!plat_has_arg("--gdi") && (tough_gpu_ready = gpu_init(0))) {
+        gate_in();
+        surf_gen = window_gen - 1;
+        gate_out();
+        while (!pump_once()) plat_sleep_ms(10);
+    }
     return 1;
 }
 
@@ -733,5 +817,7 @@ void ANativeActivity_onCreate(Activity *a, void *saved, usize saved_size) {
         AConfiguration_delete(c);
     }
     ANativeActivity_setWindowFlags(a, 0x80 | 0x400, 0);                     /* keep the screen on; no status bar */
+    tough_vsync = 1;                                                        /* a phone's frames keep step with its screen (a game may say otherwise):
+                                                                               faster only warms the hand that holds it */
     plat_thread_start(game_main, 0, 16 << 20);
 }

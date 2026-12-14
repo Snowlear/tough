@@ -35,6 +35,9 @@
 #   ~/Android/billing (on a Mac ~/Library/Android/billing; $TOUGH_BILLING_CACHE). A game that calls none of
 #   them gets none of it: no library, no class, no permission.
 #
+# The game draws on the phone's GPU (engine/gpu_gles.c: OpenGL ES 3.0, loaded when the game starts, so nothing
+# more is linked) and on the CPU where there is none: the manifest says ES 3.0 is used, not that it is needed.
+#
 # Used only as tools, nothing of theirs ends up in the game but the packaging: the NDK's clang and linker
 # (no headers, no libraries of its: the game links the system's libc and libandroid), the SDK's aapt2, d8,
 # zipalign and apksigner, a JDK's javac; for a bundle, bundletool and the JDK's jarsigner. They are looked for in
@@ -75,7 +78,7 @@ while [ $# -gt 0 ]; do
         --icon|--cpu|--cc) shift 2 ;;                 # the Mac build's
         --app|--run|--all) shift ;;
         --) break ;;
-        -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
         -*) echo "unknown option: $1" >&2; exit 1 ;;
         *) src="$1"; shift ;;
     esac
@@ -167,7 +170,7 @@ for abi in $(echo "$abis" | tr ',' ' '); do
     "$llvm/clang" "${cflags[@]}" -shared \
         "$root/engine/base.c" "$root/engine/core.c" "$root/engine/gfx.c" "$root/engine/g3d.c" \
         "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" "$root/engine/intro.c" \
-        "$root/engine/platform_android.c" "$root/engine/gpu_none.c" "$src" "$work/parts/$abi/libparts.a" ${rt[@]+"${rt[@]}"} \
+        "$root/engine/platform_android.c" "$root/engine/gpu_gles.c" "$src" "$work/parts/$abi/libparts.a" ${rt[@]+"${rt[@]}"} \
         -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
         -Wl,-soname,"lib$lib.so" -landroid -lc -ldl -o "$work/symbols/$abi/lib$lib.so"
     "$llvm/llvm-strip" --strip-unneeded -o "$work/lib/$abi/lib$lib.so" "$work/symbols/$abi/lib$lib.so"
@@ -312,6 +315,7 @@ cat > "$work/AndroidManifest.xml" <<EOF
     package="$app_id" android:versionCode="$vcode" android:versionName="$(xml "$version")">
     <uses-sdk android:minSdkVersion="$min_sdk" android:targetSdkVersion="$target_sdk" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:glEsVersion="0x00030000" android:required="false" />
     $tv_feature
     $vibrate$play_top
     <application android:label="@string/tough_title" $icon $tv_app android:hasCode="true" android:isGame="true"
