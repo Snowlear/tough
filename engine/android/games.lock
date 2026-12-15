@@ -1,0 +1,24 @@
+# Play Games Services 21.0.0 and the libraries beneath: written by tools/play_libs.py, not by hand.
+# sha256 repository path package (':nores': the library has no resources). The oldest Android: 21
+min-sdk 21
+d1bc9842455c2e534415d88c44df4d52413b478db9093a1ba36324f705f44c3d google androidx/activity/activity/1.0.0/activity-1.0.0.aar androidx.activity:nores
+d38d63edb30f1467818d50aaf05f8a692dea8b31392a049bfa991b159ad5b692 google androidx/annotation/annotation/1.1.0/annotation-1.1.0.jar -
+fe1237bf029d063e7f29fe39aeaf73ef74c8b0a3658486fc29d3c54326653889 google androidx/arch/core/core-common/2.1.0/core-common-2.1.0.jar -
+87e65fc767c712b437649c7cee2431ebb4bed6daef82e501d4125b3ed3f65f8e google androidx/arch/core/core-runtime/2.0.0/core-runtime-2.0.0.aar androidx.arch.core:nores
+632a0e5407461de774409352940e292a291037724207a787820c77daf7d33b72 google androidx/collection/collection/1.1.0/collection-1.1.0.jar -
+524b8b88ceb6a74a7e44e6b567a135660f211799904cb218bfee5be1166820b2 google androidx/core/core/1.2.0/core-1.2.0.aar androidx.core
+20e5b8f6526a34595a604f56718da81167c0b40a7a94a57daa355663f2594df2 google androidx/customview/customview/1.0.0/customview-1.0.0.aar androidx.customview:nores
+a14c8b8f2153f128e800fbd266a6beab1c283982a29ec570d2cc05d307d81496 google androidx/fragment/fragment/1.1.0/fragment-1.1.0.aar androidx.fragment:nores
+76db6be533bd730fb361c2feb12a2c26d9952824746847da82601ef81f082643 google androidx/lifecycle/lifecycle-common/2.1.0/lifecycle-common-2.1.0.jar -
+c82609ced8c498f0a701a30fb6771bb7480860daee84d82e0a81ee86edf7ba39 google androidx/lifecycle/lifecycle-livedata/2.0.0/lifecycle-livedata-2.0.0.aar androidx.lifecycle.livedata:nores
+fde334ec7e22744c0f5bfe7caf1a84c9d717327044400577bdf9bd921ec4f7bc google androidx/lifecycle/lifecycle-livedata-core/2.0.0/lifecycle-livedata-core-2.0.0.aar androidx.lifecycle.livedata.core:nores
+e5173897b965e870651e83d9d5af1742d3f532d58863223a390ce3a194c8312b google androidx/lifecycle/lifecycle-runtime/2.1.0/lifecycle-runtime-2.1.0.aar androidx.lifecycle:nores
+ba55fb7ac1b2828d5327cda8acf7085d990b2b4c43ef336caa67686249b8523d google androidx/lifecycle/lifecycle-viewmodel/2.1.0/lifecycle-viewmodel-2.1.0.aar androidx.lifecycle.viewmodel:nores
+11f735cb3b55c458d470bed9e25254375b518b4b1bad6926783a7026db0f5025 google androidx/loader/loader/1.0.0/loader-1.0.0.aar androidx.loader:nores
+2510a5619c37579c9ce1a04574faaf323cd0ffe2fc4e20fa8f8f01e5bb402e83 google androidx/savedstate/savedstate/1.0.0/savedstate-1.0.0.aar androidx.savedstate:nores
+9a1d77140ac222b7866b5054ee7d159bc1800987ed2d46dd6afdd145abb710c1 google androidx/versionedparcelable/versionedparcelable/1.1.0/versionedparcelable-1.1.0.aar androidx.versionedparcelable:nores
+147af4e14a1984010d8f155e5e19d781f03c1d70dfed02a8e0d18428b8fc8682 google androidx/viewpager/viewpager/1.0.0/viewpager-1.0.0.aar androidx.viewpager:nores
+59a5c0c2da12311d75d965ce1f419498536b1a167fb28ff7dfc2dfd9cefa4157 google com/google/android/gms/play-services-base/18.5.0/play-services-base-18.5.0.aar com.google.android.gms.base
+ce5c936fd66814b3602f5c6a5e929911ff973d4b05f6de9996da596bef97cad2 google com/google/android/gms/play-services-basement/18.4.0/play-services-basement-18.4.0.aar com.google.android.gms.common
+7a885f96f8e9a44c435635fbc559ede5c58139bbc5580aaa34eb7440cfb04789 google com/google/android/gms/play-services-games-v2/21.0.0/play-services-games-v2-21.0.0.aar com.google.android.gms.games
+7f2aaa8f502068eaf54356ca92aec04271d6e7c416c52c45c0d23440fcbd1654 google com/google/android/gms/play-services-tasks/18.2.0/play-services-tasks-18.2.0.aar com.google.android.gms.tasks:nores

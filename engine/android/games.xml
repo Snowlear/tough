@@ -1,0 +1,14 @@
+<!-- What Play Games Services 21.0.0 and the libraries beneath add to the manifest: written by
+     tools/play_libs.py, not by hand. build_android.sh puts the part above the line in <manifest>,
+     the part below it in <application>, with the game's id for ${applicationId}. -->
+    <queries>
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.android.vending" />
+    </queries>
+<!-- application -->
+    <activity android:name="com.google.android.gms.common.api.GoogleApiActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
+    <meta-data android:name="com.google.android.gms.version" android:value="@integer/google_play_services_version" />
+    <provider android:name="com.google.android.gms.games.provider.PlayGamesInitProvider" android:authorities="${applicationId}.playgamesinitprovider" android:exported="false" android:initOrder="99" />
+    <activity android:name="com.google.android.gms.games.internal.v2.resolution.GamesResolutionActivity" android:exported="false" android:theme="@style/Theme.Games.Transparent" />
+    <activity android:name="com.google.android.gms.games.internal.v2.appshortcuts.PlayGamesAppShortcutsActivity" android:exported="true" android:theme="@style/Theme.Games.Transparent" />
+    <meta-data android:name="com.google.android.gms.games.version" android:value="@string/play_games_sdk_version" />
