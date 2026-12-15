@@ -205,3 +205,4 @@ Two parts are there only for a game that calls them:
 
 - [The store](store.md): `store_*`, purchases through Google Play.
 - [Ads](ads.md): `ads_*`, Google AdMob with its consent form.
+- [The network](net.md): `net_*`, a small HTTPS POST to the game's own server.

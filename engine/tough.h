@@ -613,6 +613,22 @@ int  ads_privacy(void);                              /* 1: the player has choice
                                                         must offer a button for it, in its settings */
 void ads_privacy_show(void);                         /* that button: Google's form again */
 
+/* ---------------------------------------------------------------- the network (net*.c): a small HTTPS POST
+ * For a game that sends something to its own server now and then: anonymous play counts in a small JSON batch,
+ * say. A game that sends nothing calls none of these, and then nothing of it is in it: the code is linked only
+ * into a game that calls net_post, and only then does an Android build ask for the INTERNET permission.
+ * A send is an HTTPS POST made in the background by the system's own HTTPS (Android's java.net, Windows' WinHTTP,
+ * macOS' NSURLSession: their certificates, the machine's proxy), one after another: no cookies, a redirect is not
+ * followed (its 3xx is the answer), about 15 seconds of silence and it gives up, and 30 seconds after net_post it
+ * counts as failed whatever happens. The answer's body is not kept. A send under way goes on while the game is put
+ * aside. Linux has none: net_post is 0 there. Call these from the game's own thread (init, update, draw). */
+int net_post(const char *url, const char *content_type, const void *body, int len);
+    /* starts a POST of len bytes (at most 1 MB; content_type 0: application/octet-stream) to an https:// address;
+       its id (> 0), or 0 when it cannot: no network here, not an https:// address, 8 sends already under way */
+int net_result(int id);
+    /* 0 still going; the HTTP status when done (200..599); -1 it failed (no network, the name not found, TLS, no
+       answer in time) or the id is not known. Said once: after an answer that is not 0 the id is forgotten */
+
 /* ---------------------------------------------------------------- core (core.c) */
 extern int tough_fps;
 extern i64 tough_ticks;                              /* update steps since start */

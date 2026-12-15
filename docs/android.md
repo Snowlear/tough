@@ -212,8 +212,9 @@ assets/                 --resources
 res/, resources.arsc    --android-res, the title
 ```
 
-No permission is asked for unless the game needs one (`--vibrate`). A game that calls `store_*` or `ads_*`
-also gets Google's library for it, and only then: see [the store](store.md) and [ads](ads.md).
+No permission is asked for unless the game needs one (`--vibrate`; `INTERNET` for a game that calls
+[`net_post`](net.md)). A game that calls `store_*` or `ads_*` also gets Google's library for it, and only then:
+see [the store](store.md) and [ads](ads.md).
 
 ## When a build fails
 

@@ -70,6 +70,7 @@ One header, three functions, no project file. → [The API tour](docs/api.md)
 | **Threads** | Drawing on every core without a line from the game; `tough_parallel` and `tough_background` for its own work |
 | **Phones** | Android 8.0+: an APK or a Google Play bundle from one command; tablets and Google TV from the same package |
 | **Money** | Purchases through Google Play (`store_*`) and AdMob ads with the consent form (`ads_*`): each only in a game that calls it |
+| **Network** | A small HTTPS POST to the game's own server (`net_*`), by the system's own HTTPS: only in a game that calls it |
 
 ## Platforms
 
@@ -94,6 +95,7 @@ Every target is built from one machine. → [Building](docs/building.md) · [And
 | `text.c` | Text from the machine's fonts, in many scripts |
 | `shop.c` | The store: something kept, something used up, a subscription |
 | `ads.c` | Ads: a full screen one, a rewarded one, a banner, the privacy button |
+| `send.c` | The network: a JSON POST over HTTPS, and its answer |
 
 Keys every example has: **G** GPU / CPU, **F** the 60 FPS limit, **+ / -** render resolution, **F11** full
 screen, **Esc** quit.
@@ -109,6 +111,7 @@ screen, **Esc** quit.
 | [The store](docs/store.md) | Selling things through Google Play |
 | [Runbooks](runbooks/) | Jobs done step by step, for a person or an agent: [signed builds without a prompt, uploads to a Play testing track](runbooks/play-test-track.md) |
 | [Ads](docs/ads.md) | AdMob ads and the consent form; what the engine does and what is yours to do |
+| [The network](docs/net.md) | Sending to the game's own server: an HTTPS POST in the background |
 | [How it works](docs/how-it-works.md) | The renderers, the frame, performance, each system, each file |
 
 The whole API, with a comment on every line, is [engine/tough.h](engine/tough.h).

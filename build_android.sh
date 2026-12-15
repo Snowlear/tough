@@ -33,7 +33,8 @@
 #   the added code is shrunk by R8 (NAME-mapping.txt beside the APK; the bundle carries it). The libraries'
 #   files are named in engine/android/billing.lock, ads.lock or both.lock and downloaded once into
 #   ~/Android/billing (on a Mac ~/Library/Android/billing; $TOUGH_BILLING_CACHE). A game that calls none of
-#   them gets none of it: no library, no class, no permission.
+#   them gets none of it: no library, no class, no permission. A game whose code calls net_post sends over HTTPS
+#   with the system's own java.net: the manifest asks for INTERNET, and nothing else is added.
 #
 # The game draws on the phone's GPU (engine/gpu_gles.c: OpenGL ES 3.0, loaded when the game starts, so nothing
 # more is linked) and on the CPU where there is none: the manifest says ES 3.0 is used, not that it is needed.
@@ -78,7 +79,7 @@ while [ $# -gt 0 ]; do
         --icon|--cpu|--cc) shift 2 ;;                 # the Mac build's
         --app|--run|--all) shift ;;
         --) break ;;
-        -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,47p' "$0"; exit 0 ;;
         -*) echo "unknown option: $1" >&2; exit 1 ;;
         *) src="$1"; shift ;;
     esac
@@ -159,9 +160,10 @@ for abi in $(echo "$abis" | tr ',' ' '); do
     mkdir -p "$work/lib/$abi" "$work/symbols/$abi" "$work/parts/$abi"
     cflags=(-O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden
             -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}")
-    # the store and the ads in an archive: the linker takes each only into a game that calls store_* or ads_*
+    # the store, the ads and the network in an archive: the linker takes each only into a game that calls
+    # store_*, ads_* or net_*
     parts=()
-    for f in store store_play ads ads_admob; do
+    for f in store store_play ads ads_admob net net_android; do
         "$llvm/clang" "${cflags[@]}" -c "$root/engine/$f.c" -o "$work/parts/$abi/$f.o"
         parts+=("$work/parts/$abi/$f.o")
     done
@@ -279,6 +281,17 @@ else       # the empty class alone
         --output "$work/dex" "$work/classes/org/tough/ToughActivity.class"    # the jar itself: the same on every system
 fi
 
+# ---------------------------------------------------------------- the network: a game that sends asks for INTERNET
+# (Google's libraries ask for it themselves)
+net_use=""
+if printf '%s\n' "$syms" | grep -q ' [tT] net_post$'; then
+    case "$play_top" in
+    *android.permission.INTERNET*) ;;
+    *) net_use='<uses-permission android:name="android.permission.INTERNET" />' ;;
+    esac
+    printf '%s %s\n' "android" "a network: HTTPS POST (net_post), the INTERNET permission" >&2
+fi
+
 # ---------------------------------------------------------------- the manifest and the resources
 [ -n "$ares" ] && cp -R "$ares"/. "$work/res/"
 icon=""
@@ -318,6 +331,7 @@ cat > "$work/AndroidManifest.xml" <<EOF
     <uses-feature android:glEsVersion="0x00030000" android:required="false" />
     $tv_feature
     $vibrate$play_top
+    $net_use
     <application android:label="@string/tough_title" $icon $tv_app android:hasCode="true" android:isGame="true"
         android:appCategory="game" android:allowBackup="true" android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="false" android:theme="@style/Tough">

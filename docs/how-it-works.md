@@ -169,10 +169,15 @@ engine/store_try.c        its shop on a computer: none, or a pretend one (--stor
 engine/ads.c, ads.h       ads: whether they may be shown, which are loaded, how the last one ended
 engine/ads_admob.c        their network on Android: AdMob and the consent form, through ToughAds.java
 engine/ads_try.c          their network on a computer: none, or pretend ones (--ads-test)
+engine/net.c, net.h       the network: a small HTTPS POST, sent in the background, asked about by its id
+engine/net_android.c      its sending on Android: java.net, called from C
+engine/net_win32.c        its sending on Windows: WinHTTP
+engine/net_macos.c        its sending on macOS: NSURLSession
+engine/net_none.c         Linux: none
 engine/android/           ToughStore.java, ToughAds.java, and Google's libraries pinned:
                           billing.* (the store), ads.* (ads), both.* (a game with both): .lock, .xml, .pro
 
-examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c, text.c, shop.c, ads.c
+examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c, text.c, shop.c, ads.c, send.c
 build.ps1, build.sh       the build for Windows / Linux, and for macOS
 build_android.sh          the Android build: the libraries, the manifest, the APK and the bundle
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots),
