@@ -440,8 +440,10 @@ if [ -n "$play" ]; then
     while IFS= read -r f; do srcs+=("$f"); done < <(find "$play/gen" -name R.java)
     javac --release 11 -nowarn -XDsuppressNotes -encoding UTF-8 -classpath "$cp" -d "$work/classes" "${srcs[@]}"
     jar --create --file "$play/app.jar" -C "$work/classes" .
-    # the engine's own classes: C calls them, and gives their native methods, by name
-    printf '%s\n' "$play_keep" > "$play/tough.pro"
+    # the engine's own classes: C calls them, and gives their native methods, by name. AndroidX's annotations are
+    # only notes for the compiler and lint (Play Games' basement names ChecksSdkIntAtLeast, which the older
+    # androidx.annotation its set has does not hold): none of them is needed when the game runs
+    printf '%s\n%s\n' "$play_keep" "-dontwarn androidx.annotation.**" > "$play/tough.pro"
     # R8 keeps only what is used, from our classes on, and puts it into dex; mapping.txt turns its short names in a
     # crash report back into the real ones (the bundle carries it to Google Play)
     mkdir -p "$play/dex" "$play/root"
