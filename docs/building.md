@@ -165,6 +165,14 @@ It finds the engine it was built from, its examples, and the games around it: a 
 calls `tough_run`, up to two folders away from the engine's. Others are added with its **+** button. A game
 is built with this engine's script into its own `build/` folder and runs from its own folder, so its files
 are found. The target, the renderer (GPU, CPU, no GPU) and a `.app` bundle are chosen in the window.
+
+**Run as a device** (or D) opens a list of phones and tablets in a window of its own: the most played on,
+iPhone and Android mixed, each drawn to its shape with its cutout, held upright or sideways (as the game's
+build script tells Android with `--orientation`, else as last time). A click runs the game as if on that
+device: built for the launcher's own CPU, started with the engine's `--device=` (see
+[Getting started](getting-started.md)), so it opens at the device's resolution, its window of the device's
+shape, the mouse a finger, the frame rate the device's screen's.
+
 Started outside an engine's folder on Windows, it finds the engine it was last pointed at
 (`%APPDATA%\Tough Launcher\launcher.txt`). Its look is described in
 [tools/launcher/DESIGN.md](../tools/launcher/DESIGN.md).

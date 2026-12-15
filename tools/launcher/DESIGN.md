@@ -276,7 +276,8 @@ Sizes are in points. `R(v)` turns points into pixels by the screen's scale.
 - **Main panel**, padding 22 pt:
   - the project's name at 21 pt bold and its path at 12 pt
   - the action buttons, 34 pt high with radius 6: **Play** (primary, with a play mark; "Build and play"
-    when the program is missing or older than its sources, and Play builds it first then), build, stop
+    when the program is missing or older than its sources, and Play builds it first then), **Run as a
+    device** (plain, with a phone's outline; "Device" when the row would not fit), build, stop
     (red, with a square mark), and **Log**, which shows the log in place of the picture (on: the chip
     colour)
   - target and renderer chips, radius 5
@@ -296,7 +297,7 @@ Sizes are in points. `R(v)` turns points into pixels by the screen's scale.
   engine writes a 960-pixel-wide copy of its frame there every 10 s and on the way out (see
   `engine/core.c`). The file lives in the launcher's own folder (`shots/`), never in a game's. It is
   drawn at the size shown, averaged down or smoothly up, never stretched by the GPU.
-- **Keys**: Enter plays the selected game (building first if it must), B builds, R runs, L shows the
+- **Keys**: Enter plays the selected game (building first if it must), D opens the device list, B builds, R runs, L shows the
   log, Esc stops; ↑ ↓ choose. On opening, the game played last is selected, so Enter alone plays it.
 - **Log view**: a monospace font at 12.5 pt, line height 1.55 × the font size, padding 12 pt.
 - **Fonts:**
@@ -304,6 +305,30 @@ Sizes are in points. `R(v)` turns points into pixels by the screen's scale.
     the log.
   - On Windows, use Segoe UI (bold at the same weight if the font is variable) and Cascadia Mono
     or Consolas.
+
+## The device list
+
+"Run as a device" opens it in a **window of its own**: the launcher started again with `--pick-device`,
+880 × 600 at first. It has the same backdrop under the same glass, and its own layout:
+
+- **Top bar**, 56 pt, pane as the main window's: the logo (30 pt), "Run as a device" at 15 pt bold, under it
+  at 12 pt in `#7D8697` the game's name and "the phone or tablet it opens on"; **Cancel** on the right.
+- **Held**: the label at 12.5 pt in `#7D8697` and two chips, Portrait and Landscape. It starts as the game's
+  build script tells Android (`--orientation`), else as last time. Tab turns it.
+- **The list**, padding 22 pt: "PHONES", then "TABLETS" (11 pt bold, `#7D8697`), and the devices in the
+  engine's order (`tough_devices`), iPhone and Android mixed. A card is 136 pt wide at least (the row's
+  width shared, at most 170), 144 pt high, 10 pt apart, radius 8: `#131720`, hovered `#232832`, the one Enter
+  runs `#2D3546` with a 2 pt `#3A7BEA` ring. On it:
+  - the device drawn to its shape, as large as fits 66 pt high, held as chosen: the body `#3A4252`, the
+    screen `#162746` with a glint `#1C3156` across its upper third, the cutout `#05070C` (an island, a notch,
+    a punch hole or a drop; on the left when sideways), the iPhone SE's button `#262C38`
+  - the name at 12.5 pt (`#C9D1D9`; bold and white when chosen), its pixels as held at 11.5 pt in
+    `#7D8697`, and "iOS" in `#79C0FF` or "Android" in `#4CC38A`, then "· 120 Hz" in `#6E7787`
+  - only whole lines are drawn; the wheel moves a line at a time; a 4 pt bar `#2F3441` on the right says
+    where in the list it is
+- **Status bar**, 28 pt: the keys' help at 11.5 pt in `#5D6575`.
+- A click on a card, or Enter, runs that device: the answer goes back in `device.txt` in the launcher's folder
+  ("pick iphone-17-pro l") and the window closes. Esc or Cancel closes it without one.
 
 ## Making another launcher look the same
 

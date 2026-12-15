@@ -23,6 +23,11 @@
 #include "sys_windows.c"
 #define SYS_TARGET(x64) ((x64) ? "windows-x64" : "windows-arm64")
 #endif
+#if defined(__x86_64__) || defined(_M_X64)          /* the launcher's own CPU: a game run as a device is built for it */
+#define NATIVE_X64 1
+#else
+#define NATIVE_X64 0
+#endif
 
 #define MAXP 256
 #define MAXADDED 64
@@ -36,7 +41,8 @@ enum { T_EXAMPLES, T_GAMES, T_ADD, T_BUILD_RUN, T_BUILD, T_RUN, T_STOP, T_FINDER
        T_RENDER, T_APP, T_NO_GPU, T_SEC, T_ERRORS, T_WARNINGS, T_TO_END, T_EMPTY, T_COPIED, T_NOT_BUILT,
        T_BUSY, T_NO_START, T_CODE, T_SIGNAL, T_NONE, T_BUILD_STOPPED, T_PLAY, T_BUILD_PLAY, T_LOG, T_HIDE_LOG,
        T_NOT_PLAYED, T_JUST_NOW, T_MIN_AGO, T_H_AGO, T_DAYS_AGO, T_MIN, T_SECS, T_FAILED_HELP, T_ABOUT, T_LAST_PLAYED,
-       T_PLAY_HINT, T_ERROR, T_WARNING, T_COUNT };
+       T_PLAY_HINT, T_ERROR, T_WARNING, T_DEVICE, T_DEVICE_SHORT, T_PICK_SUB, T_PHONES, T_TABLETS, T_HELD, T_PORTRAIT,
+       T_LANDSCAPE, T_CANCEL, T_PICK_KEYS, T_PICK_OPEN, T_COUNT };
 
 static const char *const words_en[T_COUNT] = {
     "EXAMPLES", "GAMES", "+  Add a game folder", "Build and run", "Build", "Run", "Stop",
@@ -48,13 +54,16 @@ static const char *const words_en[T_COUNT] = {
     "Terminal", "Copy log", "Clear", "Remove from list", "Refresh", "Ready", "Building", "Running",
     "Build finished", "Build failed", "exited", "stopped", "crashed", "No src/main.c in that folder",
     "Choose the folder of a game made with Tough", "Choose the Tough folder (the one with build.sh and engine/)",
-    "The Tough engine was not found", "Enter play    B build    R run    L log    Esc stop", "Target",
+    "The Tough engine was not found", "Enter play    D device    B build    R run    L log    Esc stop", "Target",
     "Renderer", ".app bundle", "No GPU", "s", "errors", "warnings", "Jump to the end",
     "No output yet: build or run it.", "Log copied to the clipboard", "not built yet",
     "A build is already running", "Could not start", "code", "signal", "Nothing here yet: add a game folder.",
     "Build stopped", "Play", "Build and play", "Log", "Hide log", "Not played yet", "just now", "min ago", "h ago",
     "days ago", "min", "s", "The build failed. The first error is below: a click opens the file at that line.", "of about",
-    "Last played", "Enter plays it", "error", "warning"};
+    "Last played", "Enter plays it", "error", "warning", "Run as a device", "Device", "the phone or tablet it opens on",
+    "PHONES", "TABLETS", "Held", "Portrait", "Landscape", "Cancel",
+    "Click a device    ← → ↑ ↓ choose    Enter run    Tab turn    Esc cancel",
+    "The device list is already open"};
 
 static const char *const words_tr[T_COUNT] = {
     "ÖRNEKLER", "OYUNLAR", "+  Oyun klasörü ekle", "Derle ve çalıştır", "Derle", "Çalıştır", "Durdur",
@@ -67,13 +76,16 @@ static const char *const words_tr[T_COUNT] = {
     "Derleniyor", "Çalışıyor", "Derleme tamam", "Derleme başarısız", "kapandı", "durduruldu", "çöktü",
     "Bu klasörde src/main.c yok", "Tough ile yapılmış bir oyunun klasörünü seç",
     "Tough klasörünü seç (build.sh ve engine/ olan)", "Tough motoru bulunamadı",
-    "Enter oyna    B derle    R çalıştır    L günlük    Esc durdur", "Hedef", "Çizim", ".app paketi",
+    "Enter oyna    D cihaz    B derle    R çalıştır    L günlük    Esc durdur", "Hedef", "Çizim", ".app paketi",
     "GPU'suz", "sn", "hata", "uyarı", "En alta in", "Henüz çıktı yok: derle ya da çalıştır.",
     "Günlük panoya kopyalandı", "henüz derlenmedi", "Zaten bir derleme sürüyor", "Başlatılamadı", "kod",
     "sinyal", "Burada henüz bir şey yok: bir oyun klasörü ekle.", "Derleme durduruldu", "Oyna", "Derle ve oyna", "Günlük", "Günlüğü gizle",
     "Henüz oynanmadı", "az önce", "dk önce", "sa önce", "gün önce", "dk", "sn",
     "Derleme başarısız. İlk hata aşağıda: tıklayınca dosya o satırda açılır.", "yaklaşık", "Son oynanış",
-    "Enter ile oynanır", "hata", "uyarı"};
+    "Enter ile oynanır", "hata", "uyarı", "Uygulamayı cihaza göre başlat", "Cihaza göre",
+    "hangi telefonda ya da tablette açılsın?", "TELEFONLAR", "TABLETLER", "Yön", "Dikey", "Yatay", "Vazgeç",
+    "Bir cihaza tıkla    ← → ↑ ↓ seç    Enter başlat    Tab döndür    Esc vazgeç",
+    "Cihaz listesi zaten açık"};
 
 static const char *const *words = words_en;
 #define W_(id) (words[id])
@@ -305,9 +317,11 @@ static char root[1024], cfg_dir[1024], cfg_path[1024];
 static char added[MAXADDED][1024];
 static int nadded, target_x64, renderer, make_app;
 static char want_sel[1024];
+static char last_dev[64];                            /* the device last run as, and how it was held (1: sideways) */
+static int last_held;
 
-static Proc *build_p, *run_p;
-static Project *build_of, *run_of;
+static Proc *build_p, *run_p, *pick_p;               /* pick_p: the device list, in a window of its own */
+static Project *build_of, *run_of, *pick_of;
 static int run_after, run_stopping, build_stopping;
 static i64 build_t0, run_t0;
 
@@ -343,6 +357,7 @@ static void save_config(void) {
     scat(t, cap, "renderer "); scat(t, cap, str_int(renderer)); scat(t, cap, "\n");
     scat(t, cap, make_app ? "app 1\n" : "app 0\n");
     if (sel >= 0 && sel < nproj) { scat(t, cap, "selected "); scat(t, cap, proj[sel]->src); scat(t, cap, "\n"); }
+    if (last_dev[0]) { scat(t, cap, "device "); scat(t, cap, last_dev); scat(t, cap, last_held ? " l\n" : " p\n"); }
     for (int i = 0; i < nadded; i++) { scat(t, cap, "game "); scat(t, cap, added[i]); scat(t, cap, "\n"); }
     for (int i = 0; i < nproj; i++) {
         const Project *p = proj[i];
@@ -368,6 +383,12 @@ static void load_config(char *engine, usize cap) {
         else if (starts(l, "renderer ")) renderer = (int)clamp64(str_to_int(l + 9), 0, 2);
         else if (starts(l, "app ")) make_app = l[4] == '1';
         else if (starts(l, "selected ")) scpy(want_sel, sizeof want_sel, l + 9);
+        else if (starts(l, "device ")) {             /* "device iphone-17-pro l" */
+            int k = 0;
+            while (l[7 + k] && l[7 + k] != ' ' && k < (int)sizeof last_dev - 1) { last_dev[k] = l[7 + k]; k++; }
+            last_dev[k] = 0;
+            last_held = l[7 + k] == ' ' && l[8 + k] == 'l';
+        }
         else if (starts(l, "game ") && nadded < MAXADDED) scpy(added[nadded++], sizeof added[0], l + 5);
         else if (starts(l, "stat ") && nstats < MAXP) {
             const char *q = l + 5;
@@ -496,6 +517,7 @@ static void scan(void) {
     }
     for (int i = 0; i < nold; i++)                   /* gone from the list: freed, unless still busy */
         if (old[i] && old[i] != build_of && old[i] != run_of) {
+            if (old[i] == pick_of) pick_of = 0;      /* its device list's answer goes nowhere */
             log_free(&old[i]->log);
             image_free(old[i]->pic); image_free(old[i]->shown[0]); image_free(old[i]->shown[1]);
             plat_free(old[i], sizeof(Project));
@@ -536,9 +558,9 @@ static void on_built(void *ctx, const char *name, int is_dir) {
     if (t > newest_t) { newest_t = t; scpy(newest_exe, sizeof newest_exe, path); }
 }
 
-static void exe_of(const Project *p, char *d, usize cap) {
+static void exe_for(const Project *p, int x64, char *d, usize cap) {
     if (p->own[0]) {                                 /* made by its own script: whatever it made there */
-        join(newest_in, sizeof newest_in, p->out, SYS_TARGET(target_x64));
+        join(newest_in, sizeof newest_in, p->out, SYS_TARGET(x64));
         newest_t = 0;
         newest_exe[0] = 0;
         usize size = 0;
@@ -549,7 +571,7 @@ static void exe_of(const Project *p, char *d, usize cap) {
         if (body) plat_free(body, size + 1);
         if (newest_exe[0]) { scpy(d, cap, newest_exe); return; }
     }
-    join(d, cap, p->out, SYS_TARGET(target_x64));
+    join(d, cap, p->out, SYS_TARGET(x64));
     join(d, cap, d, p->name);
 #if defined(_WIN32)
     scat(d, cap, ".exe");
@@ -559,6 +581,7 @@ static void exe_of(const Project *p, char *d, usize cap) {
         scat(d, cap, p->name);
     }
 }
+static void exe_of(const Project *p, char *d, usize cap) { exe_for(p, target_x64, d, cap); }
 
 static const char *shown(const char *path) {        /* a path, shorter: from the engine's folder or ~ */
     static char s[1100];
@@ -568,7 +591,7 @@ static const char *shown(const char *path) {        /* a path, shorter: from the
     return path;
 }
 
-static void start_run(Project *p);
+static void start_run_as(Project *p, const char *dev);
 static void pump(Proc **pp, Project *p, int is_build);
 
 /* the newest of the main file's folder's .c and .h files and the build script */
@@ -596,7 +619,10 @@ static void stop_running(void) {                     /* the program that runs: e
     pump(&run_p, run_of, 0);
 }
 
-static void start_build(Project *p, int then_run) {
+/* built for the chosen CPU (x64: 1) - the target chip's, or the launcher's own for a game run as a device - and,
+ * when then_run, run after as `after_dev` says (a device, or "" for this computer) */
+static char after_dev[96];
+static void start_build_for(Project *p, int then_run, int x64, const char *dev) {
     if (build_p) { say(W_(T_BUSY)); return; }
     if (run_p && run_of == p) stop_running();      /* its program is about to be replaced */
     char script[1100];
@@ -609,13 +635,13 @@ static void start_build(Project *p, int then_run) {
         const char *argv[16] = {"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", p->own};
         int n = 6;
         char cmd[1200] = "> .\\build.ps1";
-        if (takes_target) { argv[n++] = "-Target"; argv[n++] = SYS_TARGET(target_x64); scat(cmd, sizeof cmd, " -Target "); scat(cmd, sizeof cmd, SYS_TARGET(target_x64)); }
+        if (takes_target) { argv[n++] = "-Target"; argv[n++] = SYS_TARGET(x64); scat(cmd, sizeof cmd, " -Target "); scat(cmd, sizeof cmd, SYS_TARGET(x64)); }
         if (takes_engine) { argv[n++] = "-Engine"; argv[n++] = root; scat(cmd, sizeof cmd, " -Engine "); scat(cmd, sizeof cmd, shown(root)); }
 #else
         const char *argv[16] = {"/bin/bash", p->own};
         int n = 2;
         char cmd[1200] = "$ ./build.sh";
-        if (takes_target) { argv[n++] = "--target"; argv[n++] = SYS_TARGET(target_x64); scat(cmd, sizeof cmd, " --target "); scat(cmd, sizeof cmd, SYS_TARGET(target_x64)); }
+        if (takes_target) { argv[n++] = "--target"; argv[n++] = SYS_TARGET(x64); scat(cmd, sizeof cmd, " --target "); scat(cmd, sizeof cmd, SYS_TARGET(x64)); }
         (void)takes_engine;
 #endif
         argv[n] = 0;
@@ -627,24 +653,25 @@ static void start_build(Project *p, int then_run) {
         build_of = p;
         build_t0 = plat_now_us();
         run_after = then_run;
+        scpy(after_dev, sizeof after_dev, dev);
         build_stopping = 0;
         return;
     }
 #if defined(_WIN32)
     join(script, sizeof script, root, "build.ps1");
     const char *argv[] = {"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, p->src,
-                          "-Target", SYS_TARGET(target_x64), "-OutDir", p->out, "-Name", p->name, 0};
+                          "-Target", SYS_TARGET(x64), "-OutDir", p->out, "-Name", p->name, 0};
     char cmd[1200] = "> .\\build.ps1 ";
     scat(cmd, sizeof cmd, shown(p->src));
-    if (!target_x64) scat(cmd, sizeof cmd, " -Target windows-arm64");
+    if (!x64) scat(cmd, sizeof cmd, " -Target windows-arm64");
     if (!p->example) { scat(cmd, sizeof cmd, " -OutDir "); scat(cmd, sizeof cmd, shown(p->out)); }
 #else
     join(script, sizeof script, root, "build.sh");
-    const char *argv[] = {"/bin/bash", script, p->src, "--target", SYS_TARGET(target_x64),
+    const char *argv[] = {"/bin/bash", script, p->src, "--target", SYS_TARGET(x64),
                           "--out", p->out, "--name", p->name, make_app ? "--app" : 0, 0};
     char cmd[1200] = "$ ./build.sh ";
     scat(cmd, sizeof cmd, shown(p->src));
-    if (target_x64) scat(cmd, sizeof cmd, " --target macos-x64");
+    if (x64) scat(cmd, sizeof cmd, " --target macos-x64");
     if (!p->example) { scat(cmd, sizeof cmd, " --out "); scat(cmd, sizeof cmd, shown(p->out)); }
     if (make_app) scat(cmd, sizeof cmd, " --app");
 #endif
@@ -656,22 +683,37 @@ static void start_build(Project *p, int then_run) {
     build_of = p;
     build_t0 = plat_now_us();
     run_after = then_run;
+    scpy(after_dev, sizeof after_dev, dev);
     build_stopping = 0;
 }
+static void start_build(Project *p, int then_run) { start_build_for(p, then_run, target_x64, ""); }
 
-static void start_run(Project *p) {
+/* run it: on this computer (dev ""), or as a phone or tablet (dev "iphone-17-pro,landscape": the engine's
+ * --device=), then built for the launcher's own CPU */
+static char run_dev[64];                             /* the device's name while it runs as one */
+static void start_run_as(Project *p, const char *dev) {
     char exe[1200];
-    exe_of(p, exe, sizeof exe);
-    if (!sys_exists(exe) || stale(p, exe)) { start_build(p, 1); return; }   /* older than its sources: built first */
+    int x64 = dev[0] ? NATIVE_X64 : target_x64;
+    exe_for(p, x64, exe, sizeof exe);
+    if (!sys_exists(exe) || stale(p, exe)) { start_build_for(p, 1, x64, dev); return; }   /* older than its sources: built first */
     stop_running();                                  /* one game at a time */
     const char *flag = renderer == 1 ? "--cpu" : renderer == 2 ? "--gdi" : 0;
     char frame[1200] = "--lastframe=", shots[1100];     /* the engine leaves its last frame there (last on the line) */
     scat(frame, sizeof frame, p->shot);
     parent_of(shots, sizeof shots, p->shot);
     sys_mkdirs(shots);
-    const char *argv[4] = {exe, flag ? flag : frame, flag ? frame : 0, 0};
+    char device[128] = "--device=";
+    scat(device, sizeof device, dev);
+    const char *argv[5];
+    int n = 0;
+    argv[n++] = exe;
+    if (dev[0]) argv[n++] = device;
+    if (flag) argv[n++] = flag;
+    argv[n++] = frame;
+    argv[n] = 0;
     char cmd[1300] = "$ ";
     scat(cmd, sizeof cmd, shown(exe));
+    if (dev[0]) { scat(cmd, sizeof cmd, " "); scat(cmd, sizeof cmd, device); }
     if (flag) { scat(cmd, sizeof cmd, " "); scat(cmd, sizeof cmd, flag); }
     log_say(&p->log, K_CMD, cmd, 0, 0);
     p->log.scroll = 0;
@@ -680,7 +722,10 @@ static void start_run(Project *p) {
     run_of = p;
     run_t0 = plat_now_us();
     run_stopping = 0;
+    const Device *d = dev[0] ? device_find(dev) : 0;
+    scpy(run_dev, sizeof run_dev, d ? d->name : "");
 }
+static void start_run(Project *p) { start_run_as(p, ""); }
 
 static void stop(Project *p) {
     if (run_p && (!p || run_of == p)) { run_stopping = 1; proc_stop(run_p); return; }
@@ -743,10 +788,14 @@ static void pump(Proc **pp, Project *p, int is_build) {
     proc_free(*pp);
     *pp = 0;
     if (is_build) {
+        char dev[96];
+        int then = code == 0 && run_after;
+        scpy(dev, sizeof dev, after_dev);
         build_of = 0;
-        if (code == 0 && run_after) start_run(p);
         run_after = 0;
-    } else run_of = 0;
+        after_dev[0] = 0;
+        if (then) start_run_as(p, dev);
+    } else { run_of = 0; run_dev[0] = 0; }
 }
 
 /* ---------------------------------------------------------------- drawing helpers */
@@ -993,6 +1042,12 @@ static int button(int x, int y, int w, int h, const char *label, int style, int 
     int tx = x + (w - lw - iw) / 2;
     if (icon == 1) play_icon(tx, y + (h - R(10)) / 2, R(10), fg);
     if (icon == 2) gfx_rect(tx, y + (h - R(9)) / 2, R(9), R(9), fg);
+    if (icon == 3) {                                 /* a phone: its outline, a light for the screen's top */
+        int pw = R(8), ph = R(13), px = tx + R(1), py = y + (h - ph) / 2;
+        rrect(px, py, pw, ph, R(2), fg);
+        rrect(px + R(1.5f), py + R(1.5f), pw - R(3), ph - R(3), R(1), bg);
+        gfx_rect(px + pw / 2 - R(1), py + R(2.5f), R(2), R(1), fg);
+    }
     text(ui_font, 13, tx + iw, y, h, label, fg);
     return 0;
 }
@@ -1347,6 +1402,90 @@ static const char *first_error(const Log *g) {
     return 0;
 }
 
+/* ---------------------------------------------------------------- run as a device: the list in its own window
+ * "Run as a device" starts this program again with --pick-device: the list of phones and tablets opens in a
+ * window of its own (see "the device list" below). What it is for, and the answer, pass through device.txt in
+ * the launcher's folder: "game <name>", "held l|p", "last <id>" go in; "pick <id> l|p" comes back, or nothing
+ * (Esc, the window closed). The game then runs with the engine's --device=, built for this launcher's own CPU. */
+
+static char pick_path[1100];
+
+/* how the game is held, as its build script tells Android (--orientation, -Orientation): 1 sideways, 0 upright,
+ * -1 when it does not say */
+static int game_held(const Project *p) {
+    static const char *const scripts[2] = {"build.sh", "build.ps1"};
+    for (int k = 0; k < 2; k++) {
+        char f[1100];
+        join(f, sizeof f, p->dir, scripts[k]);
+        usize size = 0;
+        char *t = plat_read_file(f, &size);
+        if (!t) continue;
+        int at = str_find(t, "-orientation"), held = -1;
+        if (at < 0) at = str_find(t, "-Orientation");
+        if (at >= 0) {
+            const char *q = t + at + 12;
+            while (*q == ' ' || *q == '=' || *q == '"' || *q == '\'') q++;
+            char word[48];
+            int n = 0;
+            while (q[n] && q[n] != ' ' && q[n] != '"' && q[n] != '\'' && q[n] != '\n' && n < 47) { word[n] = q[n]; n++; }
+            word[n] = 0;
+            held = has(word, "andscape") ? 1 : has(word, "ortrait") ? 0 : -1;
+        }
+        plat_free(t, size + 1);
+        if (held >= 0) return held;
+    }
+    return -1;
+}
+
+static void open_picker(Project *p) {
+    if (pick_p) { say(W_(T_PICK_OPEN)); return; }
+    int held = game_held(p);
+    char t[512] = "game ";
+    scat(t, sizeof t, p->name);
+    scat(t, sizeof t, (held >= 0 ? held : last_held) ? "\nheld l\n" : "\nheld p\n");
+    if (last_dev[0]) { scat(t, sizeof t, "last "); scat(t, sizeof t, last_dev); scat(t, sizeof t, "\n"); }
+    sys_mkdirs(cfg_dir);
+    plat_write_file(pick_path, t, str_len(t));
+    const char *argv[3] = {sys_exe_path(), "--pick-device", 0};
+    pick_p = proc_start(argv, cfg_dir);
+    if (!pick_p) { say(W_(T_NO_START)); return; }
+    pick_of = p;
+}
+
+/* the list's window closed: what was chosen, run */
+static void pick_check(void) {
+    if (!pick_p) return;
+    char buf[1024];
+    while (proc_read(pick_p, buf, sizeof buf) > 0) {}
+    int code;
+    if (!proc_done(pick_p, &code)) return;
+    proc_free(pick_p);
+    pick_p = 0;
+    Project *p = pick_of;
+    pick_of = 0;
+    usize size = 0;
+    char *t = plat_read_file(pick_path, &size);
+    if (!t) return;
+    if (starts(t, "pick ")) {
+        char id[64];
+        int k = 0;
+        while (t[5 + k] && t[5 + k] != ' ' && t[5 + k] != '\n' && k < 63) { id[k] = t[5 + k]; k++; }
+        id[k] = 0;
+        int held = t[5 + k] == ' ' && t[6 + k] == 'l';
+        if (device_find(id)) {
+            scpy(last_dev, sizeof last_dev, id);
+            last_held = held;
+            save_config();
+            char dev[96];
+            scpy(dev, sizeof dev, id);
+            scat(dev, sizeof dev, held ? ",landscape" : ",portrait");
+            if (p && !build_p) start_run_as(p, dev);
+            else if (p) say(W_(T_BUSY));
+        }
+    }
+    plat_free(t, size + 1);
+}
+
 static void main_panel(int x, int y, int w, int h) {
     pane(x, y, w, h, 0, 0x080B12, 110);
     if (sel < 0 || sel >= nproj) return;
@@ -1364,6 +1503,11 @@ static void main_panel(int x, int y, int w, int h) {
     l = W_(p->fresh ? T_PLAY : T_BUILD_PLAY);        /* what Enter does: play, building first if it must */
     if (button(bx, by, bw(l, 1), bh, l, B_PRIMARY, !busy_build, 1)) start_run(p);
     bx += bw(l, 1) + R(8);
+    /* as a phone or tablet: the list opens in its own window; its short name when the row would not fit */
+    int row = bx - cx + bw(W_(T_BUILD), 0) + bw(W_(T_STOP), 2) + bw(W_(p->show_log ? T_HIDE_LOG : T_LOG), 0) + R(24);
+    l = W_(row + bw(W_(T_DEVICE), 3) <= cw ? T_DEVICE : T_DEVICE_SHORT);
+    if (button(bx, by, bw(l, 3), bh, l, B_PLAIN, !busy_build && !pick_p, 3)) open_picker(p);
+    bx += bw(l, 3) + R(8);
     l = W_(T_BUILD);
     if (button(bx, by, bw(l, 0), bh, l, B_PLAIN, !busy_build, 0)) start_build(p, 0);
     bx += bw(l, 0) + R(8);
@@ -1510,6 +1654,7 @@ static void status_bar(int y, int w, int h) {
     }
     if (!s[0] && run_p) {
         scpy(s, sizeof s, W_(T_RUNNING)); scat(s, sizeof s, ": "); scat(s, sizeof s, run_of->name);
+        if (run_dev[0]) { scat(s, sizeof s, " · "); scat(s, sizeof s, run_dev); }
         scat(s, sizeof s, " · pid "); scat(s, sizeof s, str_int(proc_pid(run_p)));
         dc = 0x4CC38A;
     }
@@ -1559,9 +1704,9 @@ static void ui(void) {
 
 /* ---------------------------------------------------------------- the program */
 
-static void init(void) {
+/* what both windows share: the words, the fonts, the screen's scale, the backdrop, the launcher's folder */
+static void ui_init(void) {
     words = seq(plat_language(), "tr") ? words_tr : words_en;
-    tough_esc_quits = 0;                             /* Esc stops the game, not the launcher */
     tough_gpu_key = 0;
     tough_vsync = 1;
     tough_set_fps_limit(60);
@@ -1584,8 +1729,13 @@ static void init(void) {
     if (!mono) mono = ui_font;
     u = sys_ui_scale();
     backdrop_init();
-
     scpy(cfg_dir, sizeof cfg_dir, sys_config_dir());
+    join(pick_path, sizeof pick_path, cfg_dir, "device.txt");
+}
+
+static void init(void) {
+    ui_init();
+    tough_esc_quits = 0;                             /* Esc stops the game, not the launcher */
     join(cfg_path, sizeof cfg_path, cfg_dir, "launcher.txt");
     char engine[1024] = "";
     load_config(engine, sizeof engine);
@@ -1623,6 +1773,7 @@ static void update(void) {
     }
     if (build_p) pump(&build_p, build_of, 1);
     if (run_p) pump(&run_p, run_of, 0);
+    pick_check();
     mx = mouse_x();
     my = mouse_y();
     clicked = mouse_hit();
@@ -1636,6 +1787,7 @@ static void update(void) {
     p = proj[sel];
     if (key_hit(KEY_ENTER)) start_run(p);               /* play: built first if it must be */
     if (key_hit(KEY_B)) start_build(p, 0);
+    if (key_hit(KEY_D) && !build_p) open_picker(p);    /* as a device: the list */
     if (key_hit(KEY_R)) start_run(p);
     if (key_hit(KEY_L)) p->show_log = !p->show_log;
     if (key_hit(KEY_ESC)) stop(0);
@@ -1648,10 +1800,233 @@ static void draw(void) {
     ui();
 }
 
+/* ---------------------------------------------------------------- the device list (--pick-device)
+ * The launcher run again, as a window of its own: the phones, then the tablets, the most played on first and
+ * iPhone and Android mixed (the engine's tough_devices), each drawn to its shape with its cutout, held upright or
+ * sideways. A click (or Enter) writes the answer in device.txt and closes it; Esc or Cancel closes it. */
+
+static int pk_held, pk_sel, pk_first, pk_hover = -1;  /* sideways; the one chosen with the keys; the first line shown */
+static int pk_order[64], pk_n, pk_phones;            /* tough_devices in the order shown: the phones, then the tablets */
+static int pk_cols = 1, pk_lines, pk_shown;          /* from the last layout: the columns, the lines, how many fit */
+static char pk_game[128], pk_last[64];
+
+/* a device as a little picture: its body, its screen, its cutout (or the SE's button), the long side `box` long,
+ * its middle at (cx, cy); sideways, the cutout is on the left */
+static void device_shape(const Device *d, int held, int cx, int cy, int box) {
+    int button = d->os == DEV_IOS && !d->corner;     /* the iPhone SE: a forehead, a chin and its round button */
+    int bz = (int)max64(R(2), box / (d->tablet ? 15 : 24)), chin = button ? box / 8 : 0;
+    int sl = box - 2 * bz - 2 * chin, ss = (int)max64((i64)sl * d->w / d->h, 4);   /* the screen: long, short side */
+    int rad = (int)((i64)d->corner * sl / d->h), bw = ss + 2 * bz, bh = sl + 2 * bz + 2 * chin;
+    if (held) { int t = bw; bw = bh; bh = t; }
+    int bx = cx - bw / 2, by = cy - bh / 2;
+    rrect(bx, by, bw, bh, rad + bz + (button ? R(2) : 0), 0x3A4252);                  /* the body */
+    int sx = held ? bx + bz + chin : bx + bz, sy = held ? by + bz : by + bz + chin;
+    int sw = held ? sl : ss, sh = held ? ss : sl;
+    rrect(sx, sy, sw, sh, rad, 0x162746);                                              /* the screen */
+    gfx_rect(sx + rad / 2, sy + sh / 3, sw - rad, 1, 0x1C3156);                       /* a glint across it */
+    if (button) {
+        int r = (int)max64(chin * 3 / 10, 1);
+        if (held) gfx_circle(bx + bw - chin / 2 - bz / 2, cy, r, 0x262C38);
+        else gfx_circle(cx, by + bh - chin / 2 - bz / 2, r, 0x262C38);
+    }
+    /* the cutout, along the top edge held upright (the left edge sideways): a = across it, b = into the screen */
+    int across = ss, along = (int)max64(sl, 1);
+    int a = 0, b = 0, la = 0, lb = 0, round_r = 0;
+    if (d->cut == CUT_ISLAND) { la = across * 32 / 100; lb = (int)max64(along * 43 / 1000, 2); b = (int)max64(along * 14 / 1000, 1); round_r = lb / 2; }
+    else if (d->cut == CUT_NOTCH) { la = across / 2; lb = (int)max64(along * 4 / 100, 2); round_r = lb / 2; }
+    if (la) {
+        a = (across - la) / 2;
+        if (held) rrect(sx + b, sy + a, lb, la, round_r, 0x05070C);
+        else rrect(sx + a, sy + b, la, lb, round_r, 0x05070C);
+        if (d->cut == CUT_NOTCH) {                   /* square where it meets the edge */
+            if (held) gfx_rect(sx, sy + a, lb / 2, la, 0x05070C);
+            else gfx_rect(sx + a, sy, la, lb / 2, 0x05070C);
+        }
+    }
+    if (d->cut == CUT_HOLE || d->cut == CUT_DROP) {
+        int r = (int)max64(across * (d->cut == CUT_DROP ? 5 : 3) / 100, 1), off = d->cut == CUT_DROP ? 0 : r + (int)max64(along * 2 / 100, 1);
+        if (held) gfx_circle(sx + off, sy + sh / 2, r, 0x05070C);
+        else gfx_circle(sx + sw / 2, sy + off, r, 0x05070C);
+    }
+}
+
+static void pick_done(int i) {
+    char t[160] = "pick ";
+    scat(t, sizeof t, tough_devices[i].id);
+    scat(t, sizeof t, pk_held ? " l\n" : " p\n");
+    plat_write_file(pick_path, t, str_len(t));
+    tough_quit();
+}
+
+static void pick_init(void) {
+    ui_init();
+    usize size = 0;                                  /* what it is for: device.txt, written by the launcher */
+    char *t = plat_read_file(pick_path, &size);
+    for (char *l = t; l && *l;) {
+        char *e = l;
+        while (*e && *e != '\n') e++;
+        char c = *e;
+        *e = 0;
+        if (starts(l, "game ")) scpy(pk_game, sizeof pk_game, l + 5);
+        else if (starts(l, "held ")) pk_held = l[5] == 'l';
+        else if (starts(l, "last ")) scpy(pk_last, sizeof pk_last, l + 5);
+        *e = c;
+        l = c ? e + 1 : e;
+    }
+    if (t) plat_free(t, size + 1);
+    for (int k = 0; k < 2; k++)
+        for (int i = 0; i < tough_device_count && pk_n < 64; i++)
+            if (tough_devices[i].tablet == k) pk_order[pk_n++] = i;
+    for (int i = 0; i < pk_n; i++) if (!tough_devices[pk_order[i]].tablet) pk_phones = i + 1;
+    for (int i = 0; i < pk_n; i++) if (seq(tough_devices[pk_order[i]].id, pk_last)) pk_sel = i;
+}
+
+/* the lines of the list: a section's title, or a row of cards (its first device in pk_order) */
+static int pk_line(int k, int *first, int *count) {   /* 1: a title, 0: a row */
+    int rows0 = (pk_phones + pk_cols - 1) / pk_cols;
+    if (k == 0) return 1;
+    if (k <= rows0) { *first = (k - 1) * pk_cols; *count = (int)min64(pk_cols, pk_phones - *first); return 0; }
+    if (k == rows0 + 1) return 1;
+    *first = pk_phones + (k - rows0 - 2) * pk_cols;
+    *count = (int)min64(pk_cols, pk_n - *first);
+    return 0;
+}
+static int pk_line_of(int i) {                       /* the line a device is on */
+    int rows0 = (pk_phones + pk_cols - 1) / pk_cols;
+    return i < pk_phones ? 1 + i / pk_cols : rows0 + 2 + (i - pk_phones) / pk_cols;
+}
+
+static void device_card(const Device *d, int x, int y, int cw, int ch, int hover, int chosen) {
+    rrect(x, y, cw, ch, R(8), chosen ? 0x2D3546 : hover ? 0x232832 : 0x131720);
+    if (chosen) {                                    /* a ring: the one Enter runs */
+        rrect(x - R(1), y - R(1), cw + R(2), R(2), R(1), 0x3A7BEA);
+        rrect(x - R(1), y + ch - R(1), cw + R(2), R(2), R(1), 0x3A7BEA);
+        gfx_rect(x - R(1), y, R(2), ch, 0x3A7BEA);
+        gfx_rect(x + cw - R(1), y, R(2), ch, 0x3A7BEA);
+    }
+    int aw = cw - R(24), ah = R(66);                /* its picture as large as fits that room, held as chosen */
+    int box = (int)min64(pk_held ? aw : ah, (i64)(pk_held ? ah : aw) * d->h / d->w);
+    device_shape(d, pk_held, x + cw / 2, y + R(10) + ah / 2, box);
+    int ty = y + R(10) + ah + R(8), m = cw - R(12);
+    const char *nm = fit(chosen ? ui_bold : ui_font, 12.5f, d->name, m);
+    text(chosen ? ui_bold : ui_font, 12.5f, x + (cw - tw(chosen ? ui_bold : ui_font, 12.5f, nm)) / 2, ty, R(18), nm, chosen ? 0xFFFFFF : 0xC9D1D9);
+    char s[64] = "";                                 /* its pixels, as held */
+    scat(s, sizeof s, str_int(pk_held ? d->h : d->w));
+    scat(s, sizeof s, " × ");
+    scat(s, sizeof s, str_int(pk_held ? d->w : d->h));
+    text(ui_font, 11.5f, x + (cw - tw(ui_font, 11.5f, s)) / 2, ty + R(18), R(16), s, 0x7D8697);
+    const char *os = d->os == DEV_IOS ? "iOS" : "Android";
+    char hz[32] = "  ·  ";
+    scat(hz, sizeof hz, str_int(d->hz));
+    scat(hz, sizeof hz, " Hz");
+    int w1 = tw(ui_font, 11.5f, os), w2 = tw(ui_font, 11.5f, hz), ox = x + (cw - w1 - w2) / 2;
+    ox = text(ui_font, 11.5f, ox, ty + R(34), R(16), os, d->os == DEV_IOS ? 0x79C0FF : 0x4CC38A);
+    text(ui_font, 11.5f, ox, ty + R(34), R(16), hz, 0x6E7787);
+}
+
+static void pick_ui(void) {
+    int w = gfx_w, h = gfx_h;
+    if (!drawing) npanes = 0;
+    int top = R(56), stat = R(28), pad = R(22);
+    if (drawing) backdrop_draw();
+    pane(0, 0, w, top, 0, 0x0E121B, 215);
+    pane(0, top, w, h - top - stat, 0, 0x080B12, 110);
+    pane(0, h - stat, w, stat, 0, 0x0C0F17, 225);
+    const char *cl = W_(T_CANCEL);                   /* the top: what this is, for which game; Cancel */
+    int cbw = bw(cl, 0);
+    if (button(w - cbw - R(14), (top - R(28)) / 2, cbw, R(28), cl, B_PLAIN, 1, 0)) tough_quit();
+    if (drawing) {
+        gfx_rect(0, top - 1, w, 1, 0x2A2F3A);
+        gfx_rect(0, h - stat, w, 1, 0x2A2F3A);
+        int e = logo(R(14), top / 2, R(30)) + R(10), room = w - cbw - R(28) - e;
+        text(ui_bold, 15, e, R(9), R(22), fit(ui_bold, 15, W_(T_DEVICE), room), 0xFFFFFF);
+        char sub[256] = "";
+        if (pk_game[0]) { scpy(sub, sizeof sub, pk_game); scat(sub, sizeof sub, ": "); }
+        scat(sub, sizeof sub, W_(T_PICK_SUB));
+        text(ui_font, 12, e, R(30), R(18), fit(ui_font, 12, sub, room), 0x7D8697);
+        const char *k = W_(T_PICK_KEYS);
+        text(ui_font, 11.5f, R(14), h - stat, stat, fit(ui_font, 11.5f, k, w - R(28)), 0x5D6575);
+    }
+    int y = top + R(14), oh = R(28), ox = pad, end;    /* held: upright or sideways */
+    if (drawing) ox = text(ui_font, 12.5f, ox, y, oh, W_(T_HELD), 0x7D8697) + R(8);
+    else ox += tw(ui_font, 12.5f, W_(T_HELD)) + R(8);
+    const char *hl[2] = {W_(T_PORTRAIT), W_(T_LANDSCAPE)};
+    int c = choice(ox, y, oh, hl, 2, pk_held, &end);
+    if (c >= 0) pk_held = c;
+    int cw = R(136), ch = R(144), gap = R(10), head = R(30);   /* the cards, a line at a time, as many as fit */
+    int gx = pad, gy = y + oh + R(14), gw = w - 2 * pad, bottom = h - stat - R(8);
+    pk_cols = (int)max64((gw + gap) / (cw + gap), 1);
+    cw = (gw - gap * (pk_cols - 1)) / pk_cols;       /* the row's whole width */
+    if (cw > R(170)) cw = R(170);
+    int rows0 = (pk_phones + pk_cols - 1) / pk_cols;
+    pk_lines = 2 + rows0 + (pk_n - pk_phones + pk_cols - 1) / pk_cols;
+    if (!drawing && wheel) pk_first -= wheel;
+    pk_first = (int)clamp64(pk_first, 0, pk_lines - 1);
+    pk_hover = -1;
+    pk_shown = 0;
+    for (int k = pk_first, cy = gy; k < pk_lines; k++) {
+        int first = 0, count = 0, title = pk_line(k, &first, &count), lh = title ? head : ch + gap;
+        if (cy + (title ? head : ch) > bottom) break;  /* only whole lines: nothing drawn past the list's edge */
+        pk_shown++;
+        if (title) {
+            if (drawing) text(ui_bold, 11, gx + R(2), cy + R(6), head - R(6), W_(k == 0 ? T_PHONES : T_TABLETS), 0x7D8697);
+        } else
+            for (int j = 0; j < count; j++) {
+                int i = first + j, x = gx + j * (cw + gap), hover = in(x, cy, cw, ch);
+                if (hover) pk_hover = i;
+                if (!drawing && clicked && hover) { pick_done(pk_order[i]); return; }
+                if (drawing) device_card(&tough_devices[pk_order[i]], x, cy, cw, ch, hover, i == pk_sel);
+            }
+        cy += lh;
+    }
+    if (drawing && (pk_first > 0 || pk_first + pk_shown < pk_lines)) {   /* more above or below: a thin bar */
+        int th = bottom - gy, bh = (int)max64(th * pk_shown / pk_lines, R(20)), by = gy + (th - bh) * pk_first / (int)max64(pk_lines - pk_shown, 1);
+        rrect(w - R(9), by, R(4), bh, R(2), 0x2F3441);
+    }
+}
+
+static i64 pk_tick;
+static void pick_update(void) {
+    pk_tick++;
+    backdrop_update();
+    if (pk_tick % 60 == 1) {
+        f32 s = sys_ui_scale() / (f32)max64(tough_pixel_scale, 1);
+        if (s > 0) u = s;
+    }
+    mx = mouse_x();
+    my = mouse_y();
+    clicked = mouse_hit();
+    wheel = mouse_wheel();
+    drawing = 0;
+    pick_ui();
+    int was = pk_sel;
+    if (key_hit(KEY_LEFT)) pk_sel--;
+    if (key_hit(KEY_RIGHT)) pk_sel++;
+    if (key_hit(KEY_UP)) pk_sel -= pk_cols;
+    if (key_hit(KEY_DOWN)) pk_sel += pk_cols;
+    pk_sel = (int)clamp64(pk_sel, 0, pk_n - 1);
+    if (key_hit(KEY_TAB)) pk_held = !pk_held;
+    if (key_hit(KEY_ENTER)) pick_done(pk_order[pk_sel]);
+    if (pk_sel != was || pk_tick == 1) {             /* the chosen one kept in view, its section's title too */
+        int line = pk_line_of(pk_sel), first_row = pk_sel < pk_phones ? pk_sel < pk_cols : pk_sel - pk_phones < pk_cols;
+        if (line - first_row < pk_first) pk_first = line - first_row;
+        if (line >= pk_first + pk_shown) pk_first = line - pk_shown + 1;
+    }
+}
+
+static void pick_draw(void) {
+    mx = mouse_x();
+    my = mouse_y();
+    drawing = 1;
+    pick_ui();
+}
+
 int tough_main(void) {
     tough_intro = 0;                                 /* a tool: it opens at once */
+    if (plat_has_arg("--pick-device")) return tough_run("Tough Launcher", 880, 600, pick_init, pick_update, pick_draw);
     int r = tough_run("Tough Launcher", 600, 390, init, update, draw);
     if (run_p) proc_stop(run_p);                     /* nothing of ours left behind */
     if (build_p) proc_stop(build_p);
+    if (pick_p) proc_stop(pick_p);
     return r;
 }
