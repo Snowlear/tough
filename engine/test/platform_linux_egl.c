@@ -7,7 +7,7 @@
  * system's EGL needs it loaded anyway. Build (from the repository's root):
  *
  *   clang -O2 -std=gnu11 -ffreestanding -fno-builtin -fno-stack-protector -I engine \
- *       engine/{base,core,gfx,g3d,phys,text,audio,intro,gpu_gles,store,store_try,ads,ads_try,net,net_none}.c \
+ *       engine/{base,core,gfx,g3d,phys,text,audio,intro,gpu_gles,store,store_try,ads,ads_try,net,net_none,cloud,cloud_try}.c \
  *       engine/test/platform_linux_egl.c examples/city.c -o city_gles -ldl -lpthread
  *   ./city_gles --shot --window=1280x720          -> tough_shot.bmp, drawn by OpenGL ES
  *

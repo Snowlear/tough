@@ -629,6 +629,36 @@ int net_result(int id);
     /* 0 still going; the HTTP status when done (200..599); -1 it failed (no network, the name not found, TLS, no
        answer in time) or the id is not known. Said once: after an answer that is not 0 the id is forgotten */
 
+/* ---------------------------------------------------------------- Play Games (cloud*.c): saves in the cloud, achievements
+ * The player's progress kept on their Google account (Google Play Games' Saved Games, on their own Google Drive),
+ * so it comes back on a new phone or after the game was deleted; and achievements, which Play Games shows (in its
+ * Sidekick over the game too). A game that calls none of these has nothing of it in it: the code is linked only
+ * into a game that calls them, and only then does an Android build add Play Games Services, its permissions and
+ * our class that talks to it (that build needs --games-id: the game's project id in Play Console).
+ * cloud_start starts Play Games, which signs the player in by itself where it can. On a computer there is none
+ * (cloud_ready() is -1) unless the game is started with --cloud-test: a pretend cloud in cloud-test.dat next to
+ * the program, signed in a moment after the start (--cloud-answer=out: signed out until cloud_sign_in;
+ * =fail: every read and write fails; --cloud-reset forgets the saves). One read or write at a time; a conflict
+ * between two phones is settled by keeping the save written last. Call these from the game's own thread. */
+void cloud_start(void);                              /* at the start: Play Games signs the player in by itself, if it can */
+int  cloud_ready(void);                              /* 1 signed in: saves can be read and written; 0 still asking;
+                                                        -1 none here (a computer, no Play Games, not signed in) */
+void cloud_sign_in(void);                            /* for a button: Play Games' own sign-in, for a player not signed in */
+int  cloud_read(const char *name);                   /* starts reading the save called name; 0 when it cannot now (not
+                                                        signed in, another read or write going on, a name that is not
+                                                        1..100 of a-z A-Z 0-9 - . _ ~) */
+int  cloud_write(const char *name, const void *data, int len);   /* starts replacing it (at most 1 MB); 0 when it cannot now */
+enum { CLOUD_EMPTY = -1, CLOUD_WRITTEN = -2, CLOUD_FAILED = -3 };
+int  cloud_result(void *data, int cap);              /* how the last read or write ended, said once: 0 still going or
+                                                        nothing new; > 0 a read's size, its bytes copied into data (no
+                                                        more than cap of them); CLOUD_EMPTY no such save yet (or it is
+                                                        empty); CLOUD_WRITTEN; CLOUD_FAILED (no network, not signed in, ...) */
+/* Achievements, made in Play Console with their ids ("CgkI..."); Play Games keeps them, also when sent offline.
+ * They need the player signed in (cloud_start first); without that they are dropped. */
+void achievement_unlock(const char *id);
+void achievement_add(const char *id, int steps);    /* an incremental one: steps more */
+void achievement_list(void);                         /* Play Games' own screen of the game's achievements */
+
 /* ---------------------------------------------------------------- core (core.c) */
 extern int tough_fps;
 extern i64 tough_ticks;                              /* update steps since start */

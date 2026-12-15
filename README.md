@@ -71,6 +71,7 @@ One header, three functions, no project file. → [The API tour](docs/api.md)
 | **Phones** | Android 8.0+: an APK or a Google Play bundle from one command; tablets and Google TV from the same package |
 | **Money** | Purchases through Google Play (`store_*`) and AdMob ads with the consent form (`ads_*`): each only in a game that calls it |
 | **Network** | A small HTTPS POST to the game's own server (`net_*`), by the system's own HTTPS: only in a game that calls it |
+| **Play Games** | Saves in the cloud (`cloud_*`), achievements (`achievement_*`), Play Games Sidekick: only in a game that calls them |
 
 ## Platforms
 
@@ -96,6 +97,7 @@ Every target is built from one machine. → [Building](docs/building.md) · [And
 | `shop.c` | The store: something kept, something used up, a subscription |
 | `ads.c` | Ads: a full screen one, a rewarded one, a banner, the privacy button |
 | `send.c` | The network: a JSON POST over HTTPS, and its answer |
+| `cloud.c` | Play Games: progress saved in the cloud and read back, an achievement |
 
 Keys every example has: **G** GPU / CPU, **F** the 60 FPS limit, **+ / -** render resolution, **F11** full
 screen, **Esc** quit.
@@ -112,16 +114,18 @@ screen, **Esc** quit.
 | [Runbooks](runbooks/) | Jobs done step by step, for a person or an agent: [signed builds without a prompt, uploads to a Play testing track](runbooks/play-test-track.md) |
 | [Ads](docs/ads.md) | AdMob ads and the consent form; what the engine does and what is yours to do |
 | [The network](docs/net.md) | Sending to the game's own server: an HTTPS POST in the background |
+| [Play Games](docs/cloud.md) | Saves in the cloud, achievements, Sidekick; setting it up in Play Console |
 | [How it works](docs/how-it-works.md) | The renderers, the frame, performance, each system, each file |
 
 The whole API, with a comment on every line, is [engine/tough.h](engine/tough.h).
 
 ## A game that earns nothing carries nothing
 
-The store and the ads need Google's own libraries on Android: there is no other way to take a payment or
-show an AdMob ad. They are the engine's one exception to "nothing ready-made", and they are kept out of
-every game that does not ask for them. The code is linked, and the libraries, permissions and classes are
-packed, **only when the game itself calls `store_*` or `ads_*`**. A game without ads has no ad library, no
+The store, the ads and Play Games need Google's own libraries on Android: there is no other way to take a
+payment, show an AdMob ad or keep a save in Play Games. They are the engine's one exception to "nothing
+ready-made", and they are kept out of every game that does not ask for them. The code is linked, and the
+libraries, permissions and classes are packed, **only when the game itself calls `store_*`, `ads_*` or
+`cloud_*`**. A game without ads has no ad library, no
 advertising id permission, nothing for Google Play to find. → [How it works](docs/how-it-works.md#the-one-exception-googles-libraries)
 
 ## Roadmap

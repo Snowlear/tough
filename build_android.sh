@@ -27,11 +27,21 @@
 #                            only by it
 #   --no-ad-id               a game with ads that must not read the phone's advertising id (one made for
 #                            children alone): the manifest does not ask for it
+#   --games-id ID            the game's project id in Play Games Services (Play Console, Play Games Services,
+#                            Configuration: a number): needed by a game that calls cloud_* or achievement_*, and
+#                            only by it
+#   --sidekick "SPEC"        where Play Games Sidekick's button sits over the game, and how long the player may
+#                            put it away for: words of landscape=WHERE, portrait=WHERE and snooze=SECONDS (up to
+#                            1800), WHERE being TOP_LEFT, TOP_RIGHT, MIDDLE_LEFT, MIDDLE_RIGHT, BOTTOM_LEFT,
+#                            BOTTOM_RIGHT, or LEFT:N / RIGHT:N for that edge N% down. Sidekick itself is turned on
+#                            in Play Console; without --sidekick it sits where Google puts it
 #   A game whose code calls store_* (tough.h) sells through Google Play: the build adds Google Play Billing, its
 #   permission and our class that talks to it. A game whose code calls ads_* shows ads: the build adds Google's
-#   ads library (AdMob) and its consent form, their permissions and our class that talks to them. Either way
-#   the added code is shrunk by R8 (NAME-mapping.txt beside the APK; the bundle carries it). The libraries'
-#   files are named in engine/android/billing.lock, ads.lock or both.lock and downloaded once into
+#   ads library (AdMob) and its consent form, their permissions and our class that talks to them. A game whose
+#   code calls cloud_* or achievement_* keeps saves in the cloud and has achievements: the build adds Play Games
+#   Services and our class that talks to it. Each way the added code is shrunk by R8 (NAME-mapping.txt beside
+#   the APK; the bundle carries it). The libraries' files are named in engine/android/SET.lock (SET: billing,
+#   ads, both - billing and ads - and each of those with -games, or games alone) and downloaded once into
 #   ~/Android/billing (on a Mac ~/Library/Android/billing; $TOUGH_BILLING_CACHE). A game that calls none of
 #   them gets none of it: no library, no class, no permission. A game whose code calls net_post sends over HTTPS
 #   with the system's own java.net: the manifest asks for INTERNET, and nothing else is added.
@@ -53,7 +63,7 @@ set -e
 root="$(cd "$(dirname "$0")" && pwd)"
 src=""; out=""; name=""; app_id=""; title=""; version="1.0"; vcode="1"; res=""; ares=""; orient="fullUser"
 abis="arm64-v8a,armeabi-v7a,x86_64"; want_apk=0; want_aab=0; keystore=""; alias=""; min_sdk=26; install=0; vibrate=""
-admob_id=""; ad_id=1
+admob_id=""; ad_id=1; games_id=""; sidekick=""; games_string=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) shift 2 ;;
@@ -71,6 +81,8 @@ while [ $# -gt 0 ]; do
         --key-alias) alias="$2"; shift 2 ;;
         --min-sdk) min_sdk="$2"; shift 2 ;;
         --admob-id) admob_id="$2"; shift 2 ;;
+        --games-id) games_id="$2"; shift 2 ;;
+        --sidekick) sidekick="$2"; shift 2 ;;
         --no-ad-id) ad_id=0; shift ;;
         --apk) want_apk=1; shift ;;
         --aab) want_aab=1; shift ;;
@@ -79,7 +91,7 @@ while [ $# -gt 0 ]; do
         --icon|--cpu|--cc) shift 2 ;;                 # the Mac build's
         --app|--run|--all) shift ;;
         --) break ;;
-        -h|--help) sed -n '2,47p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
         -*) echo "unknown option: $1" >&2; exit 1 ;;
         *) src="$1"; shift ;;
     esac
@@ -160,10 +172,10 @@ for abi in $(echo "$abis" | tr ',' ' '); do
     mkdir -p "$work/lib/$abi" "$work/symbols/$abi" "$work/parts/$abi"
     cflags=(-O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden
             -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}")
-    # the store, the ads and the network in an archive: the linker takes each only into a game that calls
-    # store_*, ads_* or net_*
+    # the store, the ads, the network and Play Games in an archive: the linker takes each only into a game that
+    # calls store_*, ads_*, net_*, or cloud_* and achievement_*
     parts=()
-    for f in store store_play ads ads_admob net net_android; do
+    for f in store store_play ads ads_admob net net_android cloud cloud_play; do
         "$llvm/clang" "${cflags[@]}" -c "$root/engine/$f.c" -o "$work/parts/$abi/$f.o"
         parts+=("$work/parts/$abi/$f.o")
     done
@@ -188,19 +200,23 @@ package org.tough;
 public class ToughActivity extends android.app.NativeActivity {}
 EOF
 
-# ---------------------------------------------------------------- Google's libraries: for a game that sells, or shows ads
-# Only when the game's code called store_* or ads_* did the linker take that part in; then, and only then, the
-# package gets Google's library for it (Google Play takes payments only through Play Billing; AdMob's ads come
-# only through Google's ads library, with its consent form), our class that talks to it (engine/android), the
-# library's permissions and its part of the manifest. The libraries and what they need are named, with their
-# SHA-256, in engine/android/billing.lock, ads.lock or both.lock (tools/play_libs.py writes them): downloaded
-# once into a cache, checked each time.
-play=""; play_top=""; play_app=""; link_extra=(); has_store=""; has_ads=""; libs=""
+# ---------------------------------------------------------------- Google's libraries: for a game that sells, shows ads, or has Play Games
+# Only when the game's code called store_*, ads_* or cloud_* did the linker take that part in; then, and only
+# then, the package gets Google's library for it (Google Play takes payments only through Play Billing; AdMob's
+# ads come only through Google's ads library, with its consent form; saves in the cloud and achievements only
+# through Play Games Services), our class that talks to it (engine/android), the library's permissions and its
+# part of the manifest. The libraries and what they need are named, with their SHA-256, in
+# engine/android/SET.lock (tools/play_libs.py writes them): downloaded once into a cache, checked each time.
+play=""; play_top=""; play_app=""; link_extra=(); has_store=""; has_ads=""; has_games=""; libs=""
 syms="$("$llvm/llvm-nm" "$work/symbols/$abi/lib$lib.so" | tr -d '\r')"
 printf '%s\n' "$syms" | grep -q ' [tT] store_start$' && { has_store=1; libs="billing"; }
 printf '%s\n' "$syms" | grep -q ' [tT] ads_start$' && { has_ads=1; libs="${has_store:+both}"; libs="${libs:-ads}"; }
+printf '%s\n' "$syms" | grep -q ' [tT] cloud_start$' && { has_games=1; libs="${libs:+$libs-}games"; }
 if [ -z "$has_ads" ] && [ -n "$admob_id" ]; then
     echo "--admob-id: the game calls no ads_*, so it has no ads and the id is left out" >&2
+fi
+if [ -z "$has_games" ] && [ -n "$games_id" ]; then
+    echo "--games-id: the game calls no cloud_* or achievement_*, so it has no Play Games and the id is left out" >&2
 fi
 if [ -n "$libs" ]; then
     if [ -n "$has_ads" ]; then
@@ -210,8 +226,15 @@ if [ -n "$libs" ]; then
         *) echo "--admob-id must look like ca-app-pub-1234567890123456~1234567890 (the app's id, not a unit's)" >&2; exit 1 ;;
         esac
     fi
+    if [ -n "$has_games" ]; then
+        case "$games_id" in
+        '') echo "the game has Play Games (it calls cloud_* or achievement_*): --games-id is needed, its project id in Play Games Services" >&2; exit 1 ;;
+        *[!0-9]*) echo "--games-id must be the project id, a number (Play Console, Play Games Services, Configuration)" >&2; exit 1 ;;
+        esac
+    fi
     play="$work/play"
     lock="$root/engine/android/$libs.lock"
+    [ -f "$lock" ] || { echo "engine/android/$libs.lock is not written yet: run  python tools/play_libs.py $libs  once (it pins Google's libraries; commit what it writes)" >&2; exit 1; }
     need="$(tr -d '\r' < "$lock" | awk '$1 == "min-sdk" { print $2 }')"      # (a Windows checkout may have CRLF lines)
     [ "$min_sdk" -lt "$need" ] && { echo "--min-sdk: Google's libraries need $need" >&2; exit 1; }
     cache="$TOUGH_BILLING_CACHE"
@@ -275,6 +298,16 @@ if [ -n "$libs" ]; then
         <meta-data android:name=\"com.google.android.gms.ads.DELAY_APP_MEASUREMENT_INIT\" android:value=\"true\" />"
         printf '%s %s\n' "android" "ads: Google Mobile Ads $(sed -n 's#.*/play-services-ads/\([^/]*\)/.*#\1#p' "$lock"), consent form $(sed -n 's#.*/user-messaging-platform/\([^/]*\)/.*#\1#p' "$lock")$([ "$ad_id" = 1 ] || echo ', no advertising id')" >&2
     fi
+    if [ -n "$has_games" ]; then
+        cp "$root/engine/android/ToughCloud.java" "$work/java/org/tough/"
+        play_java+=("$work/java/org/tough/ToughCloud.java"); play_keep="$play_keep
+-keep class org.tough.ToughCloud { *; }"
+        # the game's project id, which Play Games reads as it starts: a string, else the manifest would make a number of it
+        games_string="<string name=\"tough_games_id\" translatable=\"false\">$games_id</string>"
+        play_app="$play_app
+        <meta-data android:name=\"com.google.android.gms.games.APP_ID\" android:value=\"@string/tough_games_id\" />"
+        printf '%s %s\n' "android" "Play Games: Play Games Services $(sed -n 's#.*/play-services-games-v2/\([^/]*\)/.*#\1#p' "$lock"), saves in the cloud and achievements" >&2
+    fi
 else       # the empty class alone
     javac --release 11 -nowarn -classpath "$platform/android.jar" -d "$work/classes" "$work/java/org/tough/ToughActivity.java"
     java -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --release --min-api "$min_sdk" --lib "$platform/android.jar" \
@@ -292,8 +325,48 @@ if printf '%s\n' "$syms" | grep -q ' [tT] net_post$'; then
     printf '%s %s\n' "android" "a network: HTTPS POST (net_post), the INTERNET permission" >&2
 fi
 
+# ---------------------------------------------------------------- Play Games Sidekick: where its button sits
+# Sidekick is Google Play's own button and panel over the game (achievements, rewards, tips), turned on in Play
+# Console; no code of the game's. --sidekick only says where its button starts and how long it may be put away.
+side_app=""
+if [ -n "$sidekick" ]; then
+    side=""
+    for w in $(echo "$sidekick" | tr ',' ' '); do
+        case "$w" in
+        landscape=*|portrait=*)
+            o="${w%%=*}"; at="${w#*=}"
+            case "$at" in
+            TOP_LEFT|TOP_RIGHT|MIDDLE_LEFT|MIDDLE_RIGHT|BOTTOM_LEFT|BOTTOM_RIGHT)
+                side="$side
+    <default-entrypoint-position orientation=\"$o\" value=\"$at\" />" ;;
+            LEFT:*|RIGHT:*)
+                pc="${at#*:}"
+                case "$pc" in ''|*[!0-9]*) echo "--sidekick: $w: N in LEFT:N or RIGHT:N is a percent, 0 to 100" >&2; exit 1 ;; esac
+                [ "$pc" -le 100 ] || { echo "--sidekick: $w: N in LEFT:N or RIGHT:N is a percent, 0 to 100" >&2; exit 1; }
+                side="$side
+    <default-entrypoint-position orientation=\"$o\" horizontal-position=\"${at%%:*}\" vertical-position-percent=\"$pc\" />" ;;
+            *) echo "--sidekick: $w: TOP_LEFT, TOP_RIGHT, MIDDLE_LEFT, MIDDLE_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT, LEFT:N or RIGHT:N" >&2; exit 1 ;;
+            esac ;;
+        snooze=*)
+            sn="${w#*=}"
+            case "$sn" in ''|*[!0-9]*) echo "--sidekick: $w: seconds, up to 1800" >&2; exit 1 ;; esac
+            [ "$sn" -le 1800 ] || { echo "--sidekick: $w: seconds, up to 1800 (Google takes no more)" >&2; exit 1; }
+            side="$side
+    <snooze duration_seconds=\"$sn\" />" ;;
+        *) echo "--sidekick: $w: landscape=WHERE, portrait=WHERE or snooze=SECONDS" >&2; exit 1 ;;
+        esac
+    done
+    side_app="
+        <meta-data android:name=\"com.google.android.finsky.deku.OVERLAY_CONFIG\" android:resource=\"@xml/tough_sidekick\" />"
+    printf '%s %s\n' "android" "Play Games Sidekick: its button placed ($(echo "$sidekick" | tr ',' ' '))" >&2
+fi
+
 # ---------------------------------------------------------------- the manifest and the resources
 [ -n "$ares" ] && cp -R "$ares"/. "$work/res/"
+if [ -n "$side_app" ]; then
+    mkdir -p "$work/res/xml"
+    printf '<?xml version="1.0" encoding="utf-8"?>\n<deku-config>%s\n</deku-config>\n' "$side" > "$work/res/xml/tough_sidekick.xml"
+fi
 icon=""
 ls "$work"/res/mipmap*/ic_launcher.* >/dev/null 2>&1 && icon='android:icon="@mipmap/ic_launcher"'
 ls "$work"/res/mipmap*/ic_launcher_round.* >/dev/null 2>&1 && icon="$icon android:roundIcon=\"@mipmap/ic_launcher_round\""
@@ -314,6 +387,7 @@ cat > "$work/res/values/tough.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tough_title">$(xml "$title")</string>
+    $games_string
     <style name="Tough" parent="@android:style/Theme.NoTitleBar.Fullscreen">
         <item name="android:windowBackground">@android:color/black</item>
     </style>
@@ -344,7 +418,7 @@ cat > "$work/AndroidManifest.xml" <<EOF
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             $tv_launcher
-        </activity>$play_app
+        </activity>$play_app$side_app
     </application>
 </manifest>
 EOF
@@ -389,7 +463,7 @@ if [ "$want_apk" = 1 ]; then
     "$bt/aapt2" link -o "$work/base.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip" "${link_extra[@]}"
     # libraries stored as they are, each at a 16 KB boundary: the system maps them straight from the APK
     (cd "$work" && zip_add -0 base.apk lib && { [ ! -d assets ] || zip_add base.apk assets; } && cd dex && zip_add ../base.apk classes*.dex)
-    [ -z "$play" ] || (cd "$play/root" && zip_add "$work/base.apk" .)
+    [ -z "$play" ] || [ -z "$(ls -A "$play/root")" ] || (cd "$play/root" && zip_add "$work/base.apk" .)
     "$bt/zipalign" -f -P 16 4 "$work/base.apk" "$work/aligned.apk"
     if [ -n "$keystore" ]; then
         sign=(--ks "$keystore")

@@ -81,6 +81,8 @@ bash build.sh examples/bounce.c --target android --install
 | `--vibrate` | The game buzzes the phone (`plat_vibrate`): asks for the VIBRATE permission |
 | `--admob-id ID` | The app's id in AdMob: for a game with [ads](ads.md), and only for it |
 | `--no-ad-id` | A game with ads that must not read the advertising id |
+| `--games-id ID` | The game's project id in Play Games Services: for a game with [Play Games](cloud.md) (`cloud_*`, `achievement_*`), and only for it |
+| `--sidekick "SPEC"` | Where [Play Games Sidekick](cloud.md#sidekick)'s button sits, and how long it may be put away |
 | `--install` | Put the APK on the phone that is plugged in, and start it |
 | `--out DIR` | Where `android/` goes. Default: the engine's `build` |
 
@@ -214,7 +216,7 @@ res/, resources.arsc    --android-res, the title
 
 No permission is asked for unless the game needs one (`--vibrate`; `INTERNET` for a game that calls
 [`net_post`](net.md)). A game that calls `store_*` or `ads_*` also gets Google's library for it, and only then:
-see [the store](store.md) and [ads](ads.md).
+see [the store](store.md), [ads](ads.md) and [Play Games](cloud.md).
 
 ## When a build fails
 

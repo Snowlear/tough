@@ -1,14 +1,16 @@
 """Pin Google's libraries, and everything they need, for build_android.sh.
 
-Two things on Google Play go only through Google's own libraries: payments (Play Billing) and AdMob's ads, with
-the consent form Europe's law asks for before them (the User Messaging Platform). The engine uses them the way
-it uses Direct3D: as the one door, and only in a game that sells something or shows ads. This tool is run by
-hand, when a library is to be moved to a newer version (Google Play asks for a newer Billing every year or so):
+Three things on Google Play go only through Google's own libraries: payments (Play Billing), AdMob's ads, with
+the consent form Europe's law asks for before them (the User Messaging Platform), and Play Games (saves in the
+cloud, achievements: Play Games Services). The engine uses them the way it uses Direct3D: as the one door, and
+only in a game that sells something, shows ads or has Play Games. This tool is run by hand, when a library is to
+be moved to a newer version (Google Play asks for a newer Billing every year or so):
 
     python tools/play_libs.py                        # the versions below
-    python tools/play_libs.py billing=9.2.0 ads=25.6.0 consent=4.1.0   # then write them below too
+    python tools/play_libs.py billing=9.2.0 ads=25.6.0 consent=4.1.0 games=21.1.0   # then write them below too
 
-A game has the store, ads, or both, so there are three sets: billing, ads, both. For each the tool works out what
+A game has the store, ads, both, or none, and Play Games or not, so there are seven sets: billing, ads, both,
+games, billing-games, ads-games, both-games. For each the tool works out what
 the libraries depend on (Gradle's way: each module's .module file when it has one, its .pom otherwise; the
 highest version asked for wins, and a module's constraints line its family up), downloads the files into the
 cache build_android.sh uses, and writes three files the build reads, to be looked over and committed:
@@ -20,12 +22,16 @@ The build downloads only what the lock names, and only a file whose SHA-256 matc
 import hashlib, io, json, os, re, sys, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 
-VERSIONS = {"billing": "9.1.0", "ads": "25.5.0", "consent": "4.0.0"}
+VERSIONS = {"billing": "9.1.0", "ads": "25.5.0", "consent": "4.0.0", "games": "21.0.0"}
 LIBS = {"billing": ("com.android.billingclient", "billing"),
         "ads": ("com.google.android.gms", "play-services-ads"),
-        "consent": ("com.google.android.ump", "user-messaging-platform")}
-NAMES = {"billing": "Google Play Billing", "ads": "Google Mobile Ads", "consent": "the consent form (UMP)"}
-SETS = {"billing": ["billing"], "ads": ["ads", "consent"], "both": ["billing", "ads", "consent"]}
+        "consent": ("com.google.android.ump", "user-messaging-platform"),
+        "games": ("com.google.android.gms", "play-services-games-v2")}
+NAMES = {"billing": "Google Play Billing", "ads": "Google Mobile Ads", "consent": "the consent form (UMP)",
+         "games": "Play Games Services"}
+SETS = {"billing": ["billing"], "ads": ["ads", "consent"], "both": ["billing", "ads", "consent"],
+        "games": ["games"], "billing-games": ["billing", "games"], "ads-games": ["ads", "consent", "games"],
+        "both-games": ["billing", "ads", "consent", "games"]}
 REPOS = {"google": "https://dl.google.com/dl/android/maven2/", "central": "https://repo1.maven.org/maven2/"}
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(HERE, "engine", "android")
@@ -220,13 +226,18 @@ def resolve(roots):
 
 
 def main():
-    versions = dict(VERSIONS)
+    versions, only = dict(VERSIONS), []
     for arg in sys.argv[1:]:
         lib, _, v = arg.partition("=")
+        if not v and lib in SETS:                    # only these sets (the others are left as they are)
+            only.append(lib)
+            continue
         if lib not in versions or not v:
-            sys.exit("usage: play_libs.py [billing=VERSION] [ads=VERSION] [consent=VERSION]")
+            sys.exit("usage: play_libs.py [billing=VERSION] [ads=VERSION] [consent=VERSION] [games=VERSION] [SET ...]")
         versions[lib] = v
     for name, libs in SETS.items():
+        if only and name not in only:
+            continue
         write(name, " and ".join(f"{NAMES[lib]} {versions[lib]}" for lib in libs),
               {LIBS[lib]: versions[lib] for lib in libs})
 
@@ -280,8 +291,12 @@ def write(set_name, title, roots):
         f.write(f"# The shrinker's rules that come with {title} and the libraries beneath.\n")
         f.write("# Written by tools/play_libs.py from each library's proguard.txt, not by hand.\n\n")
         f.write("\n".join(rules))
+    part = merge(manifests, title)
     with open(os.path.join(OUT, set_name + ".xml"), "w", newline="\n") as f:
-        f.write(merge(manifests, title))
+        f.write(part)
+    # the build fills in ${applicationId} alone: any other placeholder would reach the manifest as it is
+    for left in sorted(set(re.findall(r"\$\{(\w+)\}", part)) - {"applicationId"}):
+        print(f"{set_name}: the manifest part still has ${{{left}}}, which build_android.sh does not fill in", file=sys.stderr)
     print(f"{set_name}: {title}: {len(lock)} files, oldest Android {min_sdk}; cache {cache}")
 
 

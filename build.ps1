@@ -56,19 +56,20 @@ function Build-One($src, $target) {
     }
     if ($arch -eq "x86_64") { $code += "-mcpu=" + $(if ($Cpu -eq "modern") { "x86_64_v3" } else { "x86_64" }) }
     New-Item -ItemType Directory -Force $dir | Out-Null
-    # the store, the ads and the network (store.c, store_try.c, ads.c, ads_try.c, net.c and the system's own
-    # half of it) in an archive: the linker takes each only into a game that calls store_*, ads_* or net_*
+    # the store, the ads, the network and Play Games (store.c, store_try.c, ads.c, ads_try.c, net.c and the
+    # system's own half of it, cloud.c, cloud_try.c) in an archive: the linker takes each only into a game that
+    # calls store_*, ads_*, net_*, or cloud_* and achievement_*
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("tough-parts-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force $tmp | Out-Null
     try {
         $parts = @()
-        foreach ($f in "store", "store_try", "ads", "ads_try", "net", $net) {
+        foreach ($f in "store", "store_try", "ads", "ads_try", "net", $net, "cloud", "cloud_try") {
             & $zig cc @common @code -c (Join-Path $root "engine\$f.c") -o (Join-Path $tmp "$f.o")
             if ($LASTEXITCODE -ne 0) { throw "build failed: engine\$f.c ($target)" }
             $parts += Join-Path $tmp "$f.o"
         }
         & $zig ar rcs (Join-Path $tmp "parts.a") @parts
-        if ($LASTEXITCODE -ne 0) { throw "build failed: the archive of the store, the ads and the network ($target)" }
+        if ($LASTEXITCODE -ne 0) { throw "build failed: the archive of the store, the ads, the network and Play Games ($target)" }
         & $zig cc @common @code @link @engine @plat $src (Join-Path $tmp "parts.a") -o $out
         if ($LASTEXITCODE -ne 0) { throw "build failed: $src ($target)" }
     } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }

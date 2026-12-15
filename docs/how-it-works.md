@@ -122,23 +122,27 @@ itself. System calls and thread start are written in x86-64 and ARM64 assembly.
 
 ## The one exception: Google's libraries
 
-Two things on Google Play can only be done through Google's own code: taking a payment (Play Billing) and
-showing AdMob's ads, with the consent form the law asks for. The engine treats them as it treats Direct3D:
-the one door the platform offers, used only where needed.
+Three things on Google Play can only be done through Google's own code: taking a payment (Play Billing),
+showing AdMob's ads, with the consent form the law asks for, and Play Games' saves and achievements (Play Games
+Services). The engine treats them as it treats Direct3D: the one door the platform offers, used only where
+needed.
 
 They are kept strictly apart from everything else:
 
-1. The C code (`store*.c`, `ads*.c`) is built into an **archive**. The linker takes a part only into a game
-   whose code calls `store_start` or `ads_start`.
-2. The Android build looks for those two names in the finished library. Only when one is there does it add
-   Google's library for it, its permissions, its manifest entries and the engine's small Java class that
-   talks to it (`engine/android/ToughStore.java`, `ToughAds.java`).
+1. The C code (`store*.c`, `ads*.c`, `cloud*.c`) is built into an **archive**. The linker takes a part only
+   into a game whose code calls `store_*`, `ads_*`, or `cloud_*` and `achievement_*`.
+2. The Android build looks for `store_start`, `ads_start` and `cloud_start` in the finished library. Only when
+   one is there does it add Google's library for it, its permissions, its manifest entries and the engine's
+   small Java class that talks to it (`engine/android/ToughStore.java`, `ToughAds.java`, `ToughCloud.java`).
 3. Every file of those libraries is named with its SHA-256 in `engine/android/*.lock`; the build downloads
    only those files, and only a file whose hash matches.
 4. R8 shrinks the added code to what is used.
 
-A game that sells nothing and shows no ads has none of it, down to the byte. See [the store](store.md) and
-[ads](ads.md).
+A game that sells nothing, shows no ads and has no Play Games has none of it, down to the byte. See
+[the store](store.md), [ads](ads.md) and [Play Games](cloud.md).
+
+The network (`net_*`, [docs](net.md)) needs no library: it is the system's own HTTPS, and only asks for the
+`INTERNET` permission, in a game that calls `net_post`.
 
 ## What is in each file
 
@@ -174,10 +178,14 @@ engine/net_android.c      its sending on Android: java.net, called from C
 engine/net_win32.c        its sending on Windows: WinHTTP
 engine/net_macos.c        its sending on macOS: NSURLSession
 engine/net_none.c         Linux: none
-engine/android/           ToughStore.java, ToughAds.java, and Google's libraries pinned:
-                          billing.* (the store), ads.* (ads), both.* (a game with both): .lock, .xml, .pro
+engine/cloud.c, cloud.h   Play Games: signed in or not, the one read or write of a save going on, achievements
+engine/cloud_play.c       Play Games on Android: Play Games Services, through ToughCloud.java
+engine/cloud_try.c        on a computer: none, or a pretend cloud (--cloud-test)
+engine/android/           ToughStore.java, ToughAds.java, ToughCloud.java, and Google's libraries pinned:
+                          billing.* (the store), ads.* (ads), both.* (a game with both), games.* (Play
+                          Games), and each with -games: .lock, .xml, .pro
 
-examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c, text.c, shop.c, ads.c, send.c
+examples/                 glider.c, city.c, sprites.c, bounce3d.c, bounce.c, text.c, shop.c, ads.c, send.c, cloud.c
 build.ps1, build.sh       the build for Windows / Linux, and for macOS
 build_android.sh          the Android build: the libraries, the manifest, the APK and the bundle
 tools/                    bmp2png.py (screenshot converter), crop_stack.py (compare screenshots),
