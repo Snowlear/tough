@@ -89,6 +89,7 @@ static int fullscreen;
 static BITMAPINFO bmi;
 static u32 *pixels;
 static int quit, fb_w, fb_h, client_w = 1, client_h = 1, use_stretchdibits;
+static int dev_dw, dev_dh, edge_w, edge_h;          /* --device=: the window's inside keeps its shape; the frame round it */
 static i64 qpc_freq = 1;
 
 static int map_key(u64 vk) {
@@ -109,6 +110,21 @@ static int map_key(u64 vk) {
 static i64 WINAPI wndproc(HANDLE w, u32 msg, u64 wp, i64 lp) {
     switch (msg) {
     case 0x0002: PostQuitMessage(0); return 0;                                   /* WM_DESTROY */
+    case 0x0214:                                                                 /* WM_SIZING: a device's screen keeps its shape */
+        if (dev_dw > 0 && dev_dh > 0) {
+            RECT *r = (RECT *)lp;
+            i32 cw = r->right - r->left - edge_w, ch = r->bottom - r->top - edge_h;
+            if (wp == 3 || wp == 6) {                                            /* the top or bottom edge: the width follows */
+                cw = (i32)((i64)ch * dev_dw / dev_dh);
+                r->right = r->left + cw + edge_w;
+            } else {                                                             /* a side or a corner: the height follows */
+                ch = (i32)((i64)cw * dev_dh / dev_dw);
+                if (wp == 4 || wp == 5) r->top = r->bottom - ch - edge_h;        /* a top corner */
+                else r->bottom = r->top + ch + edge_h;
+            }
+            return 1;
+        }
+        break;
     case 0x0100: case 0x0104:                                                    /* key down */
         if (!((lp >> 30) & 1)) input_key(map_key(wp), 1);
         if (msg == 0x0100) return 0;
@@ -187,16 +203,33 @@ int plat_init(const char *title, int w, int h) {
         r.right = (i32)str_to_int(win);
         r.bottom = x > 0 ? (i32)str_to_int(win + x + 1) : r.right * h / w;
     }
+    i32 at_x = (i32)0x80000000, at_y = (i32)0x80000000;                          /* CW_USEDEFAULT */
+    int dw, dh;                                                                  /* a device's screen: its shape, as large as fits */
+    if (device_window(GetSystemMetrics(16), GetSystemMetrics(17), &dw, &dh)) {  /* SM_CXFULLSCREEN, SM_CYFULLSCREEN */
+        style &= ~0x00010000u;                                                   /* no maximize box: it would stretch it */
+        r.right = dw;
+        r.bottom = dh;
+        dev_dw = dw;
+        dev_dh = dh;
+    }
+    i32 inside_w = r.right, inside_h = r.bottom;
     AdjustWindowRect(&r, style, 0);
-    hwnd = CreateWindowExA(0, "ToughWindow", title, style, (i32)0x80000000, (i32)0x80000000,
+    edge_w = r.right - r.left - inside_w;                                        /* the frame and title bar round it */
+    edge_h = r.bottom - r.top - inside_h;
+    if (dev_dw) {                                                                /* in the middle of the screen */
+        at_x = (GetSystemMetrics(0) - (r.right - r.left)) / 2;
+        at_y = (GetSystemMetrics(17) + edge_h - (r.bottom - r.top)) / 2;
+        if (at_y < 0) at_y = 0;
+    }
+    hwnd = CreateWindowExA(0, "ToughWindow", title, style, at_x, at_y,
                            r.right - r.left, r.bottom - r.top, 0, 0, inst, 0);
     if (!hwnd) return 0;
     RAWINPUTDEVICE mouse = {1, 2, 0, hwnd};                                    /* the mouse's motion, as it moves */
     RegisterRawInputDevices(&mouse, 1, sizeof mouse);
     hdc = GetDC(hwnd);
     SetStretchBltMode(hdc, 3);         /* COLORONCOLOR: plain pixel scaling, much faster than the default */
-    client_w = w * scale;
-    client_h = h * scale;
+    client_w = inside_w;
+    client_h = inside_h;
     use_stretchdibits = plat_has_arg("--gdi-stretchdibits");
     memdc = CreateCompatibleDC(hdc);
     if (!plat_resize_framebuffer(w, h)) return 0;

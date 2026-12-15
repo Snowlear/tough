@@ -29,25 +29,164 @@ static int m_x, m_y, m_down, m_hit, r_down, r_hit, wheel, m_dx, m_dy;
 static f32 sens_x, sens_y;                   /* what the sensitivity left over: carried to the next step */
 int tough_mouse_look;
 
+/* ---------------------------------------------------------------- devices: a phone or tablet played here
+ * Screens in pixels as they come from the maker (a Galaxy Ultra at its own default, FHD+). The cutout's strip
+ * and the corners' radius are near what the systems report, not measured: enough to see what a game loses. */
+const Device tough_devices[] = {
+    {"iphone-17-pro-max", "iPhone 17 Pro Max", DEV_IOS, 0, 120, CUT_ISLAND, 1320, 2868, 186, 186},
+    {"galaxy-s25-ultra", "Galaxy S25 Ultra", DEV_ANDROID, 0, 120, CUT_HOLE, 1080, 2340, 84, 96},
+    {"iphone-17-pro", "iPhone 17 Pro", DEV_IOS, 0, 120, CUT_ISLAND, 1206, 2622, 186, 186},
+    {"galaxy-a56", "Galaxy A56", DEV_ANDROID, 0, 120, CUT_HOLE, 1080, 2340, 84, 110},
+    {"iphone-16", "iPhone 16", DEV_IOS, 0, 60, CUT_ISLAND, 1179, 2556, 177, 165},
+    {"pixel-10", "Pixel 10", DEV_ANDROID, 0, 120, CUT_HOLE, 1080, 2424, 128, 140},
+    {"iphone-17", "iPhone 17", DEV_IOS, 0, 120, CUT_ISLAND, 1206, 2622, 186, 186},
+    {"galaxy-s25", "Galaxy S25", DEV_ANDROID, 0, 120, CUT_HOLE, 1080, 2340, 84, 120},
+    {"redmi-note-14-pro", "Redmi Note 14 Pro", DEV_ANDROID, 0, 120, CUT_HOLE, 1220, 2712, 108, 130},
+    {"iphone-air", "iPhone Air", DEV_IOS, 0, 120, CUT_ISLAND, 1260, 2736, 186, 180},
+    {"galaxy-a16", "Galaxy A16", DEV_ANDROID, 0, 90, CUT_DROP, 1080, 2340, 84, 70},
+    {"iphone-16e", "iPhone 16e", DEV_IOS, 0, 60, CUT_NOTCH, 1170, 2532, 141, 142},
+    {"redmi-note-13", "Redmi Note 13", DEV_ANDROID, 0, 120, CUT_HOLE, 1080, 2400, 96, 110},
+    {"iphone-13", "iPhone 13", DEV_IOS, 0, 60, CUT_NOTCH, 1170, 2532, 141, 142},
+    {"pixel-10-pro-xl", "Pixel 10 Pro XL", DEV_ANDROID, 0, 120, CUT_HOLE, 1344, 2992, 160, 170},
+    {"iphone-se", "iPhone SE", DEV_IOS, 0, 60, CUT_NONE, 750, 1334, 0, 0},
+    {"galaxy-z-fold7", "Galaxy Z Fold7", DEV_ANDROID, 0, 120, CUT_HOLE, 1968, 2184, 0, 60},
+    {"ipad", "iPad (A16)", DEV_IOS, 1, 60, CUT_NONE, 1640, 2360, 0, 36},
+    {"galaxy-tab-s10-fe", "Galaxy Tab S10 FE", DEV_ANDROID, 1, 90, CUT_NONE, 1440, 2304, 0, 40},
+    {"ipad-air-13", "iPad Air 13\"", DEV_IOS, 1, 60, CUT_NONE, 2048, 2732, 0, 36},
+    {"galaxy-tab-a9-plus", "Galaxy Tab A9+", DEV_ANDROID, 1, 90, CUT_NONE, 1200, 1920, 0, 30},
+    {"ipad-pro-11", "iPad Pro 11\"", DEV_IOS, 1, 120, CUT_NONE, 1668, 2420, 0, 50},
+    {"xiaomi-pad-7", "Xiaomi Pad 7", DEV_ANDROID, 1, 144, CUT_NONE, 2136, 3200, 0, 56},
+    {"ipad-mini", "iPad mini", DEV_IOS, 1, 60, CUT_NONE, 1488, 2266, 0, 43},
+    {"galaxy-tab-s10-plus", "Galaxy Tab S10+", DEV_ANDROID, 1, 120, CUT_NONE, 1752, 2800, 0, 48},
+    {"ipad-pro-13", "iPad Pro 13\"", DEV_IOS, 1, 120, CUT_NONE, 2064, 2752, 0, 50},
+};
+const int tough_device_count = (int)(sizeof tough_devices / sizeof tough_devices[0]);
+const Device *tough_device;
+int tough_device_landscape, tough_touch_screen;
+static Device custom_device;                         /* --device=WxH */
+static char custom_name[32];
+static int dev_fw, dev_fh;                           /* the game's frame: the screen held as it is, less the cutout */
+
+const Device *device_find(const char *id) {
+    for (int i = 0; i < tough_device_count; i++) {
+        const char *a = tough_devices[i].id, *b = id;
+        while (*a && *a == *b) { a++; b++; }
+        if (!*a && (!*b || *b == ',' || *b == ' ' || *b == '"')) return &tough_devices[i];
+    }
+    return 0;
+}
+
+/* --device=ID[,landscape|,portrait] or --device=WxH[,...]: the device, its frame */
+static void device_pick(void) {
+    const char *a = plat_arg("--device=");
+    if (!a || !*a) return;
+    tough_device = device_find(a);
+    if (!tough_device) {                             /* a size: an Android phone (or tablet) of that screen */
+        i64 w = str_to_int(a), x = 0, h = 0;
+        while (a[x] >= '0' && a[x] <= '9') x++;
+        if (a[x] == 'x' || a[x] == 'X') h = str_to_int(a + x + 1);
+        if (w < 120 || h < 120 || w > 8192 || h > 8192) return;
+        int side = w > h;
+        if (side) { i64 t = w; w = h; h = t; }
+        mem_copy(custom_name, str_int(w), str_len(str_int(w)) + 1);
+        usize n = str_len(custom_name);
+        mem_copy(custom_name + n, " x ", 4);
+        n += 3;
+        mem_copy(custom_name + n, str_int(h), str_len(str_int(h)) + 1);
+        Device d = {"custom", custom_name, DEV_ANDROID, (u8)(w >= 1200 && h * 10 < w * 18), 60, CUT_NONE, (u16)w, (u16)h, 0, 0};
+        custom_device = d;
+        tough_device = &custom_device;
+        tough_device_landscape = side;
+    }
+    int k = 0;
+    while (a[k] && a[k] != ',' && a[k] != ' ' && a[k] != '"') k++;
+    if (a[k] == ',') tough_device_landscape = a[k + 1] == 'l' || a[k + 1] == 'L';
+    const Device *d = tough_device;
+    dev_fw = tough_device_landscape ? d->h - d->inset : d->w;
+    dev_fh = tough_device_landscape ? d->w : d->h - d->inset;
+}
+
+int device_window(int avail_w, int avail_h, int *w, int *h) {
+    if (!tough_device || dev_fw <= 0 || dev_fh <= 0) return 0;
+    i64 mw = (i64)avail_w * 92 / 100, mh = (i64)avail_h * 84 / 100;   /* room for the title bar, the dock or taskbar */
+    i64 ww = mw, hh = ww * dev_fh / dev_fw;
+    if (hh > mh) { hh = mh; ww = hh * dev_fw / dev_fh; }
+    *w = (int)max64(ww, 64);
+    *h = (int)max64(hh, 64);
+    return 1;
+}
+
+/* the screen's corners (those of the frame that are the screen's: not on the cutout's side) and an iPhone's or
+ * iPad's home bar, over the frame - as the device's glass shows the game */
+static void device_overlay(void) {
+    const Device *d = tough_device;
+    if (!d || gfx_w <= 0 || gfx_h <= 0) return;
+    f32 k = (f32)gfx_w / (f32)dev_fw;
+    int r = (int)(d->corner * k + 0.5f);
+    if (r > gfx_w / 4) r = gfx_w / 4;
+    if (r > gfx_h / 4) r = gfx_h / 4;
+    int cut_top = d->inset && !tough_device_landscape, cut_left = d->inset && tough_device_landscape;
+    for (int i = 0; i < r; i++) {                    /* row i from the edge: black outside the circle */
+        f32 dy = (f32)r - (f32)i - 0.5f;
+        int e = (int)((f32)r - tough_sqrtf((f32)(r * r) - dy * dy) + 0.5f);
+        if (e <= 0) continue;
+        if (!cut_top && !cut_left) gfx_rect(0, i, e, 1, 0);            /* top left */
+        if (!cut_top) gfx_rect(gfx_w - e, i, e, 1, 0);                   /* top right */
+        if (!cut_left) gfx_rect(0, gfx_h - 1 - i, e, 1, 0);              /* bottom left */
+        gfx_rect(gfx_w - e, gfx_h - 1 - i, e, 1, 0);                     /* bottom right */
+    }
+    if (d->os == DEV_IOS && d->corner) {             /* the home bar: an iPhone without a button, an iPad */
+        f32 pt = (f32)d->w / (d->tablet ? 820.0f : 393.0f) * k;   /* pixels to the system's point */
+        int bw = (int)((d->tablet ? 320 : tough_device_landscape ? 210 : 134) * pt), bh = (int)max64((i64)(5 * pt), 2);
+        int by = gfx_h - (int)(8 * pt) - bh, bx = (gfx_w - bw) / 2;
+        gfx_rect(bx + bh / 2, by, bw - bh, bh, 0xB4B8C0);
+        gfx_circle(bx + bh / 2, by + bh / 2, bh / 2, 0xB4B8C0);
+        gfx_circle(bx + bw - bh / 2 - 1, by + bh / 2, bh / 2, 0xB4B8C0);
+    }
+}
+
+/* the game's frame rate held to the device's screen */
+static int fps_cap(void) {
+    int f = tough_fps_limit;
+    if (tough_device && (f <= 0 || f > tough_device->hz)) f = tough_device->hz;
+    return f;
+}
+
+static void mouse_to(int x, int y) { m_x = x; m_y = y; }
+static void mouse_press(int down) {
+    if (down && !m_down) m_hit = 1;
+    m_down = down;
+}
+static int m_raw_x, m_raw_y, m_raw_down;             /* the computer's mouse, when it is a finger (--device=) */
+enum { MOUSE_FINGER = 0x7E57 };
+
 /* a --shot run takes no input: what is typed into its window while it runs belongs to someone else */
 void input_key(int key, int down) {
     if (key <= KEY_NONE || key >= KEY_COUNT || tough_shot) return;
     if (down && !keys[key]) hits[key] = 1;
     keys[key] = (u8)down;
 }
-void input_mouse_move(int x, int y) { if (!tough_shot) { m_x = x; m_y = y; } }
+void input_mouse_move(int x, int y) {
+    if (tough_shot) return;
+    if (!tough_device) { mouse_to(x, y); return; }
+    m_raw_x = x;                                     /* a finger: it moves only while it touches */
+    m_raw_y = y;
+    if (m_raw_down) input_touch(MOUSE_FINGER, x, y, 1);
+}
 void input_mouse_button(int down) {
     if (tough_shot) return;
-    if (down && !m_down) m_hit = 1;
-    m_down = down;
+    if (!tough_device) { mouse_press(down); return; }
+    if (down == m_raw_down) return;
+    m_raw_down = down;
+    input_touch(MOUSE_FINGER, m_raw_x, m_raw_y, down);
 }
 void input_mouse_right(int down) {
-    if (tough_shot) return;
+    if (tough_shot || tough_device) return;
     if (down && !r_down) r_hit = 1;
     r_down = down;
 }
-void input_mouse_wheel(int notches) { if (!tough_shot) wheel += notches; }
-void input_mouse_delta(int dx, int dy) { if (!tough_shot) { m_dx += dx; m_dy += dy; } }
+void input_mouse_wheel(int notches) { if (!tough_shot && !tough_device) wheel += notches; }
+void input_mouse_delta(int dx, int dy) { if (!tough_shot && !tough_device) { m_dx += dx; m_dy += dy; } }
 /* fingers: the ones down, and the ones let go since the last step (kept until it has seen them) */
 static struct { int id, x, y; u8 down, hit; } touches[TOUCH_MAX];
 static int ntouch, mouse_finger = -1;                /* the finger that is the mouse too */
@@ -69,8 +208,8 @@ void input_touch(int id, int x, int y, int down) {
     touches[t].y = y;
     if (!down) touches[t].down = 0;
     if (id == mouse_finger) {
-        input_mouse_move(x, y);
-        input_mouse_button(down);
+        mouse_to(x, y);
+        mouse_press(down);
         if (!down) mouse_finger = -1;
     }
 }
@@ -99,7 +238,7 @@ void input_clear_hits(void) {
 /* keys released while another window had the focus never reach us: let go of everything */
 void input_release_all(void) {
     mem_set(keys, 0, sizeof keys);
-    m_down = r_down = 0;
+    m_down = r_down = m_raw_down = 0;
     for (int i = 0; i < ntouch; i++) touches[i].down = 0;
     mouse_finger = -1;
 }
@@ -118,7 +257,10 @@ int mouse_dy(void) { return (int)((f32)m_dy * tough_mouse_sens + sens_y); }
 
 void tough_set_fps_limit(int fps) { tough_fps_limit = fps > 0 ? fps : 0; }
 void tough_set_pixel_scale(int scale) { tough_pixel_scale = scale < -1 ? -1 : scale > 16 ? 16 : scale; }
-void tough_set_fullscreen(int on) { on = !!on; if (on != is_fullscreen) plat_fullscreen(is_fullscreen = on); }
+void tough_set_fullscreen(int on) {                 /* a device played as: its screen is all there is */
+    on = !!on;
+    if (on != is_fullscreen && !tough_device) plat_fullscreen(is_fullscreen = on);
+}
 int tough_fullscreen(void) { return is_fullscreen; }
 
 /* match the framebuffer to the window (or screen); returns 0 while there is nothing to draw on */
@@ -126,6 +268,7 @@ static int sync_size(void) {
     int vw, vh;
     plat_view_size(&vw, &vh);
     if (vw <= 0 || vh <= 0) return 0;                        /* minimized */
+    if (tough_device) { vw = dev_fw; vh = dev_fh; }          /* the device's pixels, whatever the window's size */
     if (tough_pixel_scale < 0) tough_pixel_scale = (int)max64(min64(vw / base_w, vh / base_h), 1);
     int w = tough_pixel_scale ? (int)max64(vw / tough_pixel_scale, 1) : base_w;
     int h = tough_pixel_scale ? (int)max64(vh / tough_pixel_scale, 1) : base_h;
@@ -143,7 +286,7 @@ static void engine_keys(void) {
         int down = key_down(k[i]), pressed = down && !was[i];
         was[i] = (u8)down;
         if (!pressed) continue;
-        if (i == 0) tough_set_fullscreen(!is_fullscreen);
+        if (i == 0) tough_set_fullscreen(!is_fullscreen);      /* not for a device (tough_set_fullscreen) */
         if (i == 1 && tough_pixel_scale > 1) tough_pixel_scale--;                     /* + : sharper */
         if (i == 2 && tough_pixel_scale > 0 && tough_pixel_scale < 16) tough_pixel_scale++;   /* - : faster */
         if (i == 3 && tough_gpu_ready && tough_gpu_key) tough_gpu = !tough_gpu;             /* G : GPU / CPU, unless the game takes G */
@@ -327,10 +470,11 @@ static int play_intro(void) {
         }
         tough_alpha = acc * FX / TOUGH_STEP_US;
         intro_draw();
+        device_overlay();
         gfx_flush();
         plat_present();
-        if (tough_fps_limit > 0) {
-            next_frame += 1000000 / tough_fps_limit;
+        if (fps_cap() > 0) {
+            next_frame += 1000000 / fps_cap();
             i64 t = plat_now_us();
             if (next_frame < t - 100000) next_frame = t;
             wait_until(next_frame);
@@ -351,8 +495,26 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
     if (scale_arg) tough_set_pixel_scale((int)str_to_int(scale_arg));
     base_w = w;
     base_h = h;
+    device_pick();                                              /* --device=: a phone or tablet played here */
+    static char dev_title[256];
+    if (tough_device) {                                         /* its name in the title; a phone's GPU settings */
+        usize n = str_len(title), m = str_len(tough_device->name);
+        if (n + m + 4 < sizeof dev_title) {
+            mem_copy(dev_title, title, n);
+            mem_copy(dev_title + n, " - ", 3);
+            mem_copy(dev_title + n + 3, tough_device->name, m + 1);
+            title = dev_title;
+        }
+        tough_msaa = 2;
+        tough_shadow_size = 1024;
+    }
     start_threads();                                            /* first: the GPU's start compiles on every core */
     if (!plat_init(title, w, h)) return 1;
+#ifdef __ANDROID__
+    tough_touch_screen = !tough_tv;
+#else
+    tough_touch_screen = tough_device != 0;
+#endif
     tough_gpu = tough_gpu_ready && !plat_has_arg("--cpu");      /* --cpu: draw on the CPU, show via the GPU */
     audio_init();                                               /* sound out, if there is a device (or --wav=, a test) */
     gfx_init(w, h);
@@ -388,6 +550,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
         if (acc > 200000) acc = 200000;                  /* don't spiral after a long stall */
         while (acc >= TOUGH_STEP_US) {
             update();
+            if (tough_device) tough_mouse_look = 0;              /* a phone has no mouse to look round with */
             audio_step();                                        /* --wav=: the mix keeps step with the simulation */
             input_clear_hits();
             if (!tough_paused) tough_ticks++;              /* paused: the world's clock holds */
@@ -397,6 +560,7 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
         tough_alpha = fixed || tough_paused ? FX : acc * FX / TOUGH_STEP_US;
         i64 t0 = plat_now_us();
         draw();
+        device_overlay();
         gfx_flush();
         i64 t1 = plat_now_us();
         plat_present();
@@ -421,8 +585,8 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
             if (++shot_k >= shot_n) break;
         }
         if (fixed) {
-        } else if (tough_fps_limit > 0) {
-            next_frame += 1000000 / tough_fps_limit;
+        } else if (fps_cap() > 0) {
+            next_frame += 1000000 / fps_cap();
             i64 t = plat_now_us();
             if (next_frame < t - 100000) next_frame = t;  /* fell far behind: resync */
             wait_until(next_frame);
@@ -460,9 +624,9 @@ int tough_draw_stats(int x, int y, int scale) {
         gfx_text_shadow(tx, y, " CORES", scale, 0x9FB4CC);
     }
     y += line;
-    if (tough_fps_limit) {
+    if (fps_cap()) {
         tx = gfx_text_shadow(x, y, "LIMIT ", scale, 0x8AC926);
-        gfx_text_shadow(tx, y, str_int(tough_fps_limit), scale, 0x8AC926);
+        gfx_text_shadow(tx, y, str_int(fps_cap()), scale, 0x8AC926);
     } else gfx_text_shadow(x, y, "UNLIMITED", scale, 0x8AC926);
     return y + line;
 }

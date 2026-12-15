@@ -106,6 +106,35 @@ extern int tough_interrupted;
 /* 1 on a television (Android TV / Google TV): no touch screen; the remote's d-pad is the arrow keys, its
  * centre Enter, its back key Esc, and a gamepad's stick and d-pad are the arrow keys too, A Space, B Esc. */
 extern int tough_tv;
+/* 1 where the screen is touched: a phone or a tablet (Android but not a TV, or one played as with --device=);
+ * 0 on a computer. Use it, not the system's name, to show buttons for the thumbs. */
+extern int tough_touch_screen;
+
+/* A phone or tablet played on a computer. --device=ID (ID,landscape or ID,portrait; a size such as 1080x2400 for
+ * one not in the list) opens the game as if on that device: its frame is the device's screen in pixels, less the
+ * cutout's strip (as on Android, where the notch is kept out of the frame), shown in a window of the screen's shape
+ * scaled to fit this computer's; the mouse is a finger (no hovering, no right button, no wheel, no looking round),
+ * the frame rate is held to the screen's, the screen's rounded corners (and an iPhone's home bar) are laid over
+ * the frame, and the GPU starts at a phone's settings (2 samples a pixel, 1024 shadow texels). F11 does nothing:
+ * the device's screen is the whole screen. The keyboard still works, for tests. The launcher's "Run as a device"
+ * lists them. */
+enum { DEV_IOS, DEV_ANDROID };
+enum { CUT_NONE, CUT_ISLAND, CUT_NOTCH, CUT_HOLE, CUT_DROP };   /* Dynamic Island, a notch, a punch hole, a drop */
+typedef struct {
+    const char *id, *name;                           /* "iphone-17-pro", "iPhone 17 Pro" */
+    u8 os, tablet, hz, cut;                          /* DEV_*, 1 for a tablet, refreshes a second, CUT_* */
+    u16 w, h;                                        /* the screen in pixels, held upright (w < h) */
+    u16 inset;                                       /* the cutout's strip at the top edge (held upright), pixels */
+    u16 corner;                                      /* the screen's corners: their radius, pixels */
+} Device;
+extern const Device tough_devices[];                 /* the most played on first, iPhone and Android mixed */
+extern const int tough_device_count;
+extern const Device *tough_device;                   /* the one played as, or 0 */
+extern int tough_device_landscape;                   /* 1: held sideways (the cutout on the left) */
+const Device *device_find(const char *id);           /* by its id, or 0 */
+/* platforms: the window's inside for the device played as, in the units of avail_w x avail_h (the screen's
+ * room): the frame's shape, as large as fits; 0 when no device is played as */
+int device_window(int avail_w, int avail_h, int *w, int *h);
 
 /* used by platform layers to feed input */
 void input_key(int key, int down);

@@ -140,6 +140,7 @@ On the command line:
 | Flag | Does |
 |---|---|
 | `--window=1920x1080` | The window's size, in pixels |
+| `--device=iphone-17-pro,landscape` | As if on that phone or tablet (`tough_devices` in `core.c`; or a size, `--device=1080x2400`): its pixels less the cutout's strip, a window of its shape, the mouse a finger, its frame rate, its rounded corners; `tough_touch_screen` is 1 |
 | `--scale=N` | Screen pixels per rendered pixel |
 | `--threads=N` | How many threads draw |
 | `--fps=N` | A frame limit |

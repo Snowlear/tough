@@ -209,6 +209,8 @@ static int window_up(const char *title, int w, int h) {
         ph = x > 0 ? (f64)str_to_int(wa + x + 1) : pw * h / w;
     }
     MacRect r = {{0, 0}, {pw / sc, ph / sc}};
+    int dw, dh, device = device_window((int)vis.s.w, (int)vis.s.h, &dw, &dh);   /* a device's screen: its shape, in points */
+    if (device) { r.s.w = dw; r.s.h = dh; }
     if (r.s.w > vis.s.w) { r.s.h = r.s.h * vis.s.w / r.s.w; r.s.w = vis.s.w; }
     if (r.s.h > vis.s.h - 32) { r.s.w = r.s.w * (vis.s.h - 32) / r.s.h; r.s.h = vis.s.h - 32; }
     if (r.s.w < 64) r.s.w = 64;
@@ -221,7 +223,10 @@ static int window_up(const char *title, int w, int h) {
     O(void, id)(win, S("setTitle:"), mac_str(title));
     O(void, id)(win, S("setDelegate:"), delegate);
     O(void, i8)(win, S("setAcceptsMouseMovedEvents:"), 1);
-    O(void, u64)(win, S("setCollectionBehavior:"), 1u << 7);                  /* full screen as a Space of its own */
+    if (device) {                                                               /* it keeps its shape, and is never full screen */
+        O(void, MacSize)(win, S("setContentAspectRatio:"), r.s);
+        O(void, u64)(win, S("setCollectionBehavior:"), 1u << 9);              /* NSWindowCollectionBehaviorFullScreenNone */
+    } else O(void, u64)(win, S("setCollectionBehavior:"), 1u << 7);           /* full screen as a Space of its own */
     O(void, id)(win, S("setBackgroundColor:"), O(id)(mac_class("NSColor"), S("blackColor")));
     view = O(id)(win, S("contentView"));
     O(void)(win, S("center"));

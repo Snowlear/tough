@@ -138,7 +138,9 @@ the same mesh into instanced draws. [How it works](how-it-works.md) has the deta
 | `touch_count()`, `touch_x(i)`, `touch_y(i)`, `touch_down(i)`, `touch_hit(i)` | Every finger on a touch screen |
 
 The first finger is the mouse too, so a game made for the mouse plays on a phone as it is. On a television
-the remote and a gamepad are the arrow keys, Enter and Space (`tough_tv`).
+the remote and a gamepad are the arrow keys, Enter and Space (`tough_tv`). `tough_touch_screen` is 1 on a
+phone or tablet, also one played on a computer with `--device=` (`tough_device` then names it): show the
+thumbs' buttons by it, not by the system's name.
 
 ## Sound
 
