@@ -265,7 +265,9 @@ typedef struct {
     int nverts, ntris, cap_v, cap_t;
     Vertex *verts;
     Tri *tris;
-    Image *texture;                  /* optional; sides of textured boxes, textured grids */
+    Image *texture;                  /* optional; sides of textured boxes, textured grids. With g3d_sheen on, its
+                                        alpha is a sheen (GPU, MAT_PLAIN): 255 matte; lower, that texel mirrors the
+                                        world as Fresnel's law gives - 0 a pane of glass, ~230 a road's gloss */
     i64 radius;                      /* engine: bounding sphere */
     void *gpu;                       /* engine: GPU copy, made on first draw */
     void *parts;                     /* engine: a big mesh's triangles in parts, each culled on its own (GPU) */
@@ -300,6 +302,29 @@ void  g3d_sun(i64 strength);                         /* FX: how strong the direc
 /* the sky's colours for what reflects it (water, gloss): the sun's light (white at noon, red low down), the
  * sky overhead and at the horizon (GPU; by default white and from the fog's colour) */
 void  g3d_sky(u32 sun_color, u32 zenith, u32 horizon);
+/* The ambient light by the way a surface faces (GPU): what faces the sky takes `up`, what faces the ground `down`,
+ * a wall between them half of each; 0x808080 is the ambient as g3d_ambient gives it (the default for both), so
+ * 0xA0B0C8 over 0x606050 lights the shady side of a street by the blue sky above and dims what hangs over it. */
+void  g3d_ambient_sky(u32 up, u32 down);
+/* How wet the world is, 0 dry .. 1 after a downpour (GPU): what faces up mirrors the sky, in pools where the
+ * ground dips, as a textured surface's sheen (its texture's alpha, see Mesh) shows it. */
+void  g3d_wet(f32 wet);
+/* A grain laid over textured surfaces near the eye, in the world's own place so it never swims: what faces up
+ * takes the image's red, a wall its green, each 0x80 meaning as it is (darker below, lighter above); one repeat
+ * every `metres`, a coarser copy across it so it never shows its tiling, gone by ~45 m (GPU, MAT_PLAIN).
+ * Asphalt's stones and a plaster's grain where a texture of the whole facade or street is too coarse. 0: none. */
+void  g3d_detail(Image *grain, f32 metres);
+extern Image *g3d_detail_img;                        /* (engine) the grain the GPU binds */
+/* The frame's grade, as a film's (GPU, the world only: the sky and the 2D as they are): contrast 0 none .. 1 an S
+ * through the mid-tones; saturation 1 as it is, lower greyer; warmth 0 none, + the light warm and the shade cool,
+ * - all cooler (a night's). All 0, 1, 0: off (the default). */
+void  g3d_grade(f32 contrast, f32 saturation, f32 warmth);
+/* Air between the eye and what is far (GPU): it fades toward the fog's colour by 1 - e^(-km * per_km), never past
+ * `most`, over the linear fog (g3d_fog) - the town's blocks a kilometre off a little blue, the hills paler. 0: none. */
+void  g3d_haze(f32 per_km, f32 most);
+/* Mesh textures' alpha read as a sheen (see Mesh; GPU): off by default, so a texture painted with rgb() (alpha 0)
+ * stays matte. On, every texel of every mesh texture must give its alpha: 0xFF000000 | colour for matte. */
+void  g3d_sheen(int on);
 /* what paint, glass and chrome mirror (OpenGL ES): 0 the street - sky, a town's roofline, the road; 1 a studio -
  * a dark room, strips of light overhead (a showroom) */
 void  g3d_env(int studio);
@@ -429,7 +454,12 @@ typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4]
                  f32 fbank[G3D_FOG_BANKS][4], fbramp[4];   /* fog banks: x0, z0, x1, z1; the ramp */
                  f32 fogt[4];                            /* the fog's colour at the screen's top, w: where its own begins */
                  f32 lg[4];                              /* the light grid: half its width (m), 1 / a cell, cells a side, lights */
-                 f32 hdr[4]; } GpuParams;                /* exposure, emissive, bloom, on (the GPU's own say) */
+                 f32 hdr[4];                             /* exposure, emissive, bloom, on (the GPU's own say) */
+                 f32 amb_up[4], amb_dn[4];               /* the ambient light from overhead and from below (1: as given);
+                                                            amb_up.w: how wet the ground is (g3d_wet); amb_dn.w:
+                                                            the grain's metres a repeat (g3d_detail; 0 none) */
+                 f32 grade[4], haze[4]; } GpuParams;     /* g3d_grade: contrast, saturation, warmth, 1 on; g3d_haze: per metre,
+                                                            most; haze.z: 1 g3d_sheen on */
 /* the frame's lights by cell of a grid round the eye: lights as 3 float4 each (view space: place, reach; the way
  * it points, cos outer (< -1.5: all round); colour times strength, cos inner); per cell its first index and count */
 typedef struct { const f32 *lights; int nlights; const u32 *cells; int ncells; const u32 *idx; int nidx; } GpuLightGrid;

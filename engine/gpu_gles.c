@@ -194,7 +194,7 @@ enum { GL_TRIANGLES = 4, GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x40
     "  highp vec4 vi0; highp vec4 vi1; highp vec4 vi2; highp vec4 lightw;\n" \
     "  highp vec4 sr[2]; highp vec4 su[2]; highp vec4 sf[2]; highp vec4 sc[2]; highp vec4 sunc; highp vec4 skyz; highp vec4 skyh;\n" \
     "  highp vec4 nl; highp vec4 lp[24]; highp vec4 ld[24]; highp vec4 lc[24]; highp vec4 fbank[6]; highp vec4 fbramp;\n" \
-    "  highp vec4 fogt; highp vec4 lg; highp vec4 hdr;\n" \
+    "  highp vec4 fogt; highp vec4 lg; highp vec4 hdr; highp vec4 amb_up; highp vec4 amb_dn; highp vec4 grd; highp vec4 haze;\n" \
     /* ours, worked out once a frame instead of once a pixel: the far cascade's place from the near one's \
        (a scale and a shift; shk.w: a fog bank is on), the way to the sun in view space */ \
     "  highp vec4 shk; highp vec4 sho; highp vec4 sunv; };\n"
@@ -279,7 +279,7 @@ static const char vs3d_src[] =
     "out vec3 v_wpos; out vec3 v_wn; out vec2 v_wave;\n"
     "#else\n"
     "out mediump vec3 v_base; out mediump vec3 v_diffc; out mediump vec3 v_alb; out vec2 v_uv; flat out vec4 v_rect;\n"
-    "out vec2 v_wxz; out vec3 v_vn; flat out vec2 v_flag; flat out uint v_lmask;\n"
+    "out vec2 v_wxz; out float v_wy; out vec3 v_vn; flat out vec2 v_flag; flat out uint v_lmask;\n"
     "#endif\n"
     "void main() { vec3 pos = a_pos, wpos = a_pos + i_wd.xyz;\n"
     "#ifdef WATER\n"
@@ -301,10 +301,12 @@ static const char vs3d_src[] =
     "  vec3 nrm = a_nrm.xyz, col = a_col.rgb * i_tint.rgb; float mat = i_wd.w;\n"
     "  float dl = max(dot(nrm, i_lt.xyz), 0.0) * (256.0 - ambient) * sun;\n"
     "  bool unlit = mat > 0.5 && mat < 2.5;\n"
-    "  v_base = unlit ? col : col * ambient / 256.0; v_diffc = unlit ? vec3(0.0) : col * dl * sunc.rgb / 256.0;\n"
     "  vec3 vn = vec3(dot(i_r0.xyz, nrm), dot(i_r1.xyz, nrm), dot(i_r2.xyz, nrm));\n"
     "  v_vn = vn * inversesqrt(max(dot(vn, vn), 1e-8)); v_alb = unlit ? vec3(0.0) : col;\n"
-    "  v_lmask = uint(i_tint.w); v_wxz = wpos.xz;\n"
+    /* the ambient by the way it faces: the sky's from above, the ground's from below */
+    "  vec3 hemi = mix(amb_dn.rgb, amb_up.rgb, clamp(dot(vi1.xyz, v_vn) * 0.5 + 0.5, 0.0, 1.0));\n"
+    "  v_base = unlit ? col : col * hemi * ambient / 256.0; v_diffc = unlit ? vec3(0.0) : col * dl * sunc.rgb / 256.0;\n"
+    "  v_lmask = uint(i_tint.w); v_wxz = wpos.xz; v_wy = wpos.y;\n"
     "  vec4 s = vec4(i_sc.xyz, 1.0);\n"
     "  v_uv = vec2(a_uv.x * s[int(a_ax & 3u)], a_uv.y * s[int((a_ax >> 2u) & 3u)]);\n"
     "  v_flag = vec2((i_lt.w > 0.5 && (a_ax & 16u) == 0u) ? 1.0 : 0.0, mat);\n"
@@ -339,7 +341,16 @@ static const char fs3d_src[] =
     "      bank = max(bank, min(min(w.x - r.x, r.z - w.x), min(w.y - r.y, r.w - w.y))); }\n"
     "    bank = clamp(bank / fbramp.x, 0.0, 1.0) * clamp((v_vpos.z - 60.0) / 160.0, 0.0, 1.0); }\n"
     "  vec3 fc = fogt.w > 0.0 ? mix(fogt.rgb, fog_color.rgb, clamp(gl_FragCoord.y * inv_size.y / fogt.w, 0.0, 1.0)) : fog_color.rgb;\n"
-    "  return vec4(mix(c, fc * alpha, max(clamp((v_vpos.z - fog_s) / (fog_e - fog_s), 0.0, 1.0), bank)), alpha); }\n"
+    "  float air = haze.x > 0.0 ? min(1.0 - exp(-max(v_vpos.z, 0.0) * haze.x), haze.y) : 0.0;\n"
+    "  return vec4(mix(c, fc * alpha, max(max(clamp((v_vpos.z - fog_s) / (fog_e - fog_s), 0.0, 1.0), air), bank)), alpha); }\n"
+    /* the grade, as a film's: greyer by grd.y, an S through the mid-tones by grd.x, the light warmed and the
+       shade cooled by grd.z (cooler all through below 0); before the fog, so the far meets the sky as it is */
+    "vec3 graded(vec3 c) { if (grd.w < 0.5) return c;\n"
+    "  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
+    "  vec3 g = clamp(mix(vec3(l), c, grd.y), 0.0, 1.0);\n"
+    "  g = mix(g, g * g * (3.0 - 2.0 * g), grd.x);\n"
+    "  float hi = smoothstep(0.12, 0.8, l), w = grd.z;\n"
+    "  return g * mix(vec3(1.0 - 0.02 * w, 1.0 - 0.004 * w, 1.0 + 0.03 * w), vec3(1.0 + 0.05 * w, 1.0 + 0.012 * w, 1.0 - 0.06 * w), w > 0.0 ? hi : 1.0); }\n"
     "#ifdef WATER\n"
     /* The sea, lit as water is: what comes up out of it - the Black Sea's dark green-blue, the sand under the
        shallows dimmed by the water - lit by the sun and the sky; the sky mirrored as Fresnel's law gives; the
@@ -385,11 +396,11 @@ static const char fs3d_src[] =
     "    foam = clamp(lines + swash + caps * 0.8, 0.0, 1.0); }\n"
     "  float diff = amb + clamp(dot(nw, Lw), 0.0, 1.0) * (1.0 - amb) * sun * (0.35 + 0.65 * sh);\n"
     "  c = mix(c, vec3(0.9, 0.93, 0.95) * (0.3 + 0.7 * diff) * day, foam * 0.9);\n"
-    "  o = fogged(c, 1.0, p); }\n"
+    "  o = fogged(graded(c), 1.0, p); }\n"
     "#else\n"
     "in mediump vec3 v_base; in mediump vec3 v_diffc; in mediump vec3 v_alb; in vec2 v_uv; flat in vec4 v_rect;\n"
-    "in vec2 v_wxz; in vec3 v_vn; flat in vec2 v_flag; flat in uint v_lmask;\n"
-    "uniform mediump sampler2D meshtex;\n"
+    "in vec2 v_wxz; in float v_wy; in vec3 v_vn; flat in vec2 v_flag; flat in uint v_lmask;\n"
+    "uniform mediump sampler2D meshtex; uniform mediump sampler2D detailtex;\n"
     /* the frame's own lights (headlamps, lamps): spots and points, fading out to their reach; only those the
        instance's mask names */
     "#ifdef LIGHTS\n"
@@ -435,7 +446,10 @@ static const char fs3d_src[] =
     "    s += lc[i].rgb * att * pow(clamp(dot(n, normalize(L + Vd)), 0.0, 1.0), pw); }\n"
     "  return s; }\n"
     "#endif\n"
-    "void main() { float mat = v_flag.y, sh = 1.0;\n"
+    "float hash_s(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
+    "float vnoise_s(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n"
+    "  return mix(mix(hash_s(i), hash_s(i + vec2(1.0, 0.0)), f.x), mix(hash_s(i + vec2(0.0, 1.0)), hash_s(i + 1.0), f.x), f.y); }\n"
+    "void main() { float mat = v_flag.y, sh = 1.0, sheen = 0.0;\n"
     "#ifdef SHADOWS\n"
     "  if (mat < 1.5 || mat > 2.5) sh = sun_share();\n"
     "#endif\n"
@@ -455,8 +469,33 @@ static const char fs3d_src[] =
     "      h = min(h, v_rect.zw * 0.25);\n"
     "      uv = v_rect.xy + clamp(fract(v_uv) * v_rect.zw, h, v_rect.zw - h);\n"
     "    }\n"
-    "    c *= textureGrad(meshtex, uv, gx, gy).bgr;\n"
+    "    vec4 tx = textureGrad(meshtex, uv, gx, gy);\n"
+    "    c *= tx.bgr; if (mat < 0.5 && haze.z > 0.5) sheen = 1.0 - tx.a;\n"
+    /* the grain near the eye, where the world puts it: the ground's (red) on what faces up, a wall's (green)
+       along a wall; a coarser copy across it; faded out with distance, and off glass */
+    "    if (amb_dn.w > 0.0 && mat < 0.5) {\n"
+    "      vec3 n = normalize(v_vn), nw = vec3(dot(vi0.xyz, n), dot(vi1.xyz, n), dot(vi2.xyz, n));\n"
+    "      float wall = abs(nw.y) > 0.7 ? 0.0 : 1.0; vec2 h = nw.xz * inversesqrt(max(dot(nw.xz, nw.xz), 1e-6));\n"
+    "      vec2 q = mix(v_wxz, vec2(dot(v_wxz, vec2(-h.y, h.x)), v_wy), wall) / amb_dn.w;\n"
+    "      vec2 qx = dFdx(q), qy = dFdy(q), q2 = q * 0.229 + 0.31;\n"
+    "      vec2 d1 = textureGrad(detailtex, q, qx, qy).bg, d2 = textureGrad(detailtex, q2, qx * 0.229, qy * 0.229).bg;\n"   /* (blue first in memory) */
+    "      float g = mix(d1.x, d1.y, wall) - 0.5 + (mix(d2.x, d2.y, wall) - 0.5) * 0.6;\n"
+    "      c *= 1.0 + g * mix(0.6, 0.34, wall) * (1.0 - smoothstep(5.0, 45.0, v_vpos.z)) * (1.0 - sheen); }\n"
     "  }\n"
+    /* a texel's sheen (its alpha below one): the world mirrored as Fresnel's law gives, sharper the
+       stronger; the sun's glint. Wet ground: darker, and mirrors in pools where the noise dips. */
+    "  if (mat < 0.5 && (sheen > 0.003 || amb_up.w > 0.0)) {\n"
+    "    vec3 n = normalize(v_vn), Vd = normalize(-v_vpos);\n"
+    "    if (amb_up.w > 0.0 && dot(vi1.xyz, n) > 0.6) {\n"
+    "      float p = vnoise_s(v_wxz * 0.21) * 0.65 + vnoise_s(v_wxz * 0.83 + 7.0) * 0.35;\n"
+    "      float wk = amb_up.w * (0.3 + 0.7 * smoothstep(0.62 - 0.22 * amb_up.w, 0.7 - 0.2 * amb_up.w, 1.0 - p));\n"
+    "      c *= 1.0 - 0.35 * wk; sheen = max(sheen, wk * 0.92); }\n"
+    "    if (sheen > 0.003) {\n"
+    "      float nv = clamp(dot(n, Vd), 0.0, 1.0), R = sheen * (0.08 + 0.92 * pow(1.0 - nv, 4.0));\n"
+    "      vec3 Rv = reflect(-Vd, n), Rw = vec3(dot(vi0.xyz, Rv), dot(vi1.xyz, Rv), dot(vi2.xyz, Rv));\n"
+    "      float nh = clamp(dot(n, normalize(sunv.xyz + Vd)), 0.0, 1.0);\n"
+    "      c = c * (1.0 - R) + env_at(Rw, (1.0 - sheen) * 0.3) * R;\n"
+    "      c += sunc.rgb * pow(nh, mix(40.0, 900.0, sheen * sheen)) * sheen * mix(0.25, 3.0, sheen) * sun * sh; } }\n"
     "  float alpha = 1.0;\n"
     "  if (mat > 2.5) {\n"                           /* what shines: the same few vectors for every kind */
     "    vec3 n = normalize(v_vn), Vd = normalize(-v_vpos), L = sunv.xyz;\n"
@@ -486,6 +525,7 @@ static const char fs3d_src[] =
     "    } else if (mat < 7.5) { c = alb; alpha = 0.0; }\n"   /* glow: its colour added to what is behind */
     "    else { c = vec3(0.0); alpha = alb.r; }\n"   /* shade: what is behind, darkened */
     "  }\n"
+    "  if (mat < 6.5) c = graded(c);\n"
     "  o = fogged(c, alpha, v_wxz); }\n"
     "#endif\n"
     "#endif\n";
@@ -520,7 +560,7 @@ static int es31, revz, has_aniso, has_ms_tex, max_tex, msaa_best = 1;
 static f32 max_aniso;
 static char gpu_name[128];
 
-enum { U_ATLAS, U_SCREEN, U_MESH, U_SHADOW, U_ATLAS_LIN, U_BLIT, U_WORK };   /* texture units; U_WORK: for making textures */
+enum { U_ATLAS, U_SCREEN, U_MESH, U_SHADOW, U_ATLAS_LIN, U_BLIT, U_WORK, U_DETAIL };   /* texture units; U_WORK: for making textures */
 enum { P_2D, P_BLIT, P_SHADOW, P_WATER, P_WATER_S, P_3D, P_3D_S, P_3D_L, P_3D_SL, PROGRAMS };
 /* every OpenGL name we hold: forgotten together when the context is lost */
 static struct {
@@ -721,8 +761,8 @@ static u32 program(const char *defs, const char *vs, const char *fs) {
     u32 block = glGetUniformBlockIndex(p, "P");
     if (block != 0xFFFFFFFFu) glUniformBlockBinding(p, block, 0);
     use_program(p);                                  /* its textures' units, said once */
-    static const char *const smp[] = {"atlas", "screen", "meshtex", "shadowmap", "atlas_lin", "src"};
-    for (int i = 0; i < 6; i++) {
+    static const char *const smp[] = {"atlas", "screen", "meshtex", "shadowmap", "atlas_lin", "src", "work", "detailtex"};
+    for (int i = 0; i < 8; i++) {
         i32 at = glGetUniformLocation(p, smp[i]);
         if (at >= 0) glUniform1i(at, i);
     }
@@ -1047,6 +1087,7 @@ static void frame_target(const GpuQuadVertex *v, int n) {
     ms_valid = ms_on;
 }
 
+static u32 mesh_texture(Image *img);
 void gpu_frame(int w, int h, const GpuParams *p) {
     if (!egl_ctx) return;
     upload_deferred_last = upload_deferred;
@@ -1065,6 +1106,7 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     frame_h = h;
     gpu_draw_calls = draws_now;                      /* the frame before's */
     draws_now = 0;
+    if (g3d_detail_img) { u32 dt = mesh_texture(g3d_detail_img); if (dt) tex_at(U_DETAIL, dt); }   /* the grain (g3d_detail) */
     struct { GpuParams p; f32 shk[4], sho[4], sunv[4]; } u;
     u.p = *p;
     u.p.hdr[0] = u.p.hdr[1] = 1;                     /* clipped at white */

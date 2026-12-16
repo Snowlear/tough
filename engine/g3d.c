@@ -118,6 +118,18 @@ void g3d_ambient(int a) { ambient = clamp64(a, 0, 256); }
 void g3d_sun(i64 strength) { sun_k = clamp64(strength, 0, FX); }
 static u32 sky_sun = 0xFFFFFF, sky_zen = 0, sky_hor = 0;
 void g3d_sky(u32 sun_color, u32 zenith, u32 horizon) { sky_sun = sun_color; sky_zen = zenith; sky_hor = horizon; }
+static u32 amb_up = 0x808080, amb_dn = 0x808080;
+static f32 wet_k;
+void g3d_ambient_sky(u32 up, u32 down) { amb_up = up; amb_dn = down; }
+void g3d_wet(f32 wet) { wet_k = wet < 0 ? 0 : wet > 1 ? 1 : wet; }
+Image *g3d_detail_img;
+static f32 detail_m;
+void g3d_detail(Image *grain, f32 metres) { g3d_detail_img = metres > 0 ? grain : 0; detail_m = grain ? metres : 0; }
+static f32 grade_k[3] = {0, 1, 0}, haze_k[2];
+void g3d_grade(f32 contrast, f32 saturation, f32 warmth) { grade_k[0] = contrast; grade_k[1] = saturation; grade_k[2] = warmth; }
+void g3d_haze(f32 per_km, f32 most) { haze_k[0] = per_km > 0 ? per_km / 1000 : 0; haze_k[1] = most; }
+static int sheen_on;
+void g3d_sheen(int on) { sheen_on = on != 0; }
 static int env_studio;
 void g3d_env(int studio) { env_studio = studio; }
 static int shadows_on;
@@ -533,6 +545,14 @@ void g3d_gpu_params(GpuParams *p) {
     p->fogt[2] = (f32)(fog_top & 255) / 255;
     p->fogt[3] = fog_hy;
     p->hdr[0] = exposure_k; p->hdr[1] = emissive_k; p->hdr[2] = tough_bloom ? 0.6f : 0; p->hdr[3] = tough_hdr > 0 ? 1.0f : 0;
+    for (int k = 0; k < 3; k++) {                         /* 0x80: 1, as g3d_ambient gives it */
+        p->amb_up[k] = (f32)(amb_up >> (16 - 8 * k) & 255) / 128;
+        p->amb_dn[k] = (f32)(amb_dn >> (16 - 8 * k) & 255) / 128;
+    }
+    p->amb_up[3] = wet_k; p->amb_dn[3] = g3d_detail_img ? detail_m : 0;
+    for (int k = 0; k < 3; k++) p->grade[k] = grade_k[k];
+    p->grade[3] = grade_k[0] != 0 || grade_k[1] != 1 || grade_k[2] != 0 ? 1.0f : 0;
+    p->haze[0] = haze_k[0]; p->haze[1] = haze_k[1]; p->haze[2] = sheen_on ? 1.0f : 0; p->haze[3] = 0;
     p->time = ((f32)tough_ticks + (f32)tough_alpha / FX) / 60.0f;       /* seconds, smooth between steps */
     p->sun = (f32)sun_k / FX;
     /* the camera's rotation back to the world: the columns of the view rotation */

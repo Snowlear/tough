@@ -28,7 +28,8 @@ static const char shader_src[] =
     "  float time; float sun; float shadows; float stexel; float4 vi0; float4 vi1; float4 vi2; float4 lightw;\n"
     "  float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; float4 sunc; float4 skyz; float4 skyh;\n"
     "  float4 nl; float4 lp[" STR(G3D_LIGHTS) "]; float4 ld[" STR(G3D_LIGHTS) "]; float4 lc[" STR(G3D_LIGHTS) "];\n"
-    "  float4 fbank[" STR(G3D_FOG_BANKS) "]; float4 fbramp; };\n"
+    "  float4 fbank[" STR(G3D_FOG_BANKS) "]; float4 fbramp; float4 fogt; float4 lg; float4 hdr;\n"
+    "  float4 amb_up; float4 amb_dn; float4 grd; float4 haze; };\n"
     "constexpr sampler pt(filter::nearest, address::clamp_to_edge);\n"
     "constexpr sampler lin2(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
     "constexpr sampler aniso(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));\n"
@@ -121,9 +122,11 @@ static const char shader_src[] =
     "  float3 col = unpack_unorm4x8_to_float(m.col).rgb * it.tint.rgb;\n"
     "  float dl = max(dot(nrm, it.lt.xyz), 0.0) * (256.0 - P.ambient) * P.sun;\n"
     "  bool unlit = it.wd.w > 0.5 && it.wd.w < 2.5;\n"
-    "  o.base = unlit ? col : col * P.ambient / 256.0; o.diffc = unlit ? float3(0.0) : col * dl * P.sunc.rgb / 256.0;\n"
     "  float3 vn = float3(dot(it.r0.xyz, nrm), dot(it.r1.xyz, nrm), dot(it.r2.xyz, nrm));\n"
     "  o.vn = vn * rsqrt(max(dot(vn, vn), 1e-8)); o.alb = unlit ? float3(0.0) : col;\n"
+    /* the ambient by the way it faces: the sky's from above, the ground's from below (g3d_ambient_sky) */
+    "  float3 hemi = mix(P.amb_dn.rgb, P.amb_up.rgb, saturate(dot(P.vi1.xyz, o.vn) * 0.5 + 0.5));\n"
+    "  o.base = unlit ? col : col * hemi * P.ambient / 256.0; o.diffc = unlit ? float3(0.0) : col * dl * P.sunc.rgb / 256.0;\n"
     "  o.lmask = uint(it.tint.w);\n"
     "  o.fog = vp.z;\n"
     "  float4 s = float4(it.scl.xyz, 1.0);\n"
@@ -198,9 +201,18 @@ static const char shader_src[] =
     "    float spot = P.ld[i].w < -1.5 ? 1.0 : smoothstep(P.ld[i].w, P.lc[i].w, dot(-L, P.ld[i].xyz));\n"
     "    s += P.lc[i].rgb * att * spot * saturate(dot(n, L) * 0.5 + 0.5); }\n"
     "  return s; }\n"
+    /* the grade, as a film's (g3d_grade): greyer by grd.y, an S through the mid-tones by grd.x, the light warmed
+       and the shade cooled by grd.z (cooler all through below 0) */
+    "float3 graded(constant Params &P, float3 c) { if (P.grd.w < 0.5) return c;\n"
+    "  float l = dot(c, float3(0.2126, 0.7152, 0.0722));\n"
+    "  float3 g = mix(float3(l), c, P.grd.y), q = saturate(g), over = max(g - 1.0, float3(0.0));\n"
+    "  g = mix(q, q * q * (3.0 - 2.0 * q), P.grd.x) + over;\n"
+    "  float hi = smoothstep(0.12, 0.8, l), w = P.grd.z;\n"
+    "  return g * mix(float3(1.0 - 0.02 * w, 1.0 - 0.004 * w, 1.0 + 0.03 * w), float3(1.0 + 0.05 * w, 1.0 + 0.012 * w, 1.0 - 0.06 * w), w > 0.0 ? hi : 1.0); }\n"
     "fragment float4 ps3d(MO v [[stage_in]], constant Params &P [[buffer(0)]], texture2d<float> meshtex [[texture(2)]],\n"
-    "  depth2d<float> shadowmap [[texture(3)]], texture2d<float> scene [[texture(4)]], texture2d<float> sdepth [[texture(5)]]) {\n"
-    "  float sh = 1.0;\n"
+    "  depth2d<float> shadowmap [[texture(3)]], texture2d<float> scene [[texture(4)]], texture2d<float> sdepth [[texture(5)]],\n"
+    "  texture2d<float> detailtex [[texture(8)]]) {\n"
+    "  float sh = 1.0, sheen = 0.0;\n"
     "  if (P.shadows > 0.5 && (v.mat < 1.5 || v.mat > 2.5))\n"
     "    sh = abs(v.ls0.x) < 0.96 && abs(v.ls0.y) < 0.96 ? shadow_at(P, shadowmap, v.ls0, 0.0) : shadow_at(P, shadowmap, v.ls1, 1.0);\n"
     "  float3 c = v.base + v.diffc * sh;\n"
@@ -221,8 +233,35 @@ static const char shader_src[] =
     "      h = min(h, v.rect.zw * 0.25);\n"
     "      uv = v.rect.xy + clamp(fract(v.uv) * v.rect.zw, h, v.rect.zw - h);\n"
     "    }\n"
-    "    c *= meshtex.sample(aniso, uv, gradient2d(gx, gy)).rgb;\n"
+    "    float4 tx = meshtex.sample(aniso, uv, gradient2d(gx, gy));\n"
+    "    c *= tx.rgb; if (v.mat < 0.5 && P.haze.z > 0.5) sheen = 1.0 - tx.a;\n"
+    /* the grain near the eye, where the world puts it: the ground's (red) on what faces up, a wall's (green)
+       along a wall; a coarser copy across it; faded out with distance, and off glass */
+    "    if (P.amb_dn.w > 0.0 && v.mat < 0.5) {\n"
+    "      float3 n = normalize(v.vn), nw = float3(dot(P.vi0.xyz, n), dot(P.vi1.xyz, n), dot(P.vi2.xyz, n));\n"
+    "      float wall = abs(nw.y) > 0.7 ? 0.0 : 1.0; float2 hd = nw.xz * rsqrt(max(dot(nw.xz, nw.xz), 1e-6));\n"
+    "      float2 q = mix(v.wpos.xz, float2(dot(v.wpos.xz, float2(-hd.y, hd.x)), v.wpos.y), wall) / P.amb_dn.w;\n"
+    "      float2 qx = dfdx(q), qy = dfdy(q), q2 = q * 0.229 + 0.31;\n"
+    "      float2 d1 = detailtex.sample(aniso, q, gradient2d(qx, qy)).rg, d2 = detailtex.sample(aniso, q2, gradient2d(qx * 0.229, qy * 0.229)).rg;\n"
+    "      float g = mix(d1.x, d1.y, wall) - 0.5 + (mix(d2.x, d2.y, wall) - 0.5) * 0.6;\n"
+    "      c *= 1.0 + g * mix(0.6, 0.34, wall) * (1.0 - smoothstep(5.0, 45.0, v.vpos.z)) * (1.0 - sheen); }\n"
     "  }}\n"
+    /* a texel's sheen (its alpha below one): the sky mirrored as Fresnel's law gives, sharper the stronger; the
+       sun's glint. Wet ground: darker, and mirrors in pools where the noise dips (g3d_wet). */
+    "  if (v.mat < 0.5 && (sheen > 0.003 || P.amb_up.w > 0.0)) {\n"
+    "    float3 n = normalize(v.vn), Vd = normalize(-v.vpos);\n"
+    "    if (P.amb_up.w > 0.0 && dot(P.vi1.xyz, n) > 0.6) {\n"
+    "      float pn = vnoise2(v.wpos.xz * 0.21) * 0.65 + vnoise2(v.wpos.xz * 0.83 + 7.0) * 0.35;\n"
+    "      float wk = P.amb_up.w * (0.3 + 0.7 * smoothstep(0.62 - 0.22 * P.amb_up.w, 0.7 - 0.2 * P.amb_up.w, 1.0 - pn));\n"
+    "      c *= 1.0 - 0.35 * wk; sheen = max(sheen, wk * 0.92); }\n"
+    "    if (sheen > 0.003) {\n"
+    "      float3 V0 = float3(P.vi0.x, P.vi1.x, P.vi2.x), V1 = float3(P.vi0.y, P.vi1.y, P.vi2.y), V2 = float3(P.vi0.z, P.vi1.z, P.vi2.z);\n"
+    "      float3 L = normalize(float3(dot(V0, P.lightw.xyz), dot(V1, P.lightw.xyz), dot(V2, P.lightw.xyz)));\n"
+    "      float nv = saturate(dot(n, Vd)), R = sheen * (0.08 + 0.92 * pow(1.0 - nv, 4.0));\n"
+    "      float3 Rv = reflect(-Vd, n), Rw = float3(dot(P.vi0.xyz, Rv), dot(P.vi1.xyz, Rv), dot(P.vi2.xyz, Rv));\n"
+    "      float nh = saturate(dot(n, normalize(L + Vd))), day = saturate(P.ambient / 190.0 + P.sun * 0.25);\n"
+    "      c = c * (1.0 - R) + sky_at(P, Rw) * day * R;\n"
+    "      c += P.sunc.rgb * pow(nh, mix(40.0, 900.0, sheen * sheen)) * sheen * mix(0.25, 3.0, sheen) * P.sun * sh; } }\n"
     "  if (v.mat > 4.5) {\n"                         /* metallic and pearl paint: flakes under a clear coat */
     "    float3 V0 = float3(P.vi0.x, P.vi1.x, P.vi2.x), V1 = float3(P.vi0.y, P.vi1.y, P.vi2.y), V2 = float3(P.vi0.z, P.vi1.z, P.vi2.z);\n"
     "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos);\n"
@@ -260,11 +299,13 @@ static const char shader_src[] =
     "    c = c * (0.34 + 0.55 * dk) + sky * (0.05 + 0.85 * F) + P.sunc.rgb * pow(nh, 600.0) * 4.0 * P.sun * sh;\n"
     "  }\n"
     "  if (v.mat > 6.5) { c = v.mat > 7.5 ? float3(0.0) : v.alb; alpha = 0.0; }\n"   /* glow: its colour added to what is behind */
+    "  else c = graded(P, c);\n"
     "  float bank = 0.0;\n"                          /* the fog banks: how deep in one, thin near the eye */
     "  for (int b = 0; b < " STR(G3D_FOG_BANKS) "; b++) { float4 r = P.fbank[b];\n"
     "    bank = max(bank, min(min(v.wpos.x - r.x, r.z - v.wpos.x), min(v.wpos.z - r.y, r.w - v.wpos.z))); }\n"
     "  bank = saturate(bank / P.fbramp.x) * saturate((v.fog - 60.0) / 160.0);\n"
-    "  return float4(mix(c, P.fog_color.rgb * alpha, max(saturate((v.fog - P.fog_s) / (P.fog_e - P.fog_s)), bank)), alpha); }\n"
+    "  float air = P.haze.x > 0.0 ? min(1.0 - exp(-max(v.fog, 0.0) * P.haze.x), P.haze.y) : 0.0;\n"   /* the air between (g3d_haze) */
+    "  return float4(mix(c, P.fog_color.rgb * alpha, max(max(saturate((v.fog - P.fog_s) / (P.fog_e - P.fog_s)), air), bank)), alpha); }\n"
     /* full-screen passes: the frame stretched to the window, the depth cleared, the frame copied for the sea */
     "struct BO { float4 pos [[position]]; float2 uv; };\n"
     "vertex BO vsblit(uint id [[vertex_id]]) { BO o; float2 uv = float2(float((id << 1) & 2u), float(id & 2u)); o.uv = uv;\n"
@@ -601,6 +642,7 @@ static void ensure_target(int w, int h) {
 }
 
 /* the frame's render encoder: into the 4x target (or the plain one), its depth kept between passes */
+static id mesh_texture(Image *img);
 static void frame_pass(int clear_depth) {
     if (pass == 1) return;
     end_encoder();
@@ -630,6 +672,8 @@ static void frame_pass(int clear_depth) {
     O(void, id, u64)(enc, S("setFragmentTexture:atIndex:"), shadow_tex ? shadow_tex : dummy_depth, 3);
     O(void, id, u64)(enc, S("setFragmentTexture:atIndex:"), water_pass ? scene_tex : dummy_tex, 4);
     O(void, id, u64)(enc, S("setFragmentTexture:atIndex:"), water_pass ? rdepth_tex : dummy_tex, 5);
+    id dt = g3d_detail_img ? mesh_texture(g3d_detail_img) : 0;                 /* the grain (g3d_detail) */
+    O(void, id, u64)(enc, S("setFragmentTexture:atIndex:"), dt ? dt : dummy_tex, 8);
     scr_dirty = 1;
     bound_tex = dummy_tex;
 }

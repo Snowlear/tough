@@ -71,7 +71,8 @@ static const char shader_src[] =
     "                           float ambient; float4 fog_color; float time; float sun; float shadows; float stexel;\n"
     "                           float4 vi0; float4 vi1; float4 vi2; float4 lightw;\n"
     "                           float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; float4 sunc; float4 skyz; float4 skyh;\n"
-    "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; float4 fbank[6]; float4 fbramp; float4 fogt; float4 lg; float4 hdr; };\n"
+    "                           float4 nl; float4 lp[24]; float4 ld[24]; float4 lc[24]; float4 fbank[6]; float4 fbramp; float4 fogt; float4 lg; float4 hdr;\n"
+    "                           float4 amb_up; float4 amb_dn; float4 grd; float4 haze; };\n"
     "Texture2D atlas : register(t0);\n"
     "Texture2D screen : register(t1);\n"
     "SamplerState pt : register(s0);\n"
@@ -111,6 +112,7 @@ static const char shader_src[] =
        blend into their neighbours. */
     "Texture2D meshtex : register(t2);\n"
     "SamplerState aniso : register(s1);\n"
+    "Texture2D detailtex : register(t7);\n"     /* the grain (g3d_detail): red for the ground, green for walls */
     "struct MV { float3 pos : POSITION; float3 nrm : NORMAL; float4 col : COLOR; float2 uv : TEXCOORD0; uint ax : AXES;\n"
     "            float4 r0 : INST0; float4 r1 : INST1; float4 r2 : INST2; float4 lt : INST3; float4 tint : INST4;\n"
     "            float4 sc : INST5; float4 wd : INST6; };\n"
@@ -161,9 +163,11 @@ static const char shader_src[] =
     "  o.vpos = vp; o.wn = wn; o.ls0 = to_light(vp, 0); o.ls1 = to_light(vp, 1);\n"
     "  float3 col = v.col.rgb * v.tint.rgb; float dl = max(dot(v.nrm, v.lt.xyz), 0) * (256 - ambient) * sun;\n"
     "  bool unlit = v.wd.w > 0.5 && v.wd.w < 2.5;\n"
-    "  o.base = unlit ? col : col * ambient / 256; o.diffc = unlit ? float3(0, 0, 0) : col * dl * sunc.rgb / 256;\n"
     "  float3 vn = float3(dot(v.r0.xyz, v.nrm), dot(v.r1.xyz, v.nrm), dot(v.r2.xyz, v.nrm));\n"
     "  o.vn = vn * rsqrt(max(dot(vn, vn), 1e-8)); o.alb = unlit ? float3(0, 0, 0) : col;\n"
+    /* the ambient by the way it faces: the sky's from above, the ground's from below (g3d_ambient_sky) */
+    "  float3 hemi = lerp(amb_dn.rgb, amb_up.rgb, saturate(dot(vi1.xyz, o.vn) * 0.5 + 0.5));\n"
+    "  o.base = unlit ? col : col * hemi * ambient / 256; o.diffc = unlit ? float3(0, 0, 0) : col * dl * sunc.rgb / 256;\n"
     "  o.lmask = (uint)v.tint.w;\n"
     "  o.fog = vp.z;\n"                               /* depth; fog per pixel, right on big triangles too */
     "  float4 s = float4(v.sc.xyz, 1);\n"
@@ -259,7 +263,15 @@ static const char shader_src[] =
     "    float q = r2 * 0.0625, spot = b.w < -1.5 ? 1 : smoothstep(b.w, c.w, dot(-L, b.xyz));\n"
     "    s += c.rgb * (w * q / (dd + q)) * spot * saturate((dot(n, L) + 0.35) / 1.35); }\n"
     "  return s; }\n"
-    "float4 ps3d(MO v) : SV_Target { float sh = 1;\n"
+    /* the grade, as a film's (g3d_grade): greyer by grd.y, an S through the mid-tones by grd.x, the light warmed and
+       the shade cooled by grd.z (cooler all through below 0); light beyond white kept as it is */
+    "float3 graded(float3 c) { if (grd.w < 0.5) return c;\n"
+    "  float l = dot(c, float3(0.2126, 0.7152, 0.0722));\n"
+    "  float3 g = lerp(float3(l, l, l), c, grd.y), q = saturate(g), over = max(g - 1, 0);\n"
+    "  g = lerp(q, q * q * (3 - 2 * q), grd.x) + over;\n"
+    "  float hi = smoothstep(0.12, 0.8, l), w = grd.z;\n"
+    "  return g * lerp(float3(1 - 0.02 * w, 1 - 0.004 * w, 1 + 0.03 * w), float3(1 + 0.05 * w, 1 + 0.012 * w, 1 - 0.06 * w), w > 0 ? hi : 1); }\n"
+    "float4 ps3d(MO v) : SV_Target { float sh = 1, sheen = 0;\n"
     "  if (shadows > 0.5 && (v.mat < 1.5 || v.mat > 2.5))\n"
     "    sh = abs(v.ls0.x) < 0.96 && abs(v.ls0.y) < 0.96 ? shadow_at(v.ls0, 0) : shadow_at(v.ls1, 1);\n"
     "  float3 c = v.base + v.diffc * sh;\n"
@@ -284,8 +296,35 @@ static const char shader_src[] =
     "      h = min(h, v.rect.zw * 0.25);\n"
     "      uv = v.rect.xy + clamp(frac(v.uv) * v.rect.zw, h, v.rect.zw - h);\n"
     "    }\n"
-    "    c *= meshtex.SampleGrad(aniso, uv, gx, gy).rgb;\n"
+    "    float4 tx = meshtex.SampleGrad(aniso, uv, gx, gy);\n"
+    "    c *= tx.rgb; if (v.mat < 0.5 && haze.z > 0.5) sheen = 1 - tx.a;\n"
+    /* the grain near the eye, where the world puts it: the ground's (red) on what faces up, a wall's (green)
+       along a wall; a coarser copy across it; faded out with distance, and off glass */
+    "    if (amb_dn.w > 0 && v.mat < 0.5) {\n"
+    "      float3 n = normalize(v.vn), nw = float3(dot(vi0.xyz, n), dot(vi1.xyz, n), dot(vi2.xyz, n));\n"
+    "      float wall = abs(nw.y) > 0.7 ? 0 : 1; float2 hd = nw.xz * rsqrt(max(dot(nw.xz, nw.xz), 1e-6));\n"
+    "      float2 q = lerp(v.wpos.xz, float2(dot(v.wpos.xz, float2(-hd.y, hd.x)), v.wpos.y), wall) / amb_dn.w;\n"
+    "      float2 qx = ddx(q), qy = ddy(q), q2 = q * 0.229 + 0.31;\n"
+    "      float2 d1 = detailtex.SampleGrad(aniso, q, qx, qy).rg, d2 = detailtex.SampleGrad(aniso, q2, qx * 0.229, qy * 0.229).rg;\n"
+    "      float g = lerp(d1.x, d1.y, wall) - 0.5 + (lerp(d2.x, d2.y, wall) - 0.5) * 0.6;\n"
+    "      c *= 1 + g * lerp(0.6, 0.34, wall) * (1 - smoothstep(5, 45, v.vpos.z)) * (1 - sheen); }\n"
     "  }}\n"
+    /* a texel's sheen (its alpha below one): the sky mirrored as Fresnel's law gives, sharper the stronger; the
+       sun's glint. Wet ground: darker, and mirrors in pools where the noise dips (g3d_wet). */
+    "  if (v.mat < 0.5 && (sheen > 0.003 || amb_up.w > 0)) {\n"
+    "    float3 n = normalize(v.vn), Vd = normalize(-v.vpos);\n"
+    "    if (amb_up.w > 0 && dot(vi1.xyz, n) > 0.6) {\n"
+    "      float pn = vnoise2(v.wpos.xz * 0.21) * 0.65 + vnoise2(v.wpos.xz * 0.83 + 7) * 0.35;\n"
+    "      float wk = amb_up.w * (0.3 + 0.7 * smoothstep(0.62 - 0.22 * amb_up.w, 0.7 - 0.2 * amb_up.w, 1 - pn));\n"
+    "      c *= 1 - 0.35 * wk; sheen = max(sheen, wk * 0.92); }\n"
+    "    if (sheen > 0.003) {\n"
+    "      float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
+    "      float3 L = normalize(float3(dot(V0, lightw.xyz), dot(V1, lightw.xyz), dot(V2, lightw.xyz)));\n"
+    "      float nv = saturate(dot(n, Vd)), R = sheen * (0.08 + 0.92 * pow(1 - nv, 4));\n"
+    "      float3 Rv = reflect(-Vd, n), Rw = float3(dot(vi0.xyz, Rv), dot(vi1.xyz, Rv), dot(vi2.xyz, Rv));\n"
+    "      float nh = saturate(dot(n, normalize(L + Vd))), day = saturate(ambient / 190 + sun * 0.25);\n"
+    "      c = c * (1 - R) + sky_at(Rw) * day * R;\n"
+    "      c += sunc.rgb * pow(nh, lerp(40, 900, sheen * sheen)) * sheen * lerp(0.25, 3, sheen) * sun * sh; } }\n"
     "  if (v.mat > 4.5) {\n"                         /* metallic and pearl paint: flakes under a clear coat */
     "    float3 V0 = float3(vi0.x, vi1.x, vi2.x), V1 = float3(vi0.y, vi1.y, vi2.y), V2 = float3(vi0.z, vi1.z, vi2.z);\n"
     "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos);\n"
@@ -324,13 +363,15 @@ static const char shader_src[] =
     "    c = c * (0.34 + 0.55 * dk) + sky * (0.05 + 0.85 * F) + sunc.rgb * pow(nh, 600) * 4 * sun * sh;\n"
     "  }\n"
     "  if (v.mat > 6.5) { c = v.mat > 7.5 ? float3(0, 0, 0) : v.alb; alpha = 0; }\n"   /* glow: its colour added to what is behind (the blend is premultiplied) */
+    "  if (v.mat < 6.5) c = graded(c);\n"
     "  if (hdr.w > 0.5) c *= (v.mat > 1.5 && v.mat < 2.5) || v.mat > 6.5 ? hdr.y : pow(max(hdr.x, 1e-3), 1 / 2.2);\n"   /* glows; the rest */
     "  float bank = 0;\n"                            /* the fog banks: how deep in one, thin near the eye */
     "  [unroll] for (int b = 0; b < 6; b++) { float4 r = fbank[b];\n"
     "    bank = max(bank, min(min(v.wpos.x - r.x, r.z - v.wpos.x), min(v.wpos.z - r.y, r.w - v.wpos.z))); }\n"
     "  bank = saturate(bank / fbramp.x) * saturate((v.fog - 60) / 160);\n"
     "  float3 fc = fogt.w > 0 ? lerp(fogt.rgb, fog_color.rgb, saturate(v.pos.y * inv_size.y / fogt.w)) : fog_color.rgb;\n"   /* the sky behind */
-    "  return float4(lerp(c, fc * alpha, max(saturate((v.fog - fog_s) / (fog_e - fog_s)), bank)), alpha); }\n"
+    "  float air = haze.x > 0 ? min(1 - exp(-max(v.fog, 0) * haze.x), haze.y) : 0;\n"   /* the air between (g3d_haze) */
+    "  return float4(lerp(c, fc * alpha, max(max(saturate((v.fog - fog_s) / (fog_e - fog_s)), air), bank)), alpha); }\n"
     /* final pass: the render texture stretched over the window */
     "struct BO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
     "BO vsblit(uint id : SV_VertexID) { BO o; float2 uv = float2((id << 1) & 2, id & 2); o.uv = uv;\n"
@@ -901,6 +942,7 @@ int gpu_light_grid(const GpuLightGrid *g) {
     return 1;
 }
 
+static void *mesh_texture(Image *img);
 void gpu_frame(int w, int h, const GpuParams *p) {
     upload_deferred_last = upload_deferred;
     upload_deferred = 0;
@@ -933,6 +975,10 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     void *samplers[4] = {sampler, sampler_aniso, shadow_cmp, sampler_smooth};   /* s3: smooth, for stretched images */
     M(ctx, CTX_PSSetSamplers, void, u32, u32, void *const *)(ctx, 0, 4, samplers);
     if (lg_ok > 0) M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 8, 3, lg_srv);   /* the light grid */
+    if (g3d_detail_img) {                            /* the grain (g3d_detail) */
+        void *dt = mesh_texture(g3d_detail_img);
+        if (dt) M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 7, 1, &dt);
+    }
     f32 blend_factor[4] = {0, 0, 0, 0};
     M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, blend_premul, blend_factor, 0xFFFFFFFF);
     M(ctx, CTX_IASetTopology, void, u32)(ctx, 4);   /* triangle list */
