@@ -61,6 +61,10 @@ ARM64 builds use NEON, which every 64-bit ARM CPU has.
 
 ## On a Mac: build.sh
 
+For an offscreen screenshot, run the built program with `--shot --headless --window=1280x720 --nosound`.
+This skips AppKit and uses offscreen Metal when available. Add `--gdi` to force the CPU renderer.
+Use `--wav=mix.wav` to capture audio alongside the screenshot.
+
 ```bash
 xcode-select --install
 ```

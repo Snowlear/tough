@@ -283,9 +283,17 @@ static void cpu_present(void) {
 int plat_init(const char *title, int w, int h) {
     if (!plat_resize_framebuffer(w, h)) return 0;
     int gpu = !plat_has_arg("--gdi");                                          /* as on Windows: --gdi, no GPU at all */
-    if (!window_up(title, w, h)) {                                              /* no window server: --shot still runs */
+    if ((tough_shot && plat_has_arg("--headless")) || !window_up(title, w, h)) {
         headless = 1;
         if (!tough_shot) return 0;
+        /* Keep the requested view independent of framebuffer resizes (pixel/render scale). */
+        view_w = w; view_h = h;
+        const char *size = plat_arg("--window=");
+        if (size) {
+            int x = str_find(size, "x");
+            view_w = (int)clamp64(str_to_int(size), 1, 8192);
+            view_h = (int)clamp64(x > 0 ? str_to_int(size + x + 1) : (i64)view_w * h / w, 1, 8192);
+        }
         if (gpu && mac_runtime()) {
             if (!pool) pool = pool_push();
             tough_gpu_ready = gpu_init(0);
@@ -313,7 +321,7 @@ u32 *plat_framebuffer(void) { return pixels; }
 
 /* the window's inside in real pixels (a Retina screen has two or three to each point of the window) */
 void plat_view_size(int *w, int *h) {
-    if (headless) { *w = fb_w; *h = fb_h; return; }
+    if (headless) { *w = view_w; *h = view_h; return; }
     if (O(i8)(win, S("isMiniaturized"))) { *w = *h = 0; return; }
     MacRect b = mac_rect(view, "bounds");
     f64 s = O(f64)(win, S("backingScaleFactor"));
