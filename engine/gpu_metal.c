@@ -29,7 +29,7 @@ static const char shader_src[] =
     "  float4 sr[2]; float4 su[2]; float4 sf[2]; float4 sc[2]; float4 sunc; float4 skyz; float4 skyh;\n"
     "  float4 nl; float4 lp[" STR(G3D_LIGHTS) "]; float4 ld[" STR(G3D_LIGHTS) "]; float4 lc[" STR(G3D_LIGHTS) "];\n"
     "  float4 fbank[" STR(G3D_FOG_BANKS) "]; float4 fbramp; float4 fogt; float4 lg; float4 hdr;\n"
-    "  float4 amb_up; float4 amb_dn; float4 grd; float4 haze; };\n"
+    "  float4 amb_up; float4 amb_dn; float4 grd; float4 haze; float4 cloud_eye; float4 cloud_wind; };\n"
     "constexpr sampler pt(filter::nearest, address::clamp_to_edge);\n"
     "constexpr sampler lin2(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
     "constexpr sampler aniso(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));\n"
@@ -42,14 +42,22 @@ static const char shader_src[] =
     "  Q v = q[id]; QO o; o.pos = float4(v.x * 2 * P.inv_size.x - 1, 1 - v.y * 2 * P.inv_size.y, 0, 1);\n"
     "  o.uv = float2(v.u, v.v); o.p = float4(v.px, v.py, v.pw, v.ph); o.col = unpack_unorm4x8_to_float(v.col);\n"
     "  o.mode = v.mode; return o; }\n"
+    "#define vec2 float2\n#define vec3 float3\n#define vec4 float4\n#define sampler2D texture2d<float>\n"
+    "#define NOISE_TEX(t,uv) t.sample(lin2,uv,level(0.0)).rg\n"
+#include "cloud_shader.h"
+    "#undef vec2\n#undef vec3\n#undef vec4\n#undef sampler2D\n#undef NOISE_TEX\n"
     "fragment float4 ps2d(QO v [[stage_in]], texture2d<float> atlas [[texture(0)]], const device uint *scr [[buffer(1)]],\n"
-    "                     constant uint2 &scr_size [[buffer(2)]]) {\n"
+    "                     constant uint2 &scr_size [[buffer(2)]], constant Params &P [[buffer(0)]]) {\n"
     "  if (v.mode == 1) { float4 t = atlas.sample(pt, v.uv); return float4(t.rgb * t.a, t.a); }\n"
     "  if (v.mode == 5) { int2 s = int2(scr_size), q = clamp(int2(floor(v.uv * float2(s))), int2(0), s - 1);\n"
     "    uint c = scr[q.y * s.x + q.x];\n"
     "    return float4(float((c >> 16) & 255u), float((c >> 8) & 255u), float(c & 255u), 255.0) / 255.0; }\n"
     "  if (v.mode == 6) { float a = atlas.sample(pt, v.uv).a * v.col.a; return float4(v.col.rgb * a, a); }\n"
     "  if (v.mode == 7) { float a = atlas.sample(lin2, v.uv).a * v.col.a; return float4(v.col.rgb * a, a); }\n"
+    "  if (v.mode == 8) { float2 xy = (v.p.xy * P.inv_size * 2.0 - 1.0) * float2(1.0,-1.0) / P.focal;\n"
+    "    float3 d = normalize(float3(xy,1.0)); float3 ray = float3(dot(P.vi0.xyz,d), dot(P.vi1.xyz,d), dot(P.vi2.xyz,d));\n"
+    "    float j = fract(52.982 * fract(dot(v.p.xy, float2(0.06711056,0.00583715))));\n"
+    "    return cloudDeck(atlas,float4(v.uv,v.p.zw),ray,v.col,P.cloud_eye,P.cloud_wind,P.time,P.lightw.xyz,P.sunc.rgb,P.skyh.rgb,j); }\n"
     "  if (v.mode >= 2) {\n"
     "    float2 q = v.p.xy / v.p.zw;\n"
     "    if (dot(q, q) > 1.0) { discard_fragment(); return float4(0.0); }\n"
@@ -229,11 +237,14 @@ static const char shader_src[] =
     "    float3 d = P.lp[i].xyz - pos; float dd = dot(d, d), r = P.lp[i].w;\n"
     "    if (dd > r * r) continue;\n"
     "    float dist = sqrt(dd); float3 L = d / max(dist, 0.001); float att = 1.0 - dist / r;\n"
-    "    s += P.lc[i].rgb * att * pow(clamp(dot(n, normalize(L + Vd)), 0.0, 1.0), pw); }\n"
+    "    float spot = P.ld[i].w < -1.5 ? 1.0 : smoothstep(P.ld[i].w, P.lc[i].w, dot(-L, P.ld[i].xyz));\n"
+    "    s += P.lc[i].rgb * att * att * spot * pow(clamp(dot(n, normalize(L + Vd)), 0.0, 1.0), pw); }\n"
     "  return s; }\n"
     /* the grade, as a film's (g3d_grade): greyer by grd.y, an S through the mid-tones by grd.x, the light warmed
        and the shade cooled by grd.z (cooler all through below 0) */
     "float3 graded(constant Params &P, float3 c) { if (P.grd.w < 0.5) return c;\n"
+    "  if (P.grd.z < 0.0) { float peak = max(c.r, max(c.g,c.b)); float excess = max(0.0, peak-0.72);\n"
+    "    c *= 1.0 - clamp(-P.grd.z*1.67,0.0,1.0) * excess*excess / ((0.28+excess)*max(peak,0.001)); }\n"
     "  float l = dot(c, float3(0.2126, 0.7152, 0.0722));\n"
     "  float3 g = mix(float3(l), c, P.grd.y), q = saturate(g), over = max(g - 1.0, float3(0.0));\n"
     "  g = mix(q, q * q * (3.0 - 2.0 * q), P.grd.x) + over;\n"
@@ -621,6 +632,7 @@ int gpu_init(void *window) {
     int k = 0;
     for (; name && k < 127 && name[k]; k++) gpu_name[k] = name[k];
     gpu_name[k] = 0;
+    gpu_volume_ready = 1;
     tough_gpu_name = gpu_name[0] ? gpu_name : "GPU Metal";
     return 1;
 }

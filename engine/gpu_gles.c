@@ -194,7 +194,7 @@ enum { GL_TRIANGLES = 4, GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x40
     "  highp vec4 vi0; highp vec4 vi1; highp vec4 vi2; highp vec4 lightw;\n" \
     "  highp vec4 sr[2]; highp vec4 su[2]; highp vec4 sf[2]; highp vec4 sc[2]; highp vec4 sunc; highp vec4 skyz; highp vec4 skyh;\n" \
     "  highp vec4 nl; highp vec4 lp[24]; highp vec4 ld[24]; highp vec4 lc[24]; highp vec4 fbank[6]; highp vec4 fbramp;\n" \
-    "  highp vec4 fogt; highp vec4 lg; highp vec4 hdr; highp vec4 amb_up; highp vec4 amb_dn; highp vec4 grd; highp vec4 haze;\n" \
+    "  highp vec4 fogt; highp vec4 lg; highp vec4 hdr; highp vec4 amb_up; highp vec4 amb_dn; highp vec4 grd; highp vec4 haze; highp vec4 cloud_eye; highp vec4 cloud_wind;\n" \
     /* ours, worked out once a frame instead of once a pixel: the far cascade's place from the near one's \
        (a scale and a shift; shk.w: a fog bank is on), the way to the sun in view space */ \
     "  highp vec4 shk; highp vec4 sho; highp vec4 sunv; };\n"
@@ -212,11 +212,18 @@ static const char fs2d_src[] =
     "precision highp float; precision highp int;\n"
     "uniform mediump sampler2D atlas; uniform mediump sampler2D atlas_lin; uniform mediump sampler2D screen;\n"
     "in vec2 v_uv; in vec4 v_p; in mediump vec4 v_col; flat in uint v_mode; out mediump vec4 o;\n"
+    PARAMS
+    "precision mediump sampler2D;\n#define NOISE_TEX(t,uv) textureLod(t,uv,0.0).bg\n"
+#include "cloud_shader.h"
     "void main() {\n"
     "  if (v_mode == 1u) { vec4 t = textureLod(atlas, v_uv, 0.0).bgra; o = vec4(t.rgb * t.a, t.a); return; }\n"
     "  if (v_mode == 5u) { o = vec4(textureLod(screen, v_uv, 0.0).bgr, 1.0); return; }\n"
     "  if (v_mode == 6u) { float a = textureLod(atlas, v_uv, 0.0).a * v_col.a; o = vec4(v_col.rgb * a, a); return; }\n"
     "  if (v_mode == 7u) { float a = textureLod(atlas_lin, v_uv, 0.0).a * v_col.a; o = vec4(v_col.rgb * a, a); return; }\n"
+    "  if (v_mode == 8u) { vec2 xy = (v_p.xy * inv_size * 2.0 - 1.0) * vec2(1.0,-1.0) / focal;\n"
+    "    vec3 d = normalize(vec3(xy,1.0)); vec3 ray = vec3(dot(vi0.xyz,d), dot(vi1.xyz,d), dot(vi2.xyz,d));\n"
+    "    float j = fract(52.982 * fract(dot(v_p.xy, vec2(0.06711056,0.00583715))));\n"
+    "    o = cloudDeck(atlas_lin,vec4(v_uv,v_p.zw),ray,v_col,cloud_eye,cloud_wind,time,lightw.xyz,sunc.rgb,skyh.rgb,j); return; }\n"
     "  if (v_mode >= 2u) {\n"
     "    vec2 q = v_p.xy / v_p.zw;\n"
     "    if (dot(q, q) > 1.0) discard;\n"
@@ -346,6 +353,8 @@ static const char fs3d_src[] =
     /* the grade, as a film's: greyer by grd.y, an S through the mid-tones by grd.x, the light warmed and the
        shade cooled by grd.z (cooler all through below 0); before the fog, so the far meets the sky as it is */
     "vec3 graded(vec3 c) { if (grd.w < 0.5) return c;\n"
+    "  if (grd.z < 0.0) { float peak = max(c.r, max(c.g,c.b)); float excess = max(0.0, peak-0.72);\n"
+    "    c *= 1.0 - clamp(-grd.z*1.67,0.0,1.0) * excess*excess / ((0.28+excess)*max(peak,0.001)); }\n"
     "  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
     "  vec3 g = clamp(mix(vec3(l), c, grd.y), 0.0, 1.0);\n"
     "  g = mix(g, g * g * (3.0 - 2.0 * g), grd.x);\n"
@@ -443,7 +452,8 @@ static const char fs3d_src[] =
     "    vec3 d = lp[i].xyz - P; float dd = dot(d, d), r = lp[i].w;\n"
     "    if (dd > r * r) continue;\n"
     "    float dist = sqrt(dd); vec3 L = d / max(dist, 0.001); float att = 1.0 - dist / r;\n"
-    "    s += lc[i].rgb * att * pow(clamp(dot(n, normalize(L + Vd)), 0.0, 1.0), pw); }\n"
+    "    float spot = ld[i].w < -1.5 ? 1.0 : smoothstep(ld[i].w, lc[i].w, dot(-L, ld[i].xyz));\n"
+    "    s += lc[i].rgb * att * att * spot * pow(clamp(dot(n, normalize(L + Vd)), 0.0, 1.0), pw); }\n"
     "  return s; }\n"
     "#endif\n"
     "float hash_s(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
@@ -928,6 +938,7 @@ int gpu_init(void *window) {
         say("GPU: not to be had; the CPU draws", 0);
         return 0;
     }
+    gpu_volume_ready = 1;
     tough_gpu_name = gpu_name[0] ? gpu_name : "GPU OpenGL ES";
     say("GPU: ", tough_gpu_name);
     say(revz ? "depth: reversed, float" : "depth: 24 bits", es31 ? ", ES 3.1" : ", ES 3.0");

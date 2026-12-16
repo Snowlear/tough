@@ -762,9 +762,42 @@ static void draw_run(int r) {
     }
 }
 
+/* A 256² toroidal noise table. The other channel is the next depth slice.
+ * Bilinear filtering plus one blend gives a continuous 3D sample. The extra row
+ * and column keep the footprint inside this image even at the wrapping seam. */
+int gpu_volume_ready;
+static Image *cloud_noise;
+static u32 noise_byte(u32 x, u32 y) {
+    u32 h = (x & 255) + ((y & 255) << 8) + 1;
+    h = (h ^ (h >> 16)) * 0x7feb352du;
+    h = (h ^ (h >> 15)) * 0x846ca68bu;
+    return h >> 24;
+}
+static u32 cover_byte(f32 v) { return v <= 0 ? 0 : v >= 1 ? 255 : (u32)(v*255+0.5f); }
+static void exec_clouds(const Band *b, const void *a) { (void)b; (void)a; }
+static f32 cloud_wind[4];
+static int cloud_quality;
+int g3d_clouds(f32 low, f32 mid, f32 high, f32 rain, f32 wind_x, f32 wind_z, f32 day, f32 dusk, int quality) {
+    if (!tough_gpu || !gpu_volume_ready || quality < 1) return 0;
+    if (!cloud_noise) {
+        cloud_noise = image_new(257, 257);
+        if (!cloud_noise) return 0;
+        for (u32 y = 0; y <= 256; y++) for (u32 x = 0; x <= 256; x++)
+            cloud_noise->px[y*257+x] = 0xff000000u | noise_byte(x,y) << 16 | noise_byte(x+37,y+17) << 8;
+    }
+    cloud_wind[0] = wind_x; cloud_wind[1] = wind_z; cloud_wind[2] = day; cloud_wind[3] = dusk;
+    cloud_quality = quality;
+    u32 *cover = gfx_cmd_push(exec_clouds, 0, gfx_h-1, sizeof *cover);
+    *cover = cover_byte(low) | cover_byte(mid)<<8 | cover_byte(high)<<16 | cover_byte(rain)<<24;
+    return 1;
+}
+
 static void gpu_run(void) {
     GpuParams p;
     g3d_gpu_params(&p);
+    p.cloud_eye[3] = (f32)cloud_quality;
+    mem_copy(p.cloud_wind, cloud_wind, sizeof cloud_wind);
+    cloud_quality = 0;
     int shadows = p.shadows > 0.5f && gpu_shadows_ready();
     batch_frame(shadows, p.nl[0] > 0.5f);
     static int late_cap;
@@ -834,6 +867,14 @@ static void gpu_run(void) {
         } else if (e == exec_grad) {
             const GradCmd *g = a;
             quad(0, (f32)g->y0, W, (f32)g->y1, rgba8(g->top, 255), rgba8(g->bottom, 255), 0, 0, 0, 0, 0, 0, 1, 1, 0);
+        } else if (e == exec_clouds) {
+            f32 x, y, x1, y1;
+            if (gpu_image(cloud_noise, &x, &y, &x1, &y1)) {
+                u32 cover = *(const u32 *)a;
+                f32 bottom = H * (0.5f + 0.5f*p.fy*p.vi1[2] / (p.vi1[1] > 0.001f ? p.vi1[1] : 0.001f));
+                if (bottom > H) bottom = H;
+                if (bottom > 0) quad(0, 0, W, bottom, cover, cover, x, y, x, y, 0, 0, (x1-x)/257, (y1-y)/257, 8);
+            }
         } else if (e == exec_circle || e == exec_ball) {
             const CircleCmd *o = a;
             f32 r = (f32)o->r, cx = (f32)o->cx + 0.5f, cy = (f32)o->cy + 0.5f;

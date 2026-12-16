@@ -519,6 +519,11 @@ int g3d_sphere_passes(const GpuInstance *in, const f32 *c, f32 r, int want) {
 }
 
 void g3d_gpu_params(GpuParams *p) {
+    p->cloud_eye[0] = (f32)cam_x * (0.001f / FX);
+    p->cloud_eye[1] = (f32)cam_y * (0.001f / FX);
+    p->cloud_eye[2] = (f32)cam_z * (0.001f / FX);
+    p->cloud_eye[3] = 0;
+    mem_set(p->cloud_wind, 0, sizeof p->cloud_wind);
     p->inv_w = 1.0f / (f32)gfx_w;
     p->inv_h = 1.0f / (f32)gfx_h;
     p->fx = (f32)g3d_focal / (gfx_w * 0.5f);

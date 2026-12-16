@@ -302,6 +302,10 @@ void  g3d_sun(i64 strength);                         /* FX: how strong the direc
 /* the sky's colours for what reflects it (water, gloss): the sun's light (white at noon, red low down), the
  * sky overhead and at the horizon (GPU; by default white and from the fog's colour) */
 void  g3d_sky(u32 sun_color, u32 zenith, u32 horizon);
+/* Draw the cloud deck after the sun and before the land, using the frame's camera
+ * and light. Wind in metres/second, cover, rain, daylight and dusk in 0..1.
+ * Quality 1 or 2. Returns zero for a renderer without the volume pass. */
+int   g3d_clouds(f32 low, f32 mid, f32 high, f32 rain, f32 wind_x, f32 wind_z, f32 day, f32 dusk, int quality);
 /* The ambient light by the way a surface faces (GPU): what faces the sky takes `up`, what faces the ground `down`,
  * a wall between them half of each; 0x808080 is the ambient as g3d_ambient gives it (the default for both), so
  * 0xA0B0C8 over 0x606050 lights the shady side of a street by the blue sky above and dims what hangs over it. */
@@ -437,6 +441,7 @@ extern int tough_prefetch_us;                        /* each frame up to this lo
 extern int tough_shadow_size;                        /* texels across each of the sun's two shadow cascades: 1024 (default on Android), 2048 (default), 4096 */
 extern int tough_wireframe;                          /* 1: the 3D drawn as its triangles' edges (GPU; a test) */
 extern int gpu_draw_calls;                           /* draw calls the GPU was given for the last frame */
+extern int gpu_volume_ready;
 extern int gpu_atlas_fill;                           /* how full the 2D pictures' atlas is, % of its rows (D3D11; else 0) */
 
 typedef struct { f32 x, y, u, v, px, py, pw, ph; u32 color, mode; } GpuQuadVertex;    /* color: RGBA8 */
@@ -458,8 +463,10 @@ typedef struct { f32 inv_w, inv_h, fx, fy, near_z, fog_s, fog_e, ambient, fog[4]
                  f32 amb_up[4], amb_dn[4];               /* the ambient light from overhead and from below (1: as given);
                                                             amb_up.w: how wet the ground is (g3d_wet); amb_dn.w:
                                                             the grain's metres a repeat (g3d_detail; 0 none) */
-                 f32 grade[4], haze[4]; } GpuParams;     /* g3d_grade: contrast, saturation, warmth, 1 on; g3d_haze: per metre,
+                 f32 grade[4], haze[4];     /* g3d_grade: contrast, saturation, warmth, 1 on; g3d_haze: per metre,
                                                             most; haze.z: 1 g3d_sheen on */
+                 f32 cloud_eye[4], cloud_wind[4];        /* camera in km, quality, wind in m/s, daylight, dusk */
+               } GpuParams;
 /* the frame's lights by cell of a grid round the eye: lights as 3 float4 each (view space: place, reach; the way
  * it points, cos outer (< -1.5: all round); colour times strength, cos inner); per cell its first index and count */
 typedef struct { const f32 *lights; int nlights; const u32 *cells; int ncells; const u32 *idx; int nidx; } GpuLightGrid;
