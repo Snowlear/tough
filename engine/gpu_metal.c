@@ -112,7 +112,7 @@ static const char shader_src[] =
     "  float3 mpos = float3(m.pos), nrm = float3(m.nrm); float2 muv = float2(m.u, m.v);\n"
     "  float3 pos = mpos, wn = float3(0, 1, 0);\n"
     "  o.wpos = mpos + it.wd.xyz; o.wave = float2(0.0); o.mat = it.wd.w;\n"
-    "  if (it.wd.w > 0.5) { float3 w = waves(o.wpos.xz, P.time) * muv.x;\n"
+    "  if (it.wd.w > 0.5 && it.wd.w < 1.5) { float3 w = waves(o.wpos.xz, P.time) * muv.x;\n"
     "    pos.y += w.x; o.wpos.y += w.x; wn = normalize(float3(-w.y, 1.0, -w.z)); o.wave = float2(w.x / 0.3, muv.y); }\n"
     "  float4 p = float4(pos, 1.0);\n"
     "  float3 vp = float3(dot(it.r0, p), dot(it.r1, p), dot(it.r2, p));\n"
@@ -201,6 +201,36 @@ static const char shader_src[] =
     "    float spot = P.ld[i].w < -1.5 ? 1.0 : smoothstep(P.ld[i].w, P.lc[i].w, dot(-L, P.ld[i].xyz));\n"
     "    s += P.lc[i].rgb * att * spot * saturate(dot(n, L) * 0.5 + 0.5); }\n"
     "  return s; }\n"
+    /* What a shining surface mirrors, by the way the mirrored ray goes (world): the sky from the horizon up,
+       the road and its dusk below, between them a town's roofline (dark blocks, lit windows at night); in a
+       studio (P.skyz.w) a dark room with long strips of light overhead. */
+    "float hash1(float x) { return fract(sin(x * 91.7) * 43758.5); }\n"
+    "float3 env_at(constant Params &P, float3 r, float rough) { float day = clamp(P.ambient / 190.0 + P.sun * 0.25, 0.0, 1.0);\n"
+    "  if (P.skyz.w > 0.5) { float a = atan2(r.x, r.z);\n"
+    "    float strips = smoothstep(0.50 - rough, 0.56 + rough, r.y) * (1.0 - smoothstep(0.90 - rough, 0.96 + rough, r.y)) * smoothstep(0.25, 0.4 + rough, abs(sin(a * 1.5 + 0.6)));\n"
+    "    float box = smoothstep(0.10 - rough, 0.14 + rough, r.y) * (1.0 - smoothstep(0.30 - rough, 0.36 + rough, r.y)) * smoothstep(0.55, 0.7 + rough, sin(a * 2.0 + 1.1));\n"
+    "    float3 room = mix(float3(0.015, 0.017, 0.02), float3(0.07, 0.08, 0.095), smoothstep(-0.3, 0.6, r.y));\n"
+    "    float3 flr = float3(0.05, 0.055, 0.062) * smoothstep(-0.9, 0.0, r.y);\n"
+    "    return (r.y < 0.0 ? flr : room) + float3(1.0, 0.98, 0.95) * (strips * 1.65 + box * 1.1); }\n"
+    "  float3 sk = mix(P.skyh.rgb, P.skyz.rgb, pow(clamp(r.y, 0.0, 1.0), 0.45));\n"
+    "  float3 gnd = (float3(0.10, 0.10, 0.105) + P.fog_color.rgb * 0.10) * (0.25 + 0.75 * day);\n"
+    "  float a = atan2(r.x, r.z) * 9.0, cell = floor(a), top = 0.03 + 0.12 * hash1(cell) * step(0.25, hash1(cell + 7.0));\n"
+    "  float town = (1.0 - smoothstep(top - 0.01 - rough, top + 0.01 + rough, r.y)) * step(0.0, r.y);\n"
+    "  float3 wall = (float3(0.16, 0.15, 0.14) + P.fog_color.rgb * 0.25) * (0.2 + 0.8 * day);\n"
+    "  float win = step(0.72, hash1(cell * 3.1 + floor(r.y * 90.0))) * step(0.3, fract(a)) * step(fract(a), 0.8) * (1.0 - day) * (1.0 - rough * 4.0);\n"
+    "  wall += float3(1.0, 0.78, 0.45) * max(win, 0.0) * 0.9;\n"
+    "  float3 c = mix(sk, wall, town * 0.85);\n"
+    "  c += P.sunc.rgb * P.sun * pow(clamp(dot(r, P.lightw.xyz * rsqrt(max(dot(P.lightw.xyz, P.lightw.xyz), 1e-6))), 0.0, 1.0), 24.0) * 0.25;\n"
+    "  return mix(gnd, c, smoothstep(-0.02 - rough, 0.02 + rough, r.y)); }\n"
+    /* the frame's lights glancing off it: a lamp's glint on the paint as the car passes under */
+    "float3 own_glints(constant Params &P, float3 pos, float3 n, float3 Vd, uint m, float pw) { float3 s = float3(0.0); int cnt = int(P.nl.x);\n"
+    "  if (dot(pos, pos) > P.nl.y * P.nl.y) return s;\n"
+    "  for (int i = 0; i < cnt; i++) { if (m == 0u) break; uint bit = m & 1u; m = m >> 1u; if (bit == 0u) continue;\n"
+    "    float3 d = P.lp[i].xyz - pos; float dd = dot(d, d), r = P.lp[i].w;\n"
+    "    if (dd > r * r) continue;\n"
+    "    float dist = sqrt(dd); float3 L = d / max(dist, 0.001); float att = 1.0 - dist / r;\n"
+    "    s += P.lc[i].rgb * att * pow(clamp(dot(n, normalize(L + Vd)), 0.0, 1.0), pw); }\n"
+    "  return s; }\n"
     /* the grade, as a film's (g3d_grade): greyer by grd.y, an S through the mid-tones by grd.x, the light warmed
        and the shade cooled by grd.z (cooler all through below 0) */
     "float3 graded(constant Params &P, float3 c) { if (P.grd.w < 0.5) return c;\n"
@@ -262,43 +292,33 @@ static const char shader_src[] =
     "      float nh = saturate(dot(n, normalize(L + Vd))), day = saturate(P.ambient / 190.0 + P.sun * 0.25);\n"
     "      c = c * (1.0 - R) + sky_at(P, Rw) * day * R;\n"
     "      c += P.sunc.rgb * pow(nh, mix(40.0, 900.0, sheen * sheen)) * sheen * mix(0.25, 3.0, sheen) * P.sun * sh; } }\n"
-    "  if (v.mat > 4.5) {\n"                         /* metallic and pearl paint: flakes under a clear coat */
-    "    float3 V0 = float3(P.vi0.x, P.vi1.x, P.vi2.x), V1 = float3(P.vi0.y, P.vi1.y, P.vi2.y), V2 = float3(P.vi0.z, P.vi1.z, P.vi2.z);\n"
-    "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos);\n"
-    "    float3 L = normalize(float3(dot(V0, P.lightw.xyz), dot(V1, P.lightw.xyz), dot(V2, P.lightw.xyz)));\n"
-    "    float3 H = normalize(L + Vd); float nh = saturate(dot(n, H)), nv = saturate(dot(n, Vd));\n"
-    "    float up = dot(reflect(-Vd, n), float3(V0.y, V1.y, V2.y));\n"
-    "    float3 sky = mix(P.fog_color.rgb, float3(0.42, 0.6, 0.85), saturate(up)) * (0.3 + 0.7 * P.sun);\n"
-    "    float F = 0.05 + 0.95 * pow(1.0 - nv, 5.0);\n"
-    "    c = c * (0.72 + 0.4 * nv) + v.alb * sky * 0.3 * (0.4 + 0.6 * nv);\n"
-    "    c = mix(c, sky, F * 0.55);\n"
-    "    c += P.sunc.rgb * (pow(nh, 260.0) * 1.8 + pow(nh, 22.0) * 0.35 * v.alb + pow(nh, 6.0) * 0.06) * P.sun * sh;\n"
-    "    if (v.mat > 5.5) c += pow(1.0 - nv, 2.2) * float3(0.05, 0.03, 0.085) * (0.35 + 0.65 * P.sun);\n"
-    "  }\n"
-    "  if (v.mat > 2.5 && v.mat < 3.5) {\n"           /* gloss: the sun's highlight, the sky at a glance */
-    "    float3 V0 = float3(P.vi0.x, P.vi1.x, P.vi2.x), V1 = float3(P.vi0.y, P.vi1.y, P.vi2.y), V2 = float3(P.vi0.z, P.vi1.z, P.vi2.z);\n"
-    "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos);\n"
-    "    float3 L = normalize(float3(dot(V0, P.lightw.xyz), dot(V1, P.lightw.xyz), dot(V2, P.lightw.xyz)));\n"
-    "    float3 H = normalize(L + Vd); float nh = saturate(dot(n, H)), nv = saturate(dot(n, Vd));\n"
-    "    float up = dot(reflect(-Vd, n), float3(V0.y, V1.y, V2.y));\n"
-    "    float3 sky = mix(P.fog_color.rgb, float3(0.42, 0.6, 0.85), saturate(up));\n"
-    "    c = mix(c, sky * (0.35 + 0.65 * P.sun), pow(1.0 - nv, 4.0) * 0.35);\n"
-    "    c += P.sunc.rgb * (pow(nh, 90.0) * 0.9 + pow(nh, 18.0) * 0.08) * P.sun * sh;\n"
-    "  }\n"
-    /* glass: what is behind shows through its tint; the sky mirrored (Fresnel), the sun's glint; premultiplied */
     "  float alpha = 1.0;\n"
-    "  if (v.mat > 3.5 && v.mat < 4.5) {\n"
-    "    float3 V0 = float3(P.vi0.x, P.vi1.x, P.vi2.x), V1 = float3(P.vi0.y, P.vi1.y, P.vi2.y), V2 = float3(P.vi0.z, P.vi1.z, P.vi2.z);\n"
-    "    float3 n = normalize(v.wn), Vd = normalize(-v.vpos); if (dot(n, Vd) < 0.0) n = -n;\n"
-    "    float3 L = normalize(float3(dot(V0, P.lightw.xyz), dot(V1, P.lightw.xyz), dot(V2, P.lightw.xyz)));\n"
-    "    float nv = saturate(dot(n, Vd)), F = 0.04 + 0.96 * pow(1.0 - nv, 5.0), nh = saturate(dot(n, normalize(L + Vd)));\n"
-    "    float up = dot(reflect(-Vd, n), float3(V0.y, V1.y, V2.y));\n"
-    "    float3 sky = mix(P.fog_color.rgb, float3(0.42, 0.6, 0.85), saturate(up)) * (0.2 + 0.8 * P.sun);\n"
-    "    float dk = saturate((0.28 - dot(v.alb, float3(0.3, 0.59, 0.11))) * 4.0);\n"
-    "    alpha = min(0.34 + 0.55 * dk + 0.6 * F, 0.97);\n"
-    "    c = c * (0.34 + 0.55 * dk) + sky * (0.05 + 0.85 * F) + P.sunc.rgb * pow(nh, 600.0) * 4.0 * P.sun * sh;\n"
+    "  if (v.mat > 2.5 && v.mat < 6.5) {\n"                           /* what shines: the same few vectors for every kind */
+    "    float3 n = normalize(v.vn), Vd = normalize(-v.vpos), L = normalize(P.vi0.xyz * P.lightw.x + P.vi1.xyz * P.lightw.y + P.vi2.xyz * P.lightw.z);\n"
+    "    if (v.mat > 3.5 && v.mat < 4.5 && dot(n, Vd) < 0.0) n = -n;\n"
+    "    float nh = clamp(dot(n, normalize(L + Vd)), 0.0, 1.0), nv = clamp(dot(n, Vd), 0.0, 1.0);\n"
+    "    float3 Rv = reflect(-Vd, n), Rw = float3(dot(P.vi0.xyz, Rv), dot(P.vi1.xyz, Rv), dot(P.vi2.xyz, Rv));\n"
+    "    float F = 0.045 + 0.955 * pow(1.0 - nv, 5.0);\n"
+    "    float3 glint = own_glints(P, v.vpos, n, Vd, v.lmask, v.mat > 3.5 && v.mat < 4.5 ? 180.0 : 70.0);\n"
+    "    if (v.mat < 3.5) {\n"                         /* gloss: solid paint under a clear coat, chrome, plastics */
+    "      float lum = dot(v.alb, float3(0.3, 0.59, 0.11)), k = 0.35 + 0.65 * smoothstep(0.02, 0.2, lum);\n"   /* black plastic mirrors less */
+    "      c = c * (1.0 - F * 0.6) + env_at(P, Rw, 0.03) * (F * 0.9 + 0.05) * k;\n"
+    "      c += P.sunc.rgb * (pow(nh, 220.0) * 1.6 + pow(nh, 30.0) * 0.12) * P.sun * sh * k + glint * 0.5 * k;\n"
+    "    } else if (v.mat < 4.5) {\n"                  /* glass: what is behind shows through its tint; the world mirrored
+                                                        as Fresnel's law gives, the sun's sharp glint; premultiplied */
+    "      float dk = clamp((0.28 - dot(v.alb, float3(0.3, 0.59, 0.11))) * 4.0, 0.0, 1.0);\n"
+    "      alpha = min(0.34 + 0.55 * dk + 0.6 * F, 0.97);\n"
+    "      c = c * (0.34 + 0.55 * dk) + env_at(P, Rw, 0.0) * (0.06 + 0.9 * F) + P.sunc.rgb * pow(nh, 600.0) * 4.0 * P.sun * sh + glint * 0.8;\n"
+    "    } else {\n"                  /* metallic and pearl paint: flakes under a clear coat */
+    "      float3 e0 = env_at(P, Rw, 0.0), e1 = env_at(P, Rw, 0.12);\n"
+    "      c = c * (0.62 + 0.45 * nv) + v.alb * e1 * (0.35 + 0.35 * nv);\n"   /* the flakes: the world, coloured and blurred */
+    "      c = c * (1.0 - F * 0.7) + e0 * (F + 0.06);\n"                   /* the coat: the world, sharp */
+    "      c += P.sunc.rgb * (pow(nh, 400.0) * 2.2 + pow(nh, 22.0) * 0.4 * v.alb + pow(nh, 6.0) * 0.06) * P.sun * sh + glint * (0.5 + v.alb);\n"
+    "      if (v.mat > 5.5) c += pow(1.0 - nv, 2.2) * float3(0.05, 0.03, 0.085) * (0.35 + 0.65 * P.sun);\n"   /* pearl: violet at the edges */
+    "    }\n"
     "  }\n"
-    "  if (v.mat > 6.5) { c = v.mat > 7.5 ? float3(0.0) : v.alb; alpha = 0.0; }\n"   /* glow: its colour added to what is behind */
+    "  if (v.mat > 7.5) { c = float3(0.0); alpha = v.alb.r; }\n"       /* contact shadow */
+    "  else if (v.mat > 6.5) { c = v.alb; alpha = 0.0; }\n"            /* additive glow */
     "  else c = graded(P, c);\n"
     "  float bank = 0.0;\n"                          /* the fog banks: how deep in one, thin near the eye */
     "  for (int b = 0; b < " STR(G3D_FOG_BANKS) "; b++) { float4 r = P.fbank[b];\n"

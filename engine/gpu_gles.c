@@ -424,7 +424,7 @@ static const char fs3d_src[] =
     "    float box = smoothstep(0.10 - rough, 0.14 + rough, r.y) * (1.0 - smoothstep(0.30 - rough, 0.36 + rough, r.y)) * smoothstep(0.55, 0.7 + rough, sin(a * 2.0 + 1.1));\n"
     "    vec3 room = mix(vec3(0.015, 0.017, 0.02), vec3(0.07, 0.08, 0.095), smoothstep(-0.3, 0.6, r.y));\n"
     "    vec3 flr = vec3(0.05, 0.055, 0.062) * smoothstep(-0.9, 0.0, r.y);\n"
-    "    return (r.y < 0.0 ? flr : room) + vec3(1.0, 0.98, 0.95) * (strips * 4.0 + box * 2.0); }\n"
+    "    return (r.y < 0.0 ? flr : room) + vec3(1.0, 0.98, 0.95) * (strips * 1.65 + box * 1.1); }\n"
     "  vec3 sk = mix(skyh.rgb, skyz.rgb, pow(clamp(r.y, 0.0, 1.0), 0.45));\n"
     "  vec3 gnd = (vec3(0.10, 0.10, 0.105) + fog_color.rgb * 0.10) * (0.25 + 0.75 * day);\n"
     "  float a = atan(r.x, r.z) * 9.0, cell = floor(a), top = 0.03 + 0.12 * hash1(cell) * step(0.25, hash1(cell + 7.0));\n"

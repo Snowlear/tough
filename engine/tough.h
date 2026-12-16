@@ -325,7 +325,7 @@ void  g3d_haze(f32 per_km, f32 most);
 /* Mesh textures' alpha read as a sheen (see Mesh; GPU): off by default, so a texture painted with rgb() (alpha 0)
  * stays matte. On, every texel of every mesh texture must give its alpha: 0xFF000000 | colour for matte. */
 void  g3d_sheen(int on);
-/* what paint, glass and chrome mirror (OpenGL ES): 0 the street - sky, a town's roofline, the road; 1 a studio -
+/* what paint, glass and chrome mirror (OpenGL ES and Metal): 0 the street - sky, a town's roofline, the road; 1 a studio -
  * a dark room, strips of light overhead (a showroom) */
 void  g3d_env(int studio);
 /* the fog where the sky behind it is a gradient down the screen: top at the screen's top row, the fog's
