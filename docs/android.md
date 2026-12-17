@@ -81,6 +81,9 @@ bash build.sh examples/bounce.c --target android --install
 | `--vibrate` | The game buzzes the phone (`plat_vibrate`): asks for the VIBRATE permission |
 | `--admob-id ID` | The app's id in AdMob: for a game with [ads](ads.md), and only for it |
 | `--no-ad-id` | A game with ads that must not read the advertising id |
+| `--ad-sources applovin,unity,...` | Other ad networks bid for the game's ads through AdMob: [mediation](ads.md#other-networks-through-admob-mediation) |
+| `--ad-inspector` | AdMob's ad inspector opens once the ads are on: for a test phone only |
+| `--define NAME=VALUE` | `-DNAME=VALUE` for the engine's code and the game's (`NAME` alone: `1`), e.g. `--define ADS_REAL=1` for a release build |
 | `--games-id ID` | The game's project id in Play Games Services: for a game with [Play Games](cloud.md) (`cloud_*`, `achievement_*`), and only for it |
 | `--sidekick "SPEC"` | Where [Play Games Sidekick](cloud.md#sidekick)'s button sits, and how long it may be put away |
 | `--install` | Put the APK on the phone that is plugged in, and start it |

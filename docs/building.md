@@ -54,6 +54,7 @@ winget install zig.zig
 | `-Cpu baseline` | x86-64 builds for CPUs older than 2013 (no AVX2). The default, `modern`, needs AVX2 |
 | `-OutDir`, `-Name` | Where the program goes and what it is called |
 | `-Run`, `-RunArgs` | Start it after building, with these arguments |
+| `-Define NAME=VALUE` | `-DNAME=VALUE` for the engine's code and the game's (`NAME` alone: `1`), so a build switches a setting without its code being edited. Several: `-Define ADS_REAL=1,LEVEL=3` |
 | `-WinExtra file.rc` | Added to Windows builds only: a `.rc` whose `ICON 1` becomes the exe's and the window's icon |
 | `-All` | Every example for every target |
 
@@ -88,6 +89,7 @@ xcode-select --install
 | `--out`, `--name` | Where the program goes and what it is called |
 | `--run`, `-- ARGS` | Start it after building; what follows `--` goes to the game |
 | `--app` | A `.app` bundle, signed for this Mac. With it: `--icon file.icns` (or a `.icns` named as the main file), `--resources DIR` (the game's files, found by `plat_read_file`), `--id com.you.game` |
+| `--define NAME=VALUE` | `-DNAME=VALUE` for the engine's code and the game's (`NAME` alone: `1`); once for each name. The Android build takes it too |
 | `--cc clang` / `--cc zig` | Which compiler. Default: the system's clang, else Zig's |
 | `--all` | Every example for both CPUs |
 

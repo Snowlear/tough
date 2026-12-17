@@ -228,6 +228,42 @@ What the build adds for a game with ads, and only for it:
 
 The oldest Android stays 8.0 (`--min-sdk 26`).
 
+## Other networks through AdMob (mediation)
+
+AdMob can let other ad networks bid for each ad, which usually pays more. The game's code does not change:
+the networks are set up in AdMob's console, and the package carries each network's AdMob adapter and SDK.
+
+```bash
+./build.sh src/main.c --target android ... --admob-id ca-app-pub-...~... --ad-sources applovin,unity
+```
+
+| Name | Network | Google's page |
+|---|---|---|
+| `applovin` | AppLovin | [applovin](https://developers.google.com/admob/android/mediation/applovin) |
+| `unity` | Unity Ads | [unity](https://developers.google.com/admob/android/mediation/unity) |
+| `liftoff` (or `vungle`) | Liftoff Monetize | [liftoff-monetize](https://developers.google.com/admob/android/mediation/liftoff-monetize) |
+| `mintegral` | Mintegral | [mintegral](https://developers.google.com/admob/android/mediation/mintegral) |
+| `pangle` | Pangle | [pangle](https://developers.google.com/admob/android/mediation/pangle) |
+| `meta` (or `facebook`) | Meta Audience Network | [meta](https://developers.google.com/admob/android/mediation/meta) |
+
+- Each network's files are pinned like Google's, in `engine/android/ads/NAME.lock` (with `NAME.xml`, its
+  part of the manifest, and `NAME.pro`, its rules for R8), holding only what the ads set does not have.
+  `python tools/play_libs.py sources` writes them; it works the networks out together against every set
+  with ads, so any of them with any set holds one version of each library, and stops when an adapter would
+  need a newer Google Mobile Ads first. Mintegral's and Pangle's SDKs come from their own repositories.
+- A network's native code goes into the package for the CPUs the game is built for; the tool checks that
+  its 64-bit libraries are laid out for 16 KB pages, as Google Play asks. A network with nothing for one
+  of the CPUs (the build says so) does not answer on those devices.
+- Consent stays with Google's form. In AdMob, add each network to the consent message's **ad partners**
+  (Privacy & messaging), or it may bring no ads to players who were asked.
+- `--ad-inspector` opens AdMob's ad inspector once the ads are on, to see on a test phone which network
+  answered each ad. It is for testing: leave it out of the build for Google Play (with `--aab` the build warns). The log also
+  says, at the start, which networks are ready (`ads: com.applovin... ready`).
+- Each network adds code (R8 keeps only what is used) and starts with Google's library, after the form,
+  on Android's own threads: nothing is added to the game's frame.
+- With `--no-ad-id` (a game for children alone), use only networks certified for Google Play's Families
+  program; the build reminds you.
+
 ## Trying it on a phone
 
 Use **Google's test units** while the game is being made. They always answer, with an ad marked "Test Ad",
@@ -299,7 +335,8 @@ In **Play Console**, under App content:
 ## Limits, and what is not tried yet
 
 - **Android only.** On Windows, macOS and Linux there are the pretend ads and nothing else.
-- **AdMob only**, without mediation (other networks through AdMob), app open ads or native ads.
+- **AdMob**, with other networks [through it](#other-networks-through-admob-mediation); no app open ads
+  or native ads.
 - One unit of each kind; one full screen ad at a time.
 - **Not yet run on a real phone.** The package builds, its manifest and classes are checked, and the pretend
   ads are tested on Windows, but the Java half has not shown a real ad yet. [MAC-TODO.md](../MAC-TODO.md)
