@@ -106,6 +106,7 @@ static const char shader_src[] =
     "  float2 frag = v.pos.xy; float3 c;\n"
     "  if (frosted) {\n"
     "    c = noback ? float3(0.11, 0.14, 0.21) : lerp(g_back(frag, false), float3(0.11, 0.14, 0.21), 0.5) + 0.03;\n"
+    "    if (solid) c = lerp(c, float3(0.11, 0.14, 0.21), 0.6);\n"
     "    float hl = 1 - smoothstep(0, 1.5, -d);\n"
     "    c += (0.10 + 0.12 * max(-n.y, 0)) * hl;\n"
     "  } else {\n"

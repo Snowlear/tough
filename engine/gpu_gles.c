@@ -223,6 +223,7 @@ enum { GL_TRIANGLES = 4, GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x40
     "  vec2 frag = gl_FragCoord.xy; vec3 c;\n" \
     "  if (frosted) {\n" \
     "    c = noback ? vec3(0.11, 0.14, 0.21) : mix(g_back(frag, false), vec3(0.11, 0.14, 0.21), 0.5) + 0.03;\n" \
+    "    if (solid) c = mix(c, vec3(0.11, 0.14, 0.21), 0.6);\n" \
     "    float hl = 1.0 - smoothstep(0.0, 1.5, -d);\n" \
     "    c += vec3(0.10 + 0.12 * max(-n.y, 0.0)) * hl;\n" \
     "  } else {\n" \

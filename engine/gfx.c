@@ -583,6 +583,7 @@ static void exec_glass(const Band *b, const void *p) {
             f32 e = clamp01(-d / (bw > 1 ? bw : 1));                     /* 0 at the rim, 1 inside the bezel */
             if (frosted) {                                                /* content: darkened, no lens */
                 cr = cr * 0.5f + 0.11f * 0.5f + 0.03f; cg = cg * 0.5f + 0.14f * 0.5f + 0.03f; cb = cb * 0.5f + 0.21f * 0.5f + 0.03f;
+                if (solid) { cr += (0.11f - cr) * 0.6f; cg += (0.14f - cg) * 0.6f; cb += (0.21f - cb) * 0.6f; }
                 if (-d < 1.5f) { f32 h = 0.10f + 0.12f * (ny < 0 ? -ny : 0); cr += h; cg += h; cb += h; }
             } else {
                 cr = lum + (cr - lum) * 1.35f; cg = lum + (cg - lum) * 1.35f; cb = lum + (cb - lum) * 1.35f;
