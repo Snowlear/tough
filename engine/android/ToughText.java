@@ -27,7 +27,7 @@ final class ToughText {
     private static AlertDialog dialog;
     private static boolean ended;
 
-    static void show(final Activity activity, final String title, final String text, final int max) {
+    static void show(final Activity activity, final String title, final String text, final int max, final String suggestions) {
         main.post(() -> {
             if (dialog != null) { dialog.dismiss(); dialog = null; }
             ended = false;
@@ -50,6 +50,8 @@ final class ToughText {
             AlertDialog.Builder b = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert);
             if (title.length() > 0) b.setTitle(title);
             b.setView(box);
+            final String[] choices = suggestions.isEmpty() ? null : suggestions.split("\n");
+            if (choices != null) b.setNeutralButton("🎲", null);
             b.setPositiveButton(android.R.string.ok, (d, w) -> end(1));
             b.setNegativeButton(android.R.string.cancel, (d, w) -> end(2));
             b.setOnCancelListener(d -> end(2));
@@ -62,6 +64,16 @@ final class ToughText {
                     | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             dialog = dl;
             dl.show();
+            if (choices != null) {
+                // A custom listener keeps the dialog and keyboard open until OK or Cancel.
+                dl.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                    int i = new java.util.Random().nextInt(choices.length);
+                    if (choices[i].contentEquals(field.getText())) i = (i + 1) % choices.length;
+                    field.setText(choices[i]);
+                    field.setSelection(field.length());
+                    field.requestFocus();
+                });
+            }
             field.requestFocus();
         });
     }

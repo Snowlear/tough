@@ -227,7 +227,7 @@ play=""; play_top=""; play_app=""; link_extra=(); has_store=""; has_ads=""; has_
 syms="$("$llvm/llvm-nm" "$work/symbols/$abi/lib$lib.so" | tr -d '\r')"
 # text typed with the system's keyboard: our small class that shows it, for a game that calls text_input_begin
 text_java=()
-if printf '%s\n' "$syms" | grep -q ' [tT] text_input_begin$'; then
+if printf '%s\n' "$syms" | grep -Eq ' [tT] text_input_begin(_choices)?$'; then
     cp "$root/engine/android/ToughText.java" "$work/java/org/tough/"
     text_java=("$work/java/org/tough/ToughText.java")
     printf '%s %s\n' "android" "text input: the system's keyboard (org.tough.ToughText)" >&2

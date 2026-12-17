@@ -98,6 +98,10 @@ void input_text(u32 codepoint);                     /* platforms: a letter typed
  *   text_input_end()     closes it (and the phone's keyboard) */
 enum { TEXT_EDITING = 0, TEXT_DONE = 1, TEXT_CANCELLED = 2 };
 int  text_input_begin(const char *title, const char *initial, int max_letters);
+#ifdef __ANDROID__
+/* Optional newline-separated suggestions, rolled into the field before confirming. */
+int text_input_begin_choices(const char *title, const char *initial, int max_letters, const char *choices);
+#endif
 const char *text_input_text(void);
 int  text_input_state(void);
 void text_input_end(void);

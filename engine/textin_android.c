@@ -67,23 +67,28 @@ static int prepare(void *env) {
         {"finished", "(I)V", (void *)n_finished},
     };
     if (cls && JNI(env, 215, i32 (*)(void *, void *, const void *, i32))(env, cls, natives, 2) != 0) { failed(env); cls = 0; }   /* RegisterNatives */
-    call_show = cls ? static_method(env, cls, "show", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;I)V") : 0;
+    call_show = cls ? static_method(env, cls, "show", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;)V") : 0;
     call_hide = call_show ? static_method(env, cls, "hide", "()V") : 0;
     if (call_hide) text_class = JNI(env, 21, void *(*)(void *, void *))(env, cls);           /* NewGlobalRef */
     return text_class != 0;
 }
 
 int text_input_begin(const char *title, const char *initial, int max_letters) {
+    return text_input_begin_choices(title, initial, max_letters, 0);
+}
+
+int text_input_begin_choices(const char *title, const char *initial, int max_letters, const char *choices) {
     text_input_start(initial, max_letters);
     void *env = java();
     if (!env || JNI(env, 19, i32 (*)(void *, i32))(env, 8) != 0) return 1;                  /* PushLocalFrame */
     if (prepare(env)) {
-        JValue v[4];
+        JValue v[5];
         mem_set(v, 0, sizeof v);
         v[0].l = tough_android_activity->object;
         v[1].l = string(env, title ? title : "");
         v[2].l = string(env, initial ? initial : "");
         v[3].i = max_letters;
+        v[4].l = string(env, choices ? choices : "");
         JNI(env, 143, void (*)(void *, void *, void *, const JValue *))(env, text_class, call_show, v);   /* CallStaticVoidMethodA */
         failed(env);
     }
