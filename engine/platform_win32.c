@@ -21,6 +21,8 @@ typedef struct { u16 arch, reserved; u32 pageSize; void *minAddr, *maxAddr; u64 
 
 IMPORT HANDLE WINAPI GetModuleHandleA(const char *);
 IMPORT void   WINAPI Sleep(u32);
+IMPORT HANDLE WINAPI LoadLibraryA(const char *);
+IMPORT void  *WINAPI GetProcAddress(HANDLE, const char *);
 IMPORT i32    WINAPI QueryPerformanceCounter(i64 *);
 IMPORT i32    WINAPI QueryPerformanceFrequency(i64 *);
 IMPORT char  *WINAPI GetCommandLineA(void);
@@ -405,6 +407,12 @@ const char *plat_beside_exe(const char *name) {
 
 /* the first of the languages the user reads Windows in: "tr-TR" gives "tr" */
 void plat_keep_awake(int on) { (void)on; }   /* a desktop's screen is the user's to keep */
+int plat_open_url(const char *url) {                 /* ShellExecuteA(0, "open", url, ...): shell32 loaded only now */
+    static HANDLE (WINAPI *run)(HANDLE, const char *, const char *, const char *, const char *, i32);
+    if (!url) return 0;
+    if (!run) { HANDLE dll = LoadLibraryA("shell32.dll"); if (dll) *(void **)&run = GetProcAddress(dll, "ShellExecuteA"); }
+    return run && (usize)run(0, "open", url, 0, 0, 1) > 32;   /* SW_SHOWNORMAL; above 32: it went */
+}
 void plat_vibrate(int ms, int strength) { (void)ms; (void)strength; }   /* no motor here */
 
 const char *plat_language(void) {

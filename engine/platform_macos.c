@@ -529,9 +529,19 @@ const char *plat_arg(const char *prefix) {
     return 0;
 }
 
-/* the user's first language, from the system's list ("tr-TR" gives "tr"); else LANG */
 void plat_keep_awake(int on) { (void)on; }
 void plat_vibrate(int ms, int strength) { (void)ms; (void)strength; }   /* no motor here */
+int  plat_open_url(const char *url) {               /* [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:]] */
+    if (!url || !mac_runtime() || !mac_lib("/System/Library/Frameworks/AppKit.framework/AppKit")) return 0;
+    void *pool = pool_push();
+    id u = O(id, id)(mac_class("NSURL"), S("URLWithString:"), mac_str(url));
+    id ws = O(id)(mac_class("NSWorkspace"), S("sharedWorkspace"));
+    int ok = u && ws && O(i8, id)(ws, S("openURL:"), u);
+    pool_pop(pool);
+    return ok;
+}
+
+/* the user's first language, from the system's list ("tr-TR" gives "tr"); else LANG */
 
 const char *plat_language(void) {
     static char code[3];

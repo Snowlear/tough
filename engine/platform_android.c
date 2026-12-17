@@ -285,6 +285,48 @@ static void vib_setup(void) {
     vib_state = 1;
 }
 
+/* new Intent(ACTION_VIEW, Uri.parse(url)), in a task of its own, started by the activity; 0 when no app takes it */
+int plat_open_url(const char *url) {
+    void *env = 0;
+    if (!url || !activity || JNI(activity->vm, 4, i32 (*)(void *, void **, void *))(activity->vm, &env, 0) != 0 || !env) return 0;
+    if (JNI(env, 19, i32 (*)(void *, i32))(env, 16) != 0) { j_failed(env); return 0; }                         /* PushLocalFrame */
+    int ok = 0;
+    void *uri_c = JNI(env, 6, void *(*)(void *, const char *))(env, "android/net/Uri");                       /* FindClass */
+    void *int_c = j_failed(env) ? 0 : JNI(env, 6, void *(*)(void *, const char *))(env, "android/content/Intent");
+    if (j_failed(env)) int_c = 0;
+    void *parse = uri_c && int_c ? JNI(env, 113, void *(*)(void *, void *, const char *, const char *))       /* GetStaticMethodID */
+                                       (env, uri_c, "parse", "(Ljava/lang/String;)Landroid/net/Uri;") : 0;
+    void *make = parse && !j_failed(env) ? JNI(env, 33, void *(*)(void *, void *, const char *, const char *))   /* GetMethodID */
+                                               (env, int_c, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V") : 0;
+    if (j_failed(env)) make = 0;
+    JValue a[2];
+    a[0].j = a[1].j = 0;
+    a[0].l = make ? JNI(env, 167, void *(*)(void *, const char *))(env, url) : 0;                            /* NewStringUTF */
+    void *uri = a[0].l && !j_failed(env) ? JNI(env, 116, void *(*)(void *, void *, void *, const JValue *))(env, uri_c, parse, a) : 0;   /* CallStaticObjectMethodA */
+    if (j_failed(env)) uri = 0;
+    a[0].l = uri ? JNI(env, 167, void *(*)(void *, const char *))(env, "android.intent.action.VIEW") : 0;
+    a[1].l = uri;
+    void *in = a[0].l && !j_failed(env) ? JNI(env, 30, void *(*)(void *, void *, void *, const JValue *))(env, int_c, make, a) : 0;   /* NewObjectA */
+    if (j_failed(env)) in = 0;
+    if (in) {
+        void *flags = j_method(env, in, "addFlags", "(I)Landroid/content/Intent;");
+        JValue f;
+        f.j = 0;
+        f.i = 0x10000000;                            /* FLAG_ACTIVITY_NEW_TASK */
+        if (flags) { JNI(env, 36, void *(*)(void *, void *, void *, const JValue *))(env, in, flags, &f); j_failed(env); }
+        void *start = j_method(env, activity->object, "startActivity", "(Landroid/content/Intent;)V");
+        JValue s;
+        s.j = 0;
+        s.l = in;
+        if (start) {
+            JNI(env, 63, void (*)(void *, void *, void *, const JValue *))(env, activity->object, start, &s);   /* CallVoidMethodA */
+            ok = !j_failed(env);                     /* ActivityNotFoundException: no app takes it */
+        }
+    }
+    JNI(env, 20, void *(*)(void *, void *))(env, 0);                                                          /* PopLocalFrame */
+    return ok;
+}
+
 void plat_keep_awake(int on) { if (activity) ANativeActivity_setWindowFlags(activity, on ? 0x80 : 0, on ? 0 : 0x80); }
 void plat_vibrate(int ms, int strength) {
     if (ms <= 0 || tough_tv) return;

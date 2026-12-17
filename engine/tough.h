@@ -70,6 +70,10 @@ void  plat_vibrate(int ms, int strength);
 /* A phone's screen kept on while the game is in front (1, as it starts) or left to dim and lock as the phone's settings
  * say (0). Nothing on a computer. */
 void  plat_keep_awake(int on);
+/* A web page or a store's page opened by the system, out of the game: Android an Intent (ACTION_VIEW: market://
+ * opens Google Play; 0 when no app takes it, so a game can try https:// next), Windows the default browser
+ * (ShellExecute), macOS NSWorkspace. 1 sent on its way, 0 not (Linux: always 0). From the game's own thread. */
+int   plat_open_url(const char *url);
 void  plat_exit(int code);
 void  tough_crash_note(const char *s);               /* a line (the build, say) for crash.txt, if the game dies of a fault */
 int   plat_cpu_count(void);

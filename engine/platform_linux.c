@@ -99,9 +99,11 @@ const char *plat_arg(const char *prefix) {
 
 void plat_free(void *p, usize size) { if (p) sys3(SYS_munmap, p, size, 0); }
 
-/* from the environment, after argv: LC_ALL, then LC_MESSAGES, then LANG ("tr_TR.UTF-8" gives "tr") */
 void plat_keep_awake(int on) { (void)on; }
 void plat_vibrate(int ms, int strength) { (void)ms; (void)strength; }   /* no motor here */
+int  plat_open_url(const char *url) { (void)url; return 0; }   /* no one desktop's way to ask */
+
+/* from the environment, after argv: LC_ALL, then LC_MESSAGES, then LANG ("tr_TR.UTF-8" gives "tr") */
 
 const char *plat_language(void) {
     static const char *vars[3] = {"LC_ALL=", "LC_MESSAGES=", "LANG="};
