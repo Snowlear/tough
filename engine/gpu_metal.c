@@ -49,6 +49,21 @@ static const char shader_src[] =
     "fragment float4 ps2d(QO v [[stage_in]], texture2d<float> atlas [[texture(0)]], const device uint *scr [[buffer(1)]],\n"
     "                     constant uint2 &scr_size [[buffer(2)]], constant Params &P [[buffer(0)]]) {\n"
     "  if (v.mode == 1) { float4 t = atlas.sample(pt, v.uv); return float4(t.rgb * t.a, t.a); }\n"
+    /* liquid glass (gfx_glass) without a copy of the frame here: a see-through tint, the same rim and shade */
+    "  if (v.mode == 9) { float2 p = v.p.xy, hs = v.p.zw; float r = min(v.uv.x, min(hs.x, hs.y));\n"
+    "    int f = int(floor(v.uv.y)); float press = saturate((fract(v.uv.y) - 0.05) / 0.85);\n"
+    "    float2 q = abs(p) - (hs - r); float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
+    "    float cover = saturate(0.5 - d / 1.5); if (cover <= 0) discard_fragment();\n"
+    "    float2 n = (q.x > 0 || q.y > 0) ? normalize(max(q, float2(1e-4))) : (q.x > q.y ? float2(1, 0) : float2(0, 1));\n"
+    "    n *= float2(p.x < 0 ? -1 : 1, p.y < 0 ? -1 : 1);\n"
+    "    float bw = max(0.4 * min(hs.x, hs.y), 1.0), x = saturate(-d / bw), u = 1 - x;\n"
+    "    float a = (f & 4) != 0 ? 0.8 : (f & 2) != 0 ? 0.92 : (f & 8) != 0 ? 0.85 : 0.6;\n"
+    "    float3 c = (f & 4) != 0 ? float3(0.06, 0.08, 0.13) : mix(float3(0.16, 0.19, 0.27), v.col.rgb, 0.7 * v.col.a);\n"
+    "    if ((f & 4) == 0) { float2 L = float2(-0.55, -0.83); float dl = dot(n, L);\n"
+    "      float fres = u * u * u * u * 0.5 * (1 + 0.5 * press); c += fres * (max(dl, 0.0) + max(-dl, 0.0) * 0.25 + 0.15);\n"
+    "      c = mix(c, float3(1), 0.3 * max(-n.y, 0.0) * (1 - smoothstep(0.0, 1.5, -d)));\n"
+    "      c *= 1 - 0.12 * saturate(dot(p / hs, -L) * 0.5 + 0.5); c += 0.25 * press; a = max(a, fres); }\n"
+    "    a *= cover; return float4(saturate(c) * a, a); }\n"
     "  if (v.mode == 5) { int2 s = int2(scr_size), q = clamp(int2(floor(v.uv * float2(s))), int2(0), s - 1);\n"
     "    uint c = scr[q.y * s.x + q.x];\n"
     "    return float4(float((c >> 16) & 255u), float((c >> 8) & 255u), float(c & 255u), 255.0) / 255.0; }\n"
@@ -978,6 +993,7 @@ int gpu_water_begin(void) {
 void gpu_water_end(void) { water_pass = 0; mode = 0; }
 
 /* glass, after all else: blended over what is behind it, the depth tested but not written */
+int gpu_backdrop(void) { return 0; }                 /* no copy of the frame here yet: the glass is a see-through tint */
 void gpu_glass_begin(void) { glass_pass = 1; mode = 0; }
 void gpu_glass_end(void) { glass_pass = 0; mode = 0; }
 

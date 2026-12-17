@@ -235,6 +235,19 @@ void gfx_shadow(int cx, int cy, int rx, int ry, int alpha);   /* darken an ellip
 void gfx_bounds_begin(void);
 int gfx_bounds_end(int *x0, int *y0, int *x1, int *y1);
 void gfx_ball(int cx, int cy, int r, u32 color);               /* lit sphere */
+/* Liquid glass: a rounded box (radius r; r = h/2 a capsule) that bends, blurs and brightens what was drawn under it,
+ * lit on its rim like glass. On the GPU, what is under it is the frame as it stood at the frame's first glass (or at
+ * the last gfx_glass_refresh): copied once, made smaller, blurred; every glass of the frame reads that one copy, so
+ * draw the world and the content first, then the glass, then the labels on it. tint: ARGB, its alpha how much (the
+ * colour follows the brightness behind it: gold stays gold on dark and on light). press: 0..1, held down (more bend,
+ * more shine, a glow). On the CPU (and Metal): no blur and no bend, a frosted tint and the same rim.
+ * flags: GLASS_CLEAR (little blur, for an icon over the picture), GLASS_FROSTED (blur and darken only, no lens, no rim:
+ * a panel of content, not a control), GLASS_SOLID (less see-through: 75% filled), GLASS_CONTRAST (90% filled, a 2 px
+ * border), GLASS_PLAIN (no colour fringe at the rim: slow phones, battery). */
+enum { GLASS_CLEAR = 1, GLASS_CONTRAST = 2, GLASS_FROSTED = 4, GLASS_SOLID = 8, GLASS_PLAIN = 16 };
+void gfx_glass(f32 x, f32 y, f32 w, f32 h, f32 r, u32 tint, f32 press, int flags);
+void gfx_glass_refresh(void);                       /* the next glass copies the frame again (content drawn since) */
+extern f32 gfx_glass_light[2];                      /* where the light comes from, on the screen (x right, y down) */
 void gfx_sprite(const Image *img, int x, int y);              /* alpha-blended unless img->opaque */
 /* an image's alpha as a mask, stretched over w x h and coloured argb (alpha 0: opaque colour; smooth on
  * the GPU, nearest on the CPU): clouds, glows, anything drawn at many sizes from one picture */
@@ -536,6 +549,7 @@ void gpu_shadow_end(void);
 int  gpu_water_begin(void);                          /* the sea, last: a copy of the frame and its depth to read */
 int  gpu_water_shade(void);                          /* after the water's depth alone (if begin gave 2): now its colour */
 void gpu_water_end(void);
+int  gpu_backdrop(void);                           /* the frame so far, copied smaller and blurred, for gfx_glass */
 void gpu_glass_begin(void);                          /* see-through glass, after everything else: blended, no depth written */
 void gpu_glass_end(void);
 void gpu_mesh_free(void *gpu);

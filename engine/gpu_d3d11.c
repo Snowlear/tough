@@ -83,7 +83,59 @@ static const char shader_src[] =
     "            nointerpolation uint mode : MODE; };\n"
     "QO vs2d(Q v) { QO o; o.pos = float4(v.pos.x * 2 * inv_size.x - 1, 1 - v.pos.y * 2 * inv_size.y, 0, 1);\n"
     "  o.uv = v.uv; o.p = v.p; o.col = v.col; o.mode = v.mode; return o; }\n"
+    /* liquid glass (gfx_glass, mode 9): p.xy the point from the centre, p.zw the half size, uv.x the corner radius,
+       uv.y the flags and the press; the frame behind: backdrop (a quarter, blurred), backhalf (a half) */
+    "Texture2D backdrop : register(t12);\n"
+    "Texture2D backhalf : register(t13);\n"
+    "cbuffer GL : register(b1) { float4 glight; };\n"
+    "float3 g_back(float2 px, bool clr) { float2 uv = px * inv_size; float3 b = backdrop.SampleLevel(lin2, uv, 0).rgb;\n"
+    "  return clr ? lerp(b, backhalf.SampleLevel(lin2, uv, 0).rgb, 0.75) : b; }\n"
+    "float4 glass(QO v) {\n"
+    "  float2 p = v.p.xy, hs = v.p.zw; float r = min(v.uv.x, min(hs.x, hs.y));\n"
+    "  int f = (int)floor(v.uv.y); float press = saturate((frac(v.uv.y) - 0.05) / 0.85);\n"
+    "  bool clr = (f & 1) != 0, contrast = (f & 2) != 0, frosted = (f & 4) != 0, solid = (f & 8) != 0, plain = (f & 16) != 0, noback = (f & 32) != 0;\n"
+    "  float2 q = abs(p) - (hs - r); float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - r;\n"
+    "  float cover = saturate(0.5 - d / 1.5); if (cover <= 0) discard;\n"
+    "  float2 n = (q.x > 0 || q.y > 0) ? normalize(max(q, 1e-4)) : (q.x > q.y ? float2(1, 0) : float2(0, 1));\n"
+    "  n *= float2(p.x < 0 ? -1 : 1, p.y < 0 ? -1 : 1);\n"
+    "  float size = 2 * min(hs.x, hs.y), bw = max(0.2 * size, 1);\n"
+    "  float x = saturate(-d / bw), u = 1 - x, u4 = u * u * u * u;\n"
+    "  float y = pow(max(1 - u4, 0), 0.25);\n"
+    "  float slope = x < 1 ? u * u * u * pow(max(1 - u4, 1e-3), -0.75) : 0;\n"
+    "  float nz = rsqrt(1 + slope * slope * 0.25);\n"
+    "  float2 frag = v.pos.xy; float3 c;\n"
+    "  if (frosted) {\n"
+    "    c = noback ? float3(0.07, 0.09, 0.14) : lerp(g_back(frag, false), float3(0.05, 0.07, 0.12), 0.55);\n"
+    "    c += 0.06 * (1 - smoothstep(0, 1.5, -d));\n"
+    "  } else {\n"
+    "    float refr = (solid ? 0.3 : 1) * (1 + 0.3 * press) * (contrast ? 0 : 1);\n"
+    "    float off = 0.12 * size * (1 - y) * refr;\n"
+    "    float2 sp = frag - n * off;\n"
+    "    if (noback) c = float3(0.12, 0.15, 0.22);\n"
+    "    else {\n"
+    "      c = g_back(sp, clr);\n"
+    "      if (!plain && !contrast) { float k = 1.5 * (1 - y); c.r = g_back(sp - n * k, clr).r; c.b = g_back(sp + n * k, clr).b; }\n"
+    "    }\n"
+    "    float lum = dot(c, float3(0.2126, 0.7152, 0.0722));\n"
+    "    c = lerp(lum.xxx, c, 1.35);\n"
+    "    c = lerp(c, 1, 0.06 + 0.04 * (1 - lum));\n"
+    "    c = lerp(c, c * 0.5, smoothstep(0.55, 0.95, lum) * 0.6);\n"
+    "    c = lerp(c, v.col.rgb * (0.72 + 0.6 * lum), 0.7 * v.col.a);\n"
+    "    if (solid || contrast) c = lerp(c, v.col.a > 0 ? v.col.rgb : float3(0.13, 0.15, 0.21), contrast ? 0.9 : 0.75);\n"
+    "    float2 L = glight.xy; float dl = dot(n, L);\n"
+    "    float f1 = 1 - nz, fres = f1 * f1 * f1 * f1 * 0.5 * (1 + 0.5 * press);\n"
+    "    float band = 1 - smoothstep(0, max(bw * 0.3, 2), -d);\n"
+    "    c += (fres + band * 0.35) * (max(dl, 0) + max(-dl, 0) * 0.4 + 0.12) * (1 + 0.5 * press);\n"
+    "    c = lerp(c, 1, 0.3 * max(-n.y, 0) * (1 - smoothstep(0, 1.5, -d)));\n"
+    "    c *= 1 - 0.12 * saturate(dot(p / hs, -L) * 0.5 + 0.5);\n"
+    "    c += 0.25 * press * (1 - 0.7 * length(p / hs));\n"
+    "    if (contrast) c = lerp(c, 1, 0.8 * (1 - smoothstep(1, 2.5, -d)));\n"
+    "  }\n"
+    "  c += (frac(52.982 * frac(dot(frag, float2(0.06711056, 0.00583715)))) - 0.5) * (2.0 / 255);\n"
+    "  return float4(saturate(c) * cover, cover);\n"
+    "}\n"
     "float4 ps2d(QO v) : SV_Target {\n"
+    "  if (v.mode == 9) return glass(v);\n"
     "  if (v.mode == 1) { float4 t = atlas.Sample(pt, v.uv); return float4(t.rgb * t.a, t.a); }\n"
     "  if (v.mode == 5) return float4(screen.Sample(pt, v.uv).rgb, 1);\n"
     "  if (v.mode == 6) { float a = atlas.Sample(pt, v.uv).a * v.col.a; return float4(v.col.rgb * a, a); }\n"
@@ -391,6 +443,12 @@ static const char shader_src[] =
     "float4 psbright(BO v) : SV_Target { return float4(max(taps4(v.uv, 1) - 1, 0), 1); }\n"
     "float4 psdown(BO v) : SV_Target { return float4(taps4(v.uv, 1), 1); }\n"
     "float4 psup(BO v) : SV_Target { return float4(taps4(v.uv, 0.5), 0); }\n"
+    /* the glass's blur: nine taps one way (five reads between texels), twice each way */
+    "float3 blur9(float2 uv, float2 d) { float w, h; atlas.GetDimensions(w, h); d *= 1.6 / float2(w, h);\n"
+    "  return atlas.Sample(lin2, uv).rgb * 0.2270 + (atlas.Sample(lin2, uv + d * 1.3846).rgb + atlas.Sample(lin2, uv - d * 1.3846).rgb) * 0.3162\n"
+    "       + (atlas.Sample(lin2, uv + d * 3.2308).rgb + atlas.Sample(lin2, uv - d * 3.2308).rgb) * 0.0703; }\n"
+    "float4 psblurh(BO v) : SV_Target { return float4(blur9(v.uv, float2(1, 0)), 1); }\n"
+    "float4 psblurv(BO v) : SV_Target { return float4(blur9(v.uv, float2(0, 1)), 1); }\n"
     /* the multisampled depth made plain for the sea to read: the nearest of the samples (depth is reversed) */
     "float psdepth(BO v) : SV_Target { int2 p = int2(v.pos.xy); uint w, h, n; msdepth.GetDimensions(w, h, n); float d = 0;\n"
     "  [loop] for (uint i = 0; i < n; i++) d = max(d, msdepth.Load(p, i)); return d; }\n";
@@ -420,6 +478,9 @@ static void *cur_rtv, *cur_dsv, *cur_ro, *cur_dsrv;
 static int ms_on, ms_pending;
 /* the scene beyond white: drawn into hdr_tex (or the 4x target in its format), to rt_tex at the end of the 3D */
 static void *hdr_tex, *hdr_rtv, *hdr_srv, *bl_tex[4], *bl_rtv[4], *bl_srv[4], *pstone, *psbright, *psdown, *psup;
+/* the glass's backdrop: the frame copied (full), halved, quartered and blurred (two of a quarter) */
+static void *bd_tex[4], *bd_rtv[4], *bd_srv[4], *psblurh, *psblurv, *cb_glass;
+static int bd_w, bd_h;
 static int hdr_on, hdr_want, scene_done, bl_w[4], bl_h[4];
 static u32 scene_fmt = FMT_BGRA8;
 static int rt_w, rt_h;
@@ -459,9 +520,9 @@ static usize blob_size(void *b) { return M(b, BLOB_Size, usize)(b); }
  * Compiled on every core at once (D3DCompile takes a while), and kept in tough-shaders.cache next to
  * the program: the next start with the same shader source reads them from there. A file that does not
  * match (another source, another engine) is simply made again. */
-enum { SH_VS2D, SH_PS2D, SH_VS3D, SH_PS3D, SH_VSB, SH_PSB, SH_VSS0, SH_VSS1, SH_PSD, SH_PST, SH_PSBR, SH_PSDN, SH_PSUP, SHADERS };
-static const char *const sh_entry[SHADERS] = {"vs2d", "ps2d", "vs3d", "ps3d", "vsblit", "psblit", "vsshadow0", "vsshadow1", "psdepth", "pstone", "psbright", "psdown", "psup"};
-static const char *const sh_target[SHADERS] = {"vs_4_0", "ps_4_0", "vs_4_0", "ps_4_0", "vs_4_0", "ps_4_0", "vs_4_0", "vs_4_0", "ps_4_1", "ps_4_0", "ps_4_0", "ps_4_0", "ps_4_0"};
+enum { SH_VS2D, SH_PS2D, SH_VS3D, SH_PS3D, SH_VSB, SH_PSB, SH_VSS0, SH_VSS1, SH_PSD, SH_PST, SH_PSBR, SH_PSDN, SH_PSUP, SH_PSBH, SH_PSBV, SHADERS };
+static const char *const sh_entry[SHADERS] = {"vs2d", "ps2d", "vs3d", "ps3d", "vsblit", "psblit", "vsshadow0", "vsshadow1", "psdepth", "pstone", "psbright", "psdown", "psup", "psblurh", "psblurv"};
+static const char *const sh_target[SHADERS] = {"vs_4_0", "ps_4_0", "vs_4_0", "ps_4_0", "vs_4_0", "ps_4_0", "vs_4_0", "vs_4_0", "ps_4_1", "ps_4_0", "ps_4_0", "ps_4_0", "ps_4_0", "ps_4_0", "ps_4_0"};
 typedef struct { const void *code; usize size; void *blob; } ShaderCode;
 static ShaderCode sh[SHADERS];
 static CompileFn sh_fn;
@@ -624,6 +685,8 @@ int gpu_init(void *window) {
         SHADER(DEV_CreatePS, SH_PSBR, psbright);
         SHADER(DEV_CreatePS, SH_PSDN, psdown);
         SHADER(DEV_CreatePS, SH_PSUP, psup);   /* reading multisampled depth: 10.1 */
+        SHADER(DEV_CreatePS, SH_PSBH, psblurh);
+        SHADER(DEV_CreatePS, SH_PSBV, psblurv);
     }
 #undef SHADER
     InputElem e2[5] = {{"POSITION", 0, FMT_RG32F, 0, 0, 0, 0}, {"TEXCOORD", 0, FMT_RG32F, 0, 8, 0, 0},
@@ -649,6 +712,7 @@ int gpu_init(void *window) {
     if (!vs2d || !ps2d || !vs3d || !ps3d || !vsblit || !psblit || !layout2d || !layout3d) return 0;
 
     cbuf = make_buffer(sizeof(GpuParams), BIND_CB, USAGE_DYNAMIC, 0);
+    cb_glass = make_buffer(16, BIND_CB, USAGE_DYNAMIC, 0);
     /* premultiplied alpha everywhere: opaque output has alpha 1, shadows are black with alpha */
     BlendDesc bd = {0};
     bd.rt[0] = (TargetBlend){1, 2 /* ONE */, 6 /* INV_SRC_ALPHA */, 1, 2, 6, 1, 0xF};
@@ -897,6 +961,54 @@ static void tonemap(int full) {                      /* the float frame into rt_
 }
 
 void gpu_scene_end(void) { if (hdr_on && !scene_done) tonemap(1); }
+
+/* ---------------------------------------------------------------- the glass's backdrop (gfx_glass)
+ * The frame as it stands, copied, made a half and a quarter of its size (four taps each) and the quarter blurred twice
+ * both ways: what every glass of the frame bends and frosts. Once a frame, when gfx.c meets the first glass. */
+int gpu_backdrop(void) {
+    if (!psblurh || !psblurv || !psdown || !cb_glass || !rt_tex) return 0;
+    if (!bd_tex[0] || bd_w != rt_w || bd_h != rt_h) {
+        for (int i = 0; i < 4; i++) { RELEASE(bd_srv[i]); RELEASE(bd_rtv[i]); RELEASE(bd_tex[i]); }
+        int w[4] = {rt_w, (rt_w + 1) / 2, (rt_w + 3) / 4, (rt_w + 3) / 4}, h[4] = {rt_h, (rt_h + 1) / 2, (rt_h + 3) / 4, (rt_h + 3) / 4};
+        for (int i = 0; i < 4; i++) {
+            bd_tex[i] = make_texture(w[i], h[i], FMT_BGRA8, (i ? BIND_RT : 0) | BIND_SRV, USAGE_DEFAULT);
+            if (!bd_tex[i]) return 0;
+            bd_srv[i] = make_srv(bd_tex[i]);
+            if (i) bd_rtv[i] = make_rtv(bd_tex[i]);
+        }
+        bd_w = rt_w; bd_h = rt_h;
+    }
+    if (hdr_on && !scene_done) tonemap(0);           /* (2D before any 3D in a float frame: made plain first) */
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 0, 0, 0);
+    if (cur_rtv == ms_rtv && ms_on) M(ctx, CTX_Resolve, void, void *, u32, void *, u32, u32)(ctx, bd_tex[0], 0, ms_tex, 0, FMT_BGRA8);
+    else M(ctx, CTX_CopyResource, void, void *, void *)(ctx, bd_tex[0], rt_tex);
+    int qw = (rt_w + 3) / 4, qh = (rt_h + 3) / 4;
+    fs_pass(bd_rtv[1], (rt_w + 1) / 2, (rt_h + 1) / 2, psdown, bd_srv[0], 0, 0);
+    fs_pass(bd_rtv[2], qw, qh, psdown, bd_srv[1], 0, 0);
+    for (int i = 0; i < 2; i++) {
+        fs_pass(bd_rtv[3], qw, qh, psblurh, bd_srv[2], 0, 0);
+        fs_pass(bd_rtv[2], qw, qh, psblurv, bd_srv[3], 0, 0);
+    }
+    Mapped m;
+    if (M(ctx, CTX_Map, HRESULT, void *, u32, u32, u32, Mapped *)(ctx, cb_glass, 0, MAP_DISCARD, 0, &m) >= 0) {
+        f32 *g = m.data;
+        g[0] = gfx_glass_light[0]; g[1] = gfx_glass_light[1]; g[2] = g[3] = 0;
+        M(ctx, CTX_Unmap, void, void *, u32)(ctx, cb_glass, 0);
+    }
+    M(ctx, CTX_PSSetCB, void, u32, u32, void *const *)(ctx, 1, 1, &cb_glass);
+    void *dsv = cur_rtv == rt_rtv && (ms_on || scene_done) ? 0 : cur_dsv;   /* (after the 3D the 2D has no depth) */
+    M(ctx, CTX_OMSetRT, void, u32, void *const *, void *)(ctx, 1, &cur_rtv, dsv);
+    void *bsrv[2] = {bd_srv[2], bd_srv[1]};          /* (after the target: one still bound as a target is not read) */
+    M(ctx, CTX_PSSetSRV, void, u32, u32, void *const *)(ctx, 12, 2, bsrv);
+    Viewport vp = {0, 0, (f32)rt_w, (f32)rt_h, 0, 1};
+    M(ctx, CTX_RSSetViewports, void, u32, const Viewport *)(ctx, 1, &vp);
+    f32 bf[4] = {0, 0, 0, 0};
+    M(ctx, CTX_OMSetBlend, void, void *, const f32 *, u32)(ctx, blend_premul, bf, 0xFFFFFFFF);
+    mode = 0;
+    bound_tex = 0;
+    draws_now += 6;
+    return 1;
+}
 
 /* the 4x frame into rt_tex, once, when it is to be shown or read (a float frame with no 3D in it: as drawn) */
 static void resolve_frame(void) {

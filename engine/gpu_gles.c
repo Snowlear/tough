@@ -102,6 +102,7 @@ enum { EGL_ALPHA_SIZE = 0x3021, EGL_BLUE_SIZE = 0x3022, EGL_GREEN_SIZE = 0x3023,
     X(i32, GetUniformLocation, (u32 program, const char *name)) \
     X(void, Uniform1i, (i32 at, i32 v)) \
     X(void, Uniform1f, (i32 at, f32 v)) \
+    X(void, Uniform2f, (i32 at, f32 x, f32 y)) \
     X(u32, GetUniformBlockIndex, (u32 program, const char *name)) \
     X(void, UniformBlockBinding, (u32 program, u32 block, u32 binding)) \
     X(void, GenBuffers, (i32 n, u32 *names)) \
@@ -199,6 +200,59 @@ enum { GL_TRIANGLES = 4, GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x40
        (a scale and a shift; shk.w: a fog bank is on), the way to the sun in view space */ \
     "  highp vec4 shk; highp vec4 sho; highp vec4 sunv; };\n"
 
+/* Liquid glass (gfx_glass, mode 9): v_p.xy the point from the shape's centre, v_p.zw its half size, v_uv.x the
+ * corner radius, v_uv.y the flags (whole part) and how far it is pressed ((the rest - 0.05) / 0.85). The frame behind is the
+ * blurred quarter-size copy (backdrop) and the plain half-size one (backhalf), read at gl_FragCoord. */
+#define GLASS_GLSL \
+    "uniform mediump sampler2D backdrop; uniform mediump sampler2D backhalf;\n" \
+    "vec3 g_back(vec2 px, bool clr) { vec2 uv = px * inv_size;\n" \
+    "  vec3 b = textureLod(backdrop, uv, 0.0).rgb; return clr ? mix(b, textureLod(backhalf, uv, 0.0).rgb, 0.75) : b; }\n" \
+    "vec4 glass() {\n" \
+    "  vec2 p = v_p.xy, hs = v_p.zw; float r = min(v_uv.x, min(hs.x, hs.y));\n" \
+    "  int f = int(floor(v_uv.y)); float press = clamp((fract(v_uv.y) - 0.05) / 0.85, 0.0, 1.0);\n" \
+    "  bool clr = (f & 1) != 0, contrast = (f & 2) != 0, frosted = (f & 4) != 0, solid = (f & 8) != 0, plain = (f & 16) != 0, noback = (f & 32) != 0;\n" \
+    "  vec2 q = abs(p) - (hs - r); float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n" \
+    "  float cover = clamp(0.5 - d / 1.5, 0.0, 1.0); if (cover <= 0.0) discard;\n" \
+    "  vec2 n = (q.x > 0.0 || q.y > 0.0) ? normalize(max(q, vec2(1e-4))) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));\n" \
+    "  n *= vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);\n" \
+    "  float size = 2.0 * min(hs.x, hs.y), bw = max(0.2 * size, 1.0);\n" \
+    "  float x = clamp(-d / bw, 0.0, 1.0), u = 1.0 - x, u4 = u * u * u * u;\n" \
+    "  float y = pow(max(1.0 - u4, 0.0), 0.25);\n" \
+    "  float slope = x < 1.0 ? u * u * u * pow(max(1.0 - u4, 1e-3), -0.75) : 0.0;\n" \
+    "  float nz = inversesqrt(1.0 + slope * slope * 0.25);\n" \
+    "  vec2 frag = gl_FragCoord.xy; vec3 c;\n" \
+    "  if (frosted) {\n" \
+    "    c = noback ? vec3(0.07, 0.09, 0.14) : mix(g_back(frag, false), vec3(0.05, 0.07, 0.12), 0.55);\n" \
+    "    c += vec3(0.06) * (1.0 - smoothstep(0.0, 1.5, -d));\n" \
+    "  } else {\n" \
+    "    float refr = (solid ? 0.3 : 1.0) * (1.0 + 0.3 * press) * (contrast ? 0.0 : 1.0);\n" \
+    "    float off = 0.12 * size * (1.0 - y) * refr;\n" \
+    "    vec2 sp = frag - n * off;\n" \
+    "    if (noback) c = vec3(0.12, 0.15, 0.22);\n" \
+    "    else {\n" \
+    "      c = g_back(sp, clr);\n" \
+    "      if (!plain && !contrast) { float k = 1.5 * (1.0 - y);\n" \
+    "        c.r = g_back(sp - n * k, clr).r; c.b = g_back(sp + n * k, clr).b; }\n" \
+    "    }\n" \
+    "    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));\n" \
+    "    c = mix(vec3(lum), c, 1.35);\n" \
+    "    c = mix(c, vec3(1.0), 0.06 + 0.04 * (1.0 - lum));\n" \
+    "    c = mix(c, c * 0.5, smoothstep(0.55, 0.95, lum) * 0.6);\n" \
+    "    c = mix(c, v_col.rgb * (0.72 + 0.6 * lum), 0.7 * v_col.a);\n" \
+    "    if (solid || contrast) c = mix(c, v_col.a > 0.0 ? v_col.rgb : vec3(0.13, 0.15, 0.21), contrast ? 0.9 : 0.75);\n" \
+    "    vec2 L = glight; float dl = dot(n, L);\n" \
+    "    float f1 = 1.0 - nz, fres = f1 * f1 * f1 * f1 * 0.5 * (1.0 + 0.5 * press);\n" \
+    "    float band = 1.0 - smoothstep(0.0, max(bw * 0.3, 2.0), -d);\n" \
+    "    c += (fres + band * 0.35) * (max(dl, 0.0) + max(-dl, 0.0) * 0.4 + 0.12) * (1.0 + 0.5 * press);\n" \
+    "    c = mix(c, vec3(1.0), 0.3 * max(-n.y, 0.0) * (1.0 - smoothstep(0.0, 1.5, -d)));\n" \
+    "    c *= 1.0 - 0.12 * clamp(dot(p / hs, -L) * 0.5 + 0.5, 0.0, 1.0);\n" \
+    "    c += vec3(0.25 * press) * (1.0 - 0.7 * length(p / hs));\n" \
+    "    if (contrast) c = mix(c, vec3(1.0), 0.8 * (1.0 - smoothstep(1.0, 2.5, -d)));\n" \
+    "  }\n" \
+    "  c += (fract(52.982 * fract(dot(frag, vec2(0.06711056, 0.00583715)))) - 0.5) * (2.0 / 255.0);\n" \
+    "  return vec4(clamp(c, 0.0, 1.0) * cover, cover);\n" \
+    "}\n"
+
 /* 2D quads: solid, sprite, circle, shadow, lit ball, full-screen image. Pictures come up as their bytes
  * lie in memory (blue first), so what is read from one is turned round here, not on the CPU. */
 static const char vs2d_src[] =
@@ -215,7 +269,9 @@ static const char fs2d_src[] =
     PARAMS
     "precision mediump sampler2D;\n#define NOISE_TEX(t,uv) textureLod(t,uv,0.0).bg\n"
 #include "cloud_shader.h"
+    "uniform vec2 glight;\n" GLASS_GLSL
     "void main() {\n"
+    "  if (v_mode == 9u) { o = glass(); return; }\n"
     "  if (v_mode == 1u) { vec4 t = textureLod(atlas, v_uv, 0.0).bgra; o = vec4(t.rgb * t.a, t.a); return; }\n"
     "  if (v_mode == 5u) { o = vec4(textureLod(screen, v_uv, 0.0).bgr, 1.0); return; }\n"
     "  if (v_mode == 6u) { float a = textureLod(atlas, v_uv, 0.0).a * v_col.a; o = vec4(v_col.rgb * a, a); return; }\n"
@@ -547,6 +603,19 @@ static const char vsblit_src[] =
     "uniform float flip; out vec2 v_uv;\n"
     "void main() { vec2 uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); v_uv = uv;\n"
     "  gl_Position = vec4(uv.x * 2.0 - 1.0, (1.0 - uv.y * 2.0) * flip, 0.0, 1.0); }\n";
+/* the glass's blur: one way, nine taps (five reads between texels), as wide as the backdrop's quarter size wants */
+static const char vsblur_src[] =
+    "precision highp float;\n"
+    "out vec2 v_uv;\n"
+    "void main() { vec2 uv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); v_uv = uv;\n"
+    "  gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); }\n";
+static const char fsblur_src[] =
+    "precision mediump float;\n"
+    "uniform sampler2D src; uniform highp vec2 dir; in highp vec2 v_uv; out vec4 o;\n"
+    "void main() { vec3 c = texture(src, v_uv).rgb * 0.2270;\n"
+    "  c += (texture(src, v_uv + dir * 1.3846).rgb + texture(src, v_uv - dir * 1.3846).rgb) * 0.3162;\n"
+    "  c += (texture(src, v_uv + dir * 3.2308).rgb + texture(src, v_uv - dir * 3.2308).rgb) * 0.0703;\n"
+    "  o = vec4(c, 1.0); }\n";
 static const char fsblit_src[] =
     "precision mediump float;\n"
     "uniform sampler2D src; uniform float swap; in highp vec2 v_uv; out vec4 o;\n"
@@ -570,14 +639,16 @@ static int es31, revz, has_aniso, has_ms_tex, max_tex, msaa_best = 1;
 static f32 max_aniso;
 static char gpu_name[128];
 
-enum { U_ATLAS, U_SCREEN, U_MESH, U_SHADOW, U_ATLAS_LIN, U_BLIT, U_WORK, U_DETAIL };   /* texture units; U_WORK: for making textures */
-enum { P_2D, P_BLIT, P_SHADOW, P_WATER, P_WATER_S, P_3D, P_3D_S, P_3D_L, P_3D_SL, PROGRAMS };
+enum { U_ATLAS, U_SCREEN, U_MESH, U_SHADOW, U_ATLAS_LIN, U_BLIT, U_WORK, U_DETAIL, U_BACKDROP, U_BACKHALF };   /* texture units; U_WORK: for making textures */
+enum { P_2D, P_BLIT, P_BLUR, P_SHADOW, P_WATER, P_WATER_S, P_3D, P_3D_S, P_3D_L, P_3D_SL, PROGRAMS };
 /* every OpenGL name we hold: forgotten together when the context is lost */
 static struct {
     u32 prog[PROGRAMS], ubo, quad_vb, quad_vao, inst_vb, empty_vao, smp_near, smp_lin;
     u32 rt_tex, rt_fbo, depth_rb, ms_fbo, ms_color, ms_depth, shadow_tex, shadow_fbo, atlas_tex, screen_tex;
-    i32 u_flip, u_swap, u_casc;
+    i32 u_flip, u_swap, u_casc, u_dir, u_glight;
+    u32 bd_tex[3], bd_fbo[3];                        /* the glass's backdrop: half size, then two of a quarter */
 } G;
+static int bd_w, bd_h;
 static u8 prog_tried[PROGRAMS];
 static int rt_w, rt_h, rt_samples, ms_on, ms_valid, rt_valid;
 static int shadow_made, shadow_casc = -1, glass_pass, water_pass;
@@ -771,8 +842,9 @@ static u32 program(const char *defs, const char *vs, const char *fs) {
     u32 block = glGetUniformBlockIndex(p, "P");
     if (block != 0xFFFFFFFFu) glUniformBlockBinding(p, block, 0);
     use_program(p);                                  /* its textures' units, said once */
-    static const char *const smp[] = {"atlas", "screen", "meshtex", "shadowmap", "atlas_lin", "src", "work", "detailtex"};
-    for (int i = 0; i < 8; i++) {
+    static const char *const smp[] = {"atlas", "screen", "meshtex", "shadowmap", "atlas_lin", "src", "work", "detailtex",
+                                      "backdrop", "backhalf"};
+    for (int i = 0; i < 10; i++) {
         i32 at = glGetUniformLocation(p, smp[i]);
         if (at >= 0) glUniform1i(at, i);
     }
@@ -781,7 +853,7 @@ static u32 program(const char *defs, const char *vs, const char *fs) {
 
 /* a program of the 3D text, made when a frame first needs it (0: the driver would not take it) */
 static u32 prog3d(int which) {
-    static const char *const defs[PROGRAMS] = {0, 0, "#define SHADOW_PASS\n", "#define WATER\n", "#define WATER\n#define SHADOWS\n", "",
+    static const char *const defs[PROGRAMS] = {0, 0, 0, "#define SHADOW_PASS\n", "#define WATER\n", "#define WATER\n#define SHADOWS\n", "",
                                                 "#define SHADOWS\n", "#define LIGHTS\n", "#define SHADOWS\n#define LIGHTS\n"};
     if (!G.prog[which] && !prog_tried[which]) {
         char d[96];
@@ -834,6 +906,9 @@ static int objects_make(void) {
     G.prog[P_2D] = program("", vs2d_src, fs2d_src);
     G.prog[P_BLIT] = program("", vsblit_src, fsblit_src);
     if (!G.prog[P_2D] || !G.prog[P_BLIT] || !prog3d(P_3D)) { say("OpenGL ES: a shader the driver would not take (see above); the GPU is ", gpu_name); return 0; }
+    G.prog[P_BLUR] = program("", vsblur_src, fsblur_src);   /* (without it: glass with no copy of the frame) */
+    if (G.prog[P_BLUR]) G.u_dir = glGetUniformLocation(G.prog[P_BLUR], "dir");
+    G.u_glight = glGetUniformLocation(G.prog[P_2D], "glight");
     G.u_flip = glGetUniformLocation(G.prog[P_BLIT], "flip");
     G.u_swap = glGetUniformLocation(G.prog[P_BLIT], "swap");
 
@@ -862,6 +937,8 @@ static int objects_make(void) {
     glBindSampler(U_ATLAS, G.smp_near);
     glBindSampler(U_SCREEN, G.smp_near);
     glBindSampler(U_ATLAS_LIN, G.smp_lin);
+    glBindSampler(U_BACKDROP, G.smp_lin);
+    glBindSampler(U_BACKHALF, G.smp_lin);
     glBindBuffer(GL_UNIFORM_BUFFER, G.ubo);
     glBufferData(GL_UNIFORM_BUFFER, sizeof(GpuParams) + 48, 0, GL_DYNAMIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, G.ubo);
@@ -1162,6 +1239,68 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     glass_pass = water_pass = 0;
 }
 
+/* ---------------------------------------------------------------- the glass's backdrop
+ * The frame as it stands, made a half and a quarter of its size (the GPU's own filter, two halvings) and the quarter
+ * blurred both ways: what every gfx_glass of the frame bends and frosts. Once a frame (gfx.c asks): on a phone's GPU it
+ * stores the frame drawn so far and takes it up again, which is a cost. */
+static void backdrop_make(void) {
+    int w = (rt_w + 1) / 2, h = (rt_h + 1) / 2, qw = (rt_w + 3) / 4, qh = (rt_h + 3) / 4;
+    if (G.bd_tex[0] && bd_w == rt_w && bd_h == rt_h) return;
+    if (G.bd_tex[0]) { glDeleteTextures(3, G.bd_tex); glDeleteFramebuffers(3, G.bd_fbo); }
+    glGenTextures(3, G.bd_tex);
+    glGenFramebuffers(3, G.bd_fbo);
+    for (int i = 0; i < 3; i++) {
+        tex_at(U_WORK, G.bd_tex[i]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, i ? qw : w, i ? qh : h);
+        use_fbo(G.bd_fbo[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, G.bd_tex[i], 0);
+        use_viewport(i ? qw : w, i ? qh : h);
+        glClear(GL_COLOR_BUFFER_BIT);                /* (never read as garbage) */
+    }
+    bd_w = rt_w; bd_h = rt_h;
+}
+
+int gpu_backdrop(void) {
+    if (!egl_ctx || !G.prog[P_BLUR]) return 0;
+    frame_target(0, 0);
+    backdrop_make();
+    int w = (rt_w + 1) / 2, h = (rt_h + 1) / 2, qw = (rt_w + 3) / 4, qh = (rt_h + 3) / 4;
+    if (ms_on && !has_ms_tex) {                      /* the samples into rt_tex first; they stay, the frame goes on */
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, G.ms_fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, G.rt_fbo);
+        glBlitFramebuffer(0, 0, rt_w, rt_h, 0, 0, rt_w, rt_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, G.rt_fbo);   /* (a texture that takes the samples itself: resolved as it is left) */
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, G.bd_fbo[0]);
+    glBlitFramebuffer(0, 0, rt_w, rt_h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, G.bd_fbo[0]);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, G.bd_fbo[1]);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, qw, qh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    cur_fbo = ~0u;
+    use_program(G.prog[P_BLUR]);
+    set_blend(0);
+    set_depth(0);
+    set_cull(0);
+    use_vao(G.empty_vao);
+    use_viewport(qw, qh);
+    for (int pass = 0; pass < 2; pass++) {           /* twice both ways: a wide, soft frost */
+        use_fbo(G.bd_fbo[2]);
+        glUniform2f(G.u_dir, 1.6f / (f32)qw, 0);
+        tex_at(U_BLIT, G.bd_tex[1]);
+        glBindSampler(U_BLIT, G.smp_lin);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        use_fbo(G.bd_fbo[1]);
+        glUniform2f(G.u_dir, 0, 1.6f / (f32)qh);
+        tex_at(U_BLIT, G.bd_tex[2]);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    tex_at(U_BACKDROP, G.bd_tex[1]);
+    tex_at(U_BACKHALF, G.bd_tex[0]);
+    frame_target(0, 0);                              /* back to the frame */
+    draws_now += 4;
+    return 1;
+}
+
 /* ---------------------------------------------------------------- 2D */
 void gpu_quads(const GpuQuadVertex *v, int n) {
     if (n <= 0 || !egl_ctx) return;
@@ -1180,6 +1319,7 @@ void gpu_quads(const GpuQuadVertex *v, int n) {
     mem_copy(to, v, bytes);
     glUnmapBuffer(GL_ARRAY_BUFFER);
     use_program(G.prog[P_2D]);
+    if (G.u_glight >= 0) glUniform2f(G.u_glight, gfx_glass_light[0], gfx_glass_light[1]);
     use_vao(G.quad_vao);
     set_blend(1);
     set_depth(0);

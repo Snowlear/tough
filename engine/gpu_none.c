@@ -30,6 +30,7 @@ void gpu_shadow_end(void) {}
 int gpu_water_begin(void) { return 0; }
 int gpu_water_shade(void) { return 0; }
 void gpu_water_end(void) {}
+int gpu_backdrop(void) { return 0; }
 void gpu_glass_begin(void) {}
 void gpu_glass_end(void) {}
 void gpu_screen_image(const u32 *pixels, int w, int h) { (void)pixels; (void)w; (void)h; }

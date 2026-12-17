@@ -543,6 +543,90 @@ int gfx_save_bmp(const char *path) {
     return plat_write_file(path, b, size);
 }
 
+/* ---------------------------------------------------------------- liquid glass (gfx_glass)
+ * The CPU's: no blur and no bend (a band of rows cannot look at the rows of another), but the same colour, the
+ * same light on the rim and the same shade inside: what the GPU's shader does, less the lens. */
+typedef struct { f32 x, y, w, h, r, press; u32 tint; i32 flags; } GlassCmd;
+f32 gfx_glass_light[2] = {-0.55f, -0.83f};
+static f32 glass_sdf(f32 px, f32 py, f32 hw, f32 hh, f32 r, f32 *nx, f32 *ny) {   /* <0 inside; the outward normal */
+    f32 ax = px < 0 ? -px : px, ay = py < 0 ? -py : py;
+    f32 qx = ax - (hw - r), qy = ay - (hh - r), d;
+    if (qx > 0 || qy > 0) {
+        f32 mx = qx > 0 ? qx : 0, my = qy > 0 ? qy : 0, l = tough_sqrtf(mx * mx + my * my);
+        d = l - r;
+        *nx = l > 1e-4f ? mx / l : 0; *ny = l > 1e-4f ? my / l : 1;
+        if (qx > 0 && qy <= 0) { *nx = 1; *ny = 0; } else if (qy > 0 && qx <= 0) { *nx = 0; *ny = 1; }
+    } else { d = (qx > qy ? qx : qy) - r; if (qx > qy) { *nx = 1; *ny = 0; } else { *nx = 0; *ny = 1; } }
+    if (px < 0) *nx = -*nx;
+    if (py < 0) *ny = -*ny;
+    return d;
+}
+static f32 clamp01(f32 v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+static void exec_glass(const Band *b, const void *p) {
+    const GlassCmd *g = p;
+    f32 hw = g->w * 0.5f, hh = g->h * 0.5f, cx = g->x + hw, cy = g->y + hh;
+    f32 r = g->r < hw ? g->r : hw; if (r > hh) r = hh; if (r < 0) r = 0;
+    f32 size = 2 * (hw < hh ? hw : hh), bw = 0.2f * size;
+    f32 tr = (g->tint >> 16 & 255) / 255.0f, tg = (g->tint >> 8 & 255) / 255.0f, tb = (g->tint & 255) / 255.0f, ta = (g->tint >> 24) / 255.0f;
+    int frosted = g->flags & GLASS_FROSTED, solid = g->flags & GLASS_SOLID, contrast = g->flags & GLASS_CONTRAST;
+    f32 lx = gfx_glass_light[0], ly = gfx_glass_light[1];
+    int x0 = (int)max64((i64)g->x - 1, 0), x1 = (int)min64((i64)(g->x + g->w) + 1, b->w - 1);
+    for (int y = row_lo(b, (int)g->y - 1), y1 = row_hi(b, (int)(g->y + g->h) + 1); y <= y1; y++) {
+        u32 *row = b->fb + y * b->w;
+        for (int x = x0; x <= x1; x++) {
+            f32 nx, ny, d = glass_sdf(x + 0.5f - cx, y + 0.5f - cy, hw, hh, r, &nx, &ny);
+            f32 cover = clamp01(0.5f - d / 1.5f);
+            if (cover <= 0) continue;
+            u32 v = row[x];
+            f32 cr = (v >> 16 & 255) / 255.0f, cg = (v >> 8 & 255) / 255.0f, cb = (v & 255) / 255.0f;
+            f32 lum = 0.2126f * cr + 0.7152f * cg + 0.0722f * cb;
+            f32 e = clamp01(-d / (bw > 1 ? bw : 1));                     /* 0 at the rim, 1 inside the bezel */
+            if (frosted) {                                                /* content: darkened, no lens */
+                cr = cr * 0.45f + 0.05f * 0.55f; cg = cg * 0.45f + 0.07f * 0.55f; cb = cb * 0.45f + 0.12f * 0.55f;
+                if (-d < 1.5f) { cr += 0.08f; cg += 0.08f; cb += 0.08f; }
+            } else {
+                cr = lum + (cr - lum) * 1.35f; cg = lum + (cg - lum) * 1.35f; cb = lum + (cb - lum) * 1.35f;
+                f32 veil = 0.08f * (1 - lum) + 0.10f;                    /* no blur here: a little more veil instead */
+                cr += (1 - cr) * veil; cg += (1 - cg) * veil; cb += (1 - cb) * veil;
+                f32 pull = lum > 0.55f ? (lum - 0.55f) * 0.9f : 0;      /* bright behind: toward the middle */
+                cr -= cr * pull * 0.5f; cg -= cg * pull * 0.5f; cb -= cb * pull * 0.5f;
+                f32 k = 0.55f + 0.8f * lum, m = 0.6f * ta;
+                cr += (tr * k - cr) * m; cg += (tg * k - cg) * m; cb += (tb * k - cb) * m;
+                if (solid || contrast) {
+                    f32 f = contrast ? 0.9f : 0.75f, br = ta > 0 ? tr : 0.13f, bg = ta > 0 ? tg : 0.15f, bb2 = ta > 0 ? tb : 0.21f;
+                    cr += (br - cr) * f; cg += (bg - cg) * f; cb += (bb2 - cb) * f;
+                }
+                f32 slope = e < 1 ? 1 - e : 0, nz = 1 / tough_sqrtf(1 + slope * slope * 4);
+                f32 f1 = 1 - nz, fres = f1 * f1 * f1 * f1 * 0.5f * (1 + 0.5f * g->press);
+                f32 dl = nx * lx + ny * ly;
+                f32 spec = fres * ((dl > 0 ? dl : 0) + (dl < 0 ? -dl : 0) * 0.25f + 0.15f);
+                cr += spec; cg += spec; cb += spec;
+                if (-d < 1.5f && ny < -0.2f) { f32 h = 0.3f * -ny; cr += (1 - cr) * h; cg += (1 - cg) * h; cb += (1 - cb) * h; }
+                f32 away = clamp01(((x - cx) / hw * -lx + (y - cy) / hh * -ly) * 0.5f + 0.5f);
+                f32 shade = 1 - 0.12f * away;
+                cr *= shade; cg *= shade; cb *= shade;
+                f32 glow = 0.25f * g->press;
+                cr += glow; cg += glow; cb += glow;
+                if (contrast && -d < 2) { cr += (1 - cr) * 0.8f; cg += (1 - cg) * 0.8f; cb += (1 - cb) * 0.8f; }
+            }
+            u32 R = (u32)(clamp01(cr) * 255 + 0.5f), G = (u32)(clamp01(cg) * 255 + 0.5f), B = (u32)(clamp01(cb) * 255 + 0.5f);
+            if (cover < 1) {
+                u32 k = (u32)(cover * 256);
+                R = ((v >> 16 & 255) * (256 - k) + R * k) >> 8; G = ((v >> 8 & 255) * (256 - k) + G * k) >> 8; B = ((v & 255) * (256 - k) + B * k) >> 8;
+            }
+            row[x] = R << 16 | G << 8 | B;
+        }
+    }
+}
+void gfx_glass(f32 x, f32 y, f32 w, f32 h, f32 r, u32 tint, f32 press, int flags) {
+    if (w <= 0 || h <= 0) return;
+    bounds((int)x, (int)y, (int)(x + w) + 1, (int)(y + h) + 1);
+    GlassCmd *g = gfx_cmd_push(exec_glass, (int)y - 1, (int)(y + h) + 1, sizeof *g);
+    g->x = x; g->y = y; g->w = w; g->h = h; g->r = r; g->tint = tint; g->press = press < 0 ? 0 : press > 1 ? 1 : press; g->flags = flags;
+}
+static void exec_glass_refresh(const Band *b, const void *p) { (void)b; (void)p; }
+void gfx_glass_refresh(void) { gfx_cmd_push(exec_glass_refresh, 0, 0, 4); }
+
 /* ---------------------------------------------------------------- GPU translation */
 
 static GpuQuadVertex *qv;
@@ -818,7 +902,7 @@ static void gpu_run(void) {
     gpu_mark(GPU_SHADOW);
     const f32 W = (f32)gfx_w, H = (f32)gfx_h;
     const u32 white = 0xFFFFFFFFu;
-    int run = 0;
+    int run = 0, backdrop_done = 0, backdrop_ok = 0;
     for (int k = 0; k < ncmds;) {
         const Cmd *c = &cmds[k];
         const void *a = arena + c->off;
@@ -916,7 +1000,18 @@ static void gpu_run(void) {
                 quad((f32)o->x, (f32)o->y, (f32)(o->x + o->w), (f32)(o->y + o->h), col, col, u0+du, v0+dv, u1-du, v1-dv,
                      0, 0, 1, 1, 7);
             }
-        } else if (e == exec_text) gpu_text(a);
+        } else if (e == exec_glass) {
+            const GlassCmd *o = a;
+            if (!backdrop_done) { qflush(); backdrop_ok = gpu_backdrop(); backdrop_done = 1; }
+            f32 hw = o->w * 0.5f, hh = o->h * 0.5f, r = o->r;
+            if (r > hw) r = hw;
+            if (r > hh) r = hh;
+            u32 col = rgba8(o->tint & 0xFFFFFF, o->tint >> 24);
+            int fl = o->flags | (backdrop_ok ? 0 : 32);                 /* 32: no copy of the frame (frosted tint only) */
+            f32 code = (f32)fl + 0.05f + o->press * 0.85f;
+            quad(o->x - 1, o->y - 1, o->x + o->w + 1, o->y + o->h + 1, col, col, r, code, r, code, o->x + hw, o->y + hh, hw, hh, 9);
+        } else if (e == exec_glass_refresh) backdrop_done = 0;
+        else if (e == exec_text) gpu_text(a);
         else if (e == g3d_exec_zclear) { qflush(); gpu_clear_depth(); }
         /* other commands (custom ones from gfx_cmd_push) only exist on the CPU renderer */
         k++;
