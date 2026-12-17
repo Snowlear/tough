@@ -1256,7 +1256,9 @@ Image *text_image(Font *f, f32 px, const char *s, f32 track, int *base) {
 
 /* the font's chain: a letter it lacks is drawn from fb (and fb's own chain after it) */
 void font_fallback(Font *f, Font *fb) {
-    if (!f || !fb || f == fb) return;
+    if (!f || f == fb) return;
+    for (int i = 0; i < TX_LCACHE; i++) tx_lc[i].f = 0;   /* what was laid out with the old chain is not kept */
+    if (!fb) { f->next = 0; return; }             /* 0: the chain cut off here */
     Font *k = f;
     while (k->next) { if (k->next == fb) return; k = k->next; }
     k->next = fb;

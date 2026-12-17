@@ -282,7 +282,7 @@ Image *text_image(Font *f, f32 px, const char *utf8, f32 track, int *base);   /*
 /* Every script: a font's chain gives the letters it lacks (an Arabic, a Devanagari, a CJK font after a Latin one);
  * Arabic and Hebrew run right to left (numbers and names in them left to right); Arabic's joined forms, the Indic
  * scripts' conjuncts and matras, Khmer, Myanmar, Thai: the font's own OpenType rules (shape.c). */
-void  font_fallback(Font *f, Font *fb);              /* fb after f's chain */
+void  font_fallback(Font *f, Font *fb);              /* fb after f's chain; fb 0: f's chain emptied */
 enum { TEXT_AUTO, TEXT_LTR, TEXT_RTL };
 void  text_direction(int dir);                       /* the paragraph's direction (TEXT_AUTO: from its first strong letter) */
 void  text_language(const char *opentype_tag);       /* "MAR ", "NEP ", "URD ", "FAR "...: a language's own glyphs; 0 none */
