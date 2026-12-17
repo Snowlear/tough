@@ -105,6 +105,8 @@ int  plat_open_url(const char *url) { (void)url; return 0; }   /* no one desktop
 
 /* from the environment, after argv: LC_ALL, then LC_MESSAGES, then LANG ("tr_TR.UTF-8" gives "tr") */
 
+const char *plat_locale(void);
+
 const char *plat_language(void) {
     static const char *vars[3] = {"LC_ALL=", "LC_MESSAGES=", "LANG="};
     static char code[3];
@@ -354,3 +356,5 @@ int plat_audio_open(int rate, int frames, void (*fill)(i16 *out, int frames)) { 
 
 void plat_wait(volatile i32 *addr, i32 seen) { sys6(SYS_futex, (i64)addr, 128, seen, 0, 0, 0); }   /* WAIT_PRIVATE */
 void plat_wake_all(volatile i32 *addr) { sys6(SYS_futex, (i64)addr, 129, 0x7FFFFFFF, 0, 0, 0); }   /* WAKE_PRIVATE */
+
+const char *plat_locale(void) { return plat_language(); }   /* the language alone, for now */

@@ -543,6 +543,8 @@ int  plat_open_url(const char *url) {               /* [[NSWorkspace sharedWorks
 
 /* the user's first language, from the system's list ("tr-TR" gives "tr"); else LANG */
 
+const char *plat_locale(void);
+
 const char *plat_language(void) {
     static char code[3];
     void *(*langs)(void) = 0;
@@ -810,3 +812,5 @@ int plat_audio_open(int rate, int frames, void (*fill)(i16 *out, int frames)) {
     }
     return aq_start(queue, 0) == 0;
 }
+
+const char *plat_locale(void) { return plat_language(); }   /* the language alone, for now */

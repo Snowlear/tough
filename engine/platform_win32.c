@@ -415,6 +415,20 @@ int plat_open_url(const char *url) {                 /* ShellExecuteA(0, "open",
 }
 void plat_vibrate(int ms, int strength) { (void)ms; (void)strength; }   /* no motor here */
 
+/* the first UI language as Windows names it: "pt-BR", "zh-Hant-TW", "tr-TR" */
+const char *plat_locale(void) {
+    static char code[24];
+    u16 buf[256];
+    u32 n = 0, len = 256;
+    if (GetUserPreferredUILanguages(0x8, &n, buf, &len) && n > 0) {
+        int k = 0;
+        for (; buf[k] && buf[k] < 128 && k < 23; k++) code[k] = (char)buf[k];
+        code[k] = 0;
+        if (k >= 2) return code;
+    }
+    return "en";
+}
+
 const char *plat_language(void) {
     static char code[3];
     u16 buf[256];

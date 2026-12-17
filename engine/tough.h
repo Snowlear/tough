@@ -61,6 +61,7 @@ int   plat_has_arg(const char *flag);
 const char *plat_arg(const char *prefix);           /* text after "--name=" on the command line, or 0 */
 const char *plat_beside_exe(const char *name);      /* the full path of a file next to the program (static buffer) */
 usize plat_memory(void);                             /* bytes the program has in use (its own, private), 0 if unknown */
+const char *plat_locale(void);                      /* the language and its region where known: "pt-BR", "zh-Hant-TW"; "en" if unknown */
 const char *plat_language(void);                    /* the user's language, two small letters ("en", "tr"); "en" if unknown */
 /* A buzz of the phone's motor: ms long, strength 1 (faint) .. 255 (full). Nothing where there is no motor
  * (a desktop, a television). Call it from the game's own thread (update or draw). On Android the manifest

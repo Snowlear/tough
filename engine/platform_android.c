@@ -402,6 +402,22 @@ void plat_sleep_ms(int ms) {
     nanosleep(ts, 0);
 }
 
+/* "pt-BR", "zh-TW": the language and the country the phone is set to ("en" alone if there is no country) */
+const char *plat_locale(void) {
+    static char code[8];
+    void *c = AConfiguration_new();
+    if (!c) return "en";
+    AConfiguration_fromAssetManager(c, activity->assets);
+    char l[3] = {0}, r[3] = {0};
+    AConfiguration_getLanguage(c, l);
+    AConfiguration_getCountry(c, r);
+    AConfiguration_delete(c);
+    if (!(l[0] >= 'a' && l[0] <= 'z' && l[1] >= 'a' && l[1] <= 'z')) return "en";
+    code[0] = l[0]; code[1] = l[1]; code[2] = 0;
+    if (r[0] >= 'A' && r[0] <= 'Z' && r[1] >= 'A' && r[1] <= 'Z') { code[2] = '-'; code[3] = r[0]; code[4] = r[1]; code[5] = 0; }
+    return code;
+}
+
 const char *plat_language(void) {
     static char code[3];
     void *c = AConfiguration_new();
