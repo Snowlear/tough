@@ -22,6 +22,9 @@
 #                            APK gets a debug key (fine for your own phone, refused by Google Play) and the
 #                            bundle is left unsigned.
 #   --min-sdk N              the oldest Android (default and lowest: 26, Android 8.0)
+#   --define NAME=VALUE      -DNAME=VALUE for the engine's code and the game's (--define NAME alone: 1), so a build
+#                            can switch a setting without its code being edited: --define ADS_REAL=1. Once for
+#                            each name; build.sh and build.ps1 (-Define) take the same
 #   --vibrate                the game buzzes the phone (plat_vibrate): the manifest asks for VIBRATE
 #   --admob-id ID            the app's id in AdMob (ca-app-pub-...~...): needed by a game that shows ads, and
 #                            only by it
@@ -64,7 +67,7 @@ set -e
 root="$(cd "$(dirname "$0")" && pwd)"
 src=""; out=""; name=""; app_id=""; title=""; version="1.0"; vcode="1"; res=""; ares=""; orient="fullUser"
 abis="arm64-v8a,armeabi-v7a,x86_64"; want_apk=0; want_aab=0; keystore=""; alias=""; min_sdk=26; install=0; vibrate=""
-admob_id=""; ad_id=1; games_id=""; sidekick=""; games_string=""
+defines=(); admob_id=""; ad_id=1; games_id=""; sidekick=""; games_string=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) shift 2 ;;
@@ -82,6 +85,9 @@ while [ $# -gt 0 ]; do
         --key-alias) alias="$2"; shift 2 ;;
         --min-sdk) min_sdk="$2"; shift 2 ;;
         --admob-id) admob_id="$2"; shift 2 ;;
+        --define)
+            case "${2%%=*}" in ''|[0-9]*|*[!A-Za-z0-9_]*) echo "--define: '$2': NAME=VALUE, NAME a C name (letters, digits, _)" >&2; exit 1 ;; esac
+            defines+=("-D$2"); shift 2 ;;
         --games-id) games_id="$2"; shift 2 ;;
         --sidekick) sidekick="$2"; shift 2 ;;
         --no-ad-id) ad_id=0; shift ;;
@@ -92,7 +98,7 @@ while [ $# -gt 0 ]; do
         --icon|--cpu|--cc) shift 2 ;;                 # the Mac build's
         --app|--run|--all) shift ;;
         --) break ;;
-        -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,/^set -e$/p' "$0" | sed '$d'; exit 0 ;;
         -*) echo "unknown option: $1" >&2; exit 1 ;;
         *) src="$1"; shift ;;
     esac
@@ -172,7 +178,7 @@ for abi in $(echo "$abis" | tr ',' ' '); do
     esac
     mkdir -p "$work/lib/$abi" "$work/symbols/$abi" "$work/parts/$abi"
     cflags=(-O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden
-            -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}")
+            -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" ${defines[@]+"${defines[@]}"})
     # the store, the ads, the network, the local network and Play Games in an archive: the linker takes each only
     # into a game that calls store_*, ads_*, net_*, lan_*, or cloud_* and achievement_*
     parts=()

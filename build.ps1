@@ -9,14 +9,21 @@
 #   -Cpu baseline                                -> x86-64 builds for CPUs older than 2013 (no AVX2)
 # A game that lives outside this repository passes its own main file and output folder:
 #   ..\tough\build.ps1 C:\games\mygame\src\main.c -OutDir C:\games\mygame\build -Name mygame
+# -Define NAME=VALUE (or NAME alone, which is 1; several: -Define ADS_REAL=1,LEVEL=3) gives -DNAME=VALUE to the
+# engine's code and the game's, so a build switches a setting without its code being edited; build.sh and
+# build_android.sh take the same as --define.
 # -WinExtra adds files to Windows builds only: a .rc whose ICON 1 becomes the exe's and the window's icon.
 param([string]$Source = "examples\bounce3d.c",
       [ValidateSet("windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos-arm64", "macos-x64")][string]$Target = "windows-x64",
       [ValidateSet("modern", "baseline")][string]$Cpu = "modern",
-      [string]$OutDir = "", [string]$Name = "", [string[]]$WinExtra = @(),
+      [string]$OutDir = "", [string]$Name = "", [string[]]$WinExtra = @(), [string[]]$Define = @(),
       [string[]]$RunArgs = @(), [switch]$Run, [switch]$All)
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
+$defs = @(foreach ($d in $Define) {
+    if (($d -split "=", 2)[0] -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*$') { throw "-Define: '$d': NAME=VALUE, NAME a C name (letters, digits, _)" }
+    "-D$d"
+})
 
 $zig = Get-Command zig -ErrorAction SilentlyContinue
 $zig = if ($zig) { $zig.Source } else {
@@ -31,6 +38,7 @@ function Build-One($src, $target) {
     $engine = "base", "core", "gfx", "g3d", "phys", "text", "audio", "intro" | ForEach-Object { Join-Path $root "engine\$_.c" }
     $common = "-O3", "-std=c11", "-ffreestanding", "-nostdlib", "-fno-stack-protector", "-fno-builtin",
               "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", (Join-Path $root "engine")
+    $common += $defs
     if ($target -like "windows-*") {
         $arch = if ($target -eq "windows-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $dir "$name.exe"

@@ -15,6 +15,9 @@
 # main.c -> main.icns), --resources DIR copies the game's files into it (plat_read_file finds them there),
 # --id com.you.game names it.
 #   ./build.sh examples/bounce.c --target android     -> build/android/bounce.apk (see build_android.sh)
+#   --define NAME=VALUE (or --define NAME, which is 1): -DNAME=VALUE for the engine's code and the game's, so a
+#   build can switch a setting without its code being edited (--define ADS_REAL=1); given again for each name.
+#   build_android.sh and build.ps1 (-Define NAME=VALUE) take the same.
 # The compiler: the system's clang (xcode-select --install), else zig cc (brew install zig); --cc picks one.
 set -e
 root="$(cd "$(dirname "$0")" && pwd)"
@@ -27,7 +30,7 @@ for a in "$@"; do
 done
 src="$root/examples/bounce3d.c"
 target=""; cpu="modern"; out=""; name=""; app=0; run=0; all=0; cc=""; icon=""; res=""; bundle_id=""
-run_args=()
+run_args=(); defines=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) target="$2"; shift 2 ;;
@@ -38,11 +41,14 @@ while [ $# -gt 0 ]; do
         --icon) icon="$2"; shift 2 ;;
         --resources) res="$2"; shift 2 ;;
         --id) bundle_id="$2"; shift 2 ;;
+        --define)
+            case "${2%%=*}" in ''|[0-9]*|*[!A-Za-z0-9_]*) echo "--define: '$2': NAME=VALUE, NAME a C name (letters, digits, _)" >&2; exit 1 ;; esac
+            defines+=("-D$2"); shift 2 ;;
         --app) app=1; shift ;;
         --run) run=1; shift ;;
         --all) all=1; shift ;;
         --) shift; run_args=("$@"); break ;;
-        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
         -*) echo "unknown option: $1" >&2; exit 1 ;;
         *) src="$1"; shift ;;
     esac
@@ -81,13 +87,13 @@ build_one() {   # $1 source, $2 target (macos-arm64 or macos-x64), $3 output fil
     tmp="$(mktemp -d)"
     for f in store store_try ads ads_try net net_macos lan_macos cloud cloud_try; do
         "$@" -O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin \
-            -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" -c "$root/engine/$f.c" -o "$tmp/$f.o"
+            -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" ${defines[@]+"${defines[@]}"} -c "$root/engine/$f.c" -o "$tmp/$f.o"
         parts+=("$tmp/$f.o")
     done
     if [ "$cc" = "zig" ]; then zig ar rcs "$tmp/parts.a" "${parts[@]}"
     else ar rcs "$tmp/parts.a" "${parts[@]}"; fi
     "$@" -O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin \
-        -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" \
+        -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" ${defines[@]+"${defines[@]}"} \
         "$root/engine/base.c" "$root/engine/core.c" "$root/engine/gfx.c" "$root/engine/g3d.c" \
         "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" "$root/engine/intro.c" \
         "$root/engine/platform_macos.c" "$root/engine/gpu_metal.c" "$s" "$tmp/parts.a" \
