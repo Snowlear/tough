@@ -3,6 +3,7 @@ package org.tough;
 import android.app.Activity;
 import android.app.Application;
 import android.app.NativeActivity;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -23,6 +24,7 @@ import com.google.android.gms.ads.FullScreenContentCallback;
 import com.google.android.gms.ads.LoadAdError;
 import com.google.android.gms.ads.MobileAds;
 import com.google.android.gms.ads.RequestConfiguration;
+import com.google.android.gms.ads.initialization.AdapterStatus;
 import com.google.android.gms.ads.interstitial.InterstitialAd;
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback;
 import com.google.android.gms.ads.rewarded.RewardedAd;
@@ -33,6 +35,7 @@ import com.google.android.ump.ConsentRequestParameters;
 import com.google.android.ump.UserMessagingPlatform;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The ads' Java half: Google's AdMob and, before it, the form that asks the player what the law where they live
@@ -176,11 +179,27 @@ final class ToughAds implements Application.ActivityLifecycleCallbacks, View.OnL
         new Thread(() -> MobileAds.initialize(app, status -> main.post(() -> {      // off the main thread, as Google asks
             open = true;
             Log.i(TAG, "ads: on" + (children ? ", as for children" : "") + (testDevices.isEmpty() ? "" : ", test devices " + testDevices));
+            for (Map.Entry<String, AdapterStatus> e : status.getAdapterStatusMap().entrySet()) {   // AdMob's own and each network's (--ad-sources)
+                AdapterStatus a = e.getValue();
+                Log.i(TAG, "ads: " + e.getKey() + (a.getInitializationState() == AdapterStatus.State.READY ? " ready" : " not ready: " + a.getDescription()));
+            }
+            if (inspector() && activity != null)                         // --ad-inspector: which network answered each ad
+                MobileAds.openAdInspector(activity, error -> { if (error != null) Log.w(TAG, "ads: the ad inspector: " + error.getMessage()); });
             state(1);
             load(FULL);
             load(REWARD);
             strip();
         }))).start();
+    }
+
+    /** Whether the build asked for AdMob's ad inspector (build_android.sh --ad-inspector). */
+    private boolean inspector() {
+        try {
+            Bundle m = app.getPackageManager().getApplicationInfo(app.getPackageName(), PackageManager.GET_META_DATA).metaData;
+            return m != null && m.getBoolean("org.tough.AD_INSPECTOR");
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
     }
 
     private void again(Activity a) {

@@ -30,6 +30,13 @@
 #                            only by it
 #   --no-ad-id               a game with ads that must not read the phone's advertising id (one made for
 #                            children alone): the manifest does not ask for it
+#   --ad-sources LIST        other ad networks that bid for the game's ads through AdMob (mediation): applovin,
+#                            unity, liftoff (once Vungle), mintegral, pangle, meta (Audience Network). The package
+#                            gets each one's AdMob adapter and SDK (engine/android/ads/NAME.lock, written by
+#                            tools/play_libs.py), nothing in the game's code changes: the networks are set up in
+#                            AdMob, and added to the consent message's ad partners there
+#   --ad-inspector           AdMob's ad inspector opens once the ads are on, to see on a test phone which network
+#                            answered each ad: for testing only, never for Google Play
 #   --games-id ID            the game's project id in Play Games Services (Play Console, Play Games Services,
 #                            Configuration: a number): needed by a game that calls cloud_* or achievement_*, and
 #                            only by it
@@ -67,7 +74,7 @@ set -e
 root="$(cd "$(dirname "$0")" && pwd)"
 src=""; out=""; name=""; app_id=""; title=""; version="1.0"; vcode="1"; res=""; ares=""; orient="fullUser"
 abis="arm64-v8a,armeabi-v7a,x86_64"; want_apk=0; want_aab=0; keystore=""; alias=""; min_sdk=26; install=0; vibrate=""
-defines=(); admob_id=""; ad_id=1; games_id=""; sidekick=""; games_string=""
+defines=(); admob_id=""; ad_id=1; ad_sources=""; ad_inspector=""; games_id=""; sidekick=""; games_string=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) shift 2 ;;
@@ -89,6 +96,8 @@ while [ $# -gt 0 ]; do
             case "${2%%=*}" in ''|[0-9]*|*[!A-Za-z0-9_]*) echo "--define: '$2': NAME=VALUE, NAME a C name (letters, digits, _)" >&2; exit 1 ;; esac
             defines+=("-D$2"); shift 2 ;;
         --games-id) games_id="$2"; shift 2 ;;
+        --ad-sources) ad_sources="$2"; shift 2 ;;
+        --ad-inspector) ad_inspector=1; shift ;;
         --sidekick) sidekick="$2"; shift 2 ;;
         --no-ad-id) ad_id=0; shift ;;
         --apk) want_apk=1; shift ;;
@@ -222,6 +231,23 @@ printf '%s\n' "$syms" | grep -q ' [tT] cloud_start$' && { has_games=1; libs="${l
 if [ -z "$has_ads" ] && [ -n "$admob_id" ]; then
     echo "--admob-id: the game calls no ads_*, so it has no ads and the id is left out" >&2
 fi
+if [ -z "$has_ads" ] && { [ -n "$ad_sources" ] || [ -n "$ad_inspector" ]; }; then
+    echo "--ad-sources, --ad-inspector: the game calls no ads_*, so it has no ads and they are left out" >&2
+    ad_sources=""; ad_inspector=""
+fi
+# the ad networks, by our names (and the adapters' own: vungle, facebook), each once
+sources=()
+for s in $(echo "$ad_sources" | tr ',' ' '); do
+    case "$s" in vungle) s=liftoff ;; facebook) s=meta ;; esac
+    [ -f "$root/engine/android/ads/$s.lock" ] || { echo "--ad-sources: no network named $s ($(cd "$root/engine/android/ads" 2>/dev/null && ls *.lock 2>/dev/null | sed 's/\.lock$//' | tr '\n' ' ')); a new one is added to tools/play_libs.py" >&2; exit 1; }
+    case " ${sources[*]} " in *" $s "*) ;; *) sources+=("$s") ;; esac
+done
+if [ -n "$ad_inspector" ] && [ "$want_aab" = 1 ]; then
+    echo "--ad-inspector with --aab: the ad inspector is for a test phone; a bundle for Google Play is made without it" >&2
+fi
+if [ "${#sources[@]}" -gt 0 ] && [ "$ad_id" = 0 ]; then
+    echo "--ad-sources with --no-ad-id: of these networks, only those certified for Google Play's Families program may show ads to children" >&2
+fi
 if [ -z "$has_games" ] && [ -n "$games_id" ]; then
     echo "--games-id: the game calls no cloud_* or achievement_*, so it has no Play Games and the id is left out" >&2
 fi
@@ -242,6 +268,18 @@ if [ -n "$libs" ]; then
     play="$work/play"
     lock="$root/engine/android/$libs.lock"
     [ -f "$lock" ] || { echo "engine/android/$libs.lock is not written yet: run  python tools/play_libs.py $libs  once (it pins Google's libraries; commit what it writes)" >&2; exit 1; }
+    if [ "${#sources[@]}" -gt 0 ]; then
+        # the set's lock and the networks' as one: a library already in it (by its group and name) is taken once
+        # (tools/play_libs.py saw that each comes out at one version), the oldest Android the newest any asks for
+        mkdir -p "$work/play-lock"
+        all="$work/play-lock/$libs.lock"
+        for s in "${sources[@]}"; do printf '%s\n' "$root/engine/android/ads/$s.lock"; done |
+            { echo "$lock"; cat; } | while read -r f; do tr -d '\r' < "$f"; done |
+            awk '$1 == "min-sdk" { if ($2 > m) m = $2; next } /^#/ || NF == 0 { next }
+                 { ga = $3; sub("/[^/]*/[^/]*$", "", ga); if (!(ga in seen)) { seen[ga] = 1; print } }
+                 END { print "min-sdk " m }' > "$all"
+        lock="$all"
+    fi
     need="$(tr -d '\r' < "$lock" | awk '$1 == "min-sdk" { print $2 }')"      # (a Windows checkout may have CRLF lines)
     [ "$min_sdk" -lt "$need" ] && { echo "--min-sdk: Google's libraries need $need" >&2; exit 1; }
     cache="$TOUGH_BILLING_CACHE"
@@ -256,10 +294,15 @@ if [ -n "$libs" ]; then
         case "$hash" in ''|'#'*|min-sdk) continue ;; esac
         file="$cache/$path"
         if [ ! -f "$file" ] || [ "$(sha "$file")" != "$hash" ]; then
-            case "$repo" in google) url="https://dl.google.com/dl/android/maven2/$path" ;; *) url="https://repo1.maven.org/maven2/$path" ;; esac
+            case "$repo" in                           # (tools/play_libs.py's REPOS)
+            google) url="https://dl.google.com/dl/android/maven2/$path" ;;
+            mintegral) url="https://dl-maven-android.mintegral.com/repository/mbridge/$path" ;;
+            pangle) url="https://artifact.bytedance.com/repository/pangle/$path" ;;
+            *) url="https://repo1.maven.org/maven2/$path" ;;
+            esac
             mkdir -p "$(dirname "$file")"
             curl -fsSL -o "$file.part" "$url" || { echo "cannot download $url" >&2; exit 1; }
-            [ "$(sha "$file.part")" = "$hash" ] || { rm -f "$file.part"; echo "$url is not the file $libs.lock names" >&2; exit 1; }
+            [ "$(sha "$file.part")" = "$hash" ] || { rm -f "$file.part"; echo "$url is not the file its lock names" >&2; exit 1; }
             mv "$file.part" "$file"
         fi
         n=$((n + 1))
@@ -270,6 +313,20 @@ if [ -n "$libs" ]; then
             (cd "$play/aar/$n" && unzip -q -o "$file")
             [ -f "$play/aar/$n/classes.jar" ] && jars+=("$(native "$play/aar/$n/classes.jar")")
             for j in "$play/aar/$n"/libs/*.jar; do [ -f "$j" ] && jars+=("$(native "$j")"); done
+            # a network's native code (tools/play_libs.py saw its 64-bit libraries laid out for 16 KB pages), for
+            # the CPUs the game is built for
+            if [ -d "$play/aar/$n/jni" ]; then
+                for abi in $(echo "$abis" | tr ',' ' '); do
+                    if ls "$play/aar/$n/jni/$abi"/*.so >/dev/null 2>&1; then
+                        for so in "$play/aar/$n/jni/$abi"/*.so; do
+                            [ -f "$work/lib/$abi/$(basename "$so")" ] && { echo "$path: its $(basename "$so") has the name of another library in the package" >&2; exit 1; }
+                            cp "$so" "$work/lib/$abi/"
+                        done
+                    else
+                        echo "$path has no native code for $abi: on those devices its network will not answer" >&2
+                    fi
+                done
+            fi
             case "$pkg" in
             *:nores) packages+=("${pkg%:nores}") ;;
             -) ;;
@@ -282,12 +339,20 @@ if [ -n "$libs" ]; then
     link_extra+=(--auto-add-overlay)
     # their part of the manifest, with the game's id
     part="$play/play.xml"
-    tr -d '\r' < "$root/engine/android/$libs.xml" > "$part"
+    if [ "${#sources[@]}" -gt 0 ]; then              # the set's part and the networks', joined
+        parts_xml=("$(native "$root/engine/android/$libs.xml")")
+        for s in "${sources[@]}"; do parts_xml+=("$(native "$root/engine/android/ads/$s.xml")"); done
+        java "$(native "$root/tools/ManifestParts.java")" "$(native "$part")" "${parts_xml[@]}"
+        tr -d '\r' < "$part" > "$part.new"; mv "$part.new" "$part"
+    else
+        tr -d '\r' < "$root/engine/android/$libs.xml" > "$part"
+    fi
     # a game that must not read the advertising id does not ask for it
     [ "$ad_id" = 1 ] || { grep -v 'AD_ID"' "$part" > "$part.new"; mv "$part.new" "$part"; }
     play_top="$(printf '\n'; sed -n '/^<!-- application -->$/q;p' "$part" | sed '1,/-->$/d' | sed "s/\${applicationId}/$app_id/g")"
     play_app="$(printf '\n'; sed '1,/^<!-- application -->$/d' "$part" | sed -e "s/\${applicationId}/$app_id/g" -e 's/^/    /')"
-    play_java=(); play_keep=""
+    play_java=(); play_keep=""; source_pro=()
+    for s in ${sources[@]+"${sources[@]}"}; do source_pro+=(--pg-conf "$root/engine/android/ads/$s.pro"); done
     if [ -n "$has_store" ]; then
         cp "$root/engine/android/ToughStore.java" "$work/java/org/tough/"
         play_java+=("$work/java/org/tough/ToughStore.java"); play_keep="$play_keep
@@ -303,7 +368,13 @@ if [ -n "$libs" ]; then
         play_app="$play_app
         <meta-data android:name=\"com.google.android.gms.ads.APPLICATION_ID\" android:value=\"$admob_id\" />
         <meta-data android:name=\"com.google.android.gms.ads.DELAY_APP_MEASUREMENT_INIT\" android:value=\"true\" />"
+        [ -n "$ad_inspector" ] && play_app="$play_app
+        <meta-data android:name=\"org.tough.AD_INSPECTOR\" android:value=\"true\" />"
         printf '%s %s\n' "android" "ads: Google Mobile Ads $(sed -n 's#.*/play-services-ads/\([^/]*\)/.*#\1#p' "$lock"), consent form $(sed -n 's#.*/user-messaging-platform/\([^/]*\)/.*#\1#p' "$lock")$([ "$ad_id" = 1 ] || echo ', no advertising id')" >&2
+        for s in ${sources[@]+"${sources[@]}"}; do
+            printf '%s %s\n' "android" "ads: $s through AdMob (adapter $(tr -d '\r' < "$root/engine/android/ads/$s.lock" | sed -n '1s/.* adapter \([^ ]*\) .*/\1/p'))" >&2
+        done
+        [ -z "$ad_inspector" ] || echo "android ads: the ad inspector opens once the ads are on (for testing, not for Google Play)" >&2
     fi
     if [ -n "$has_games" ]; then
         cp "$root/engine/android/ToughCloud.java" "$work/java/org/tough/"
@@ -467,7 +538,7 @@ if [ -n "$play" ]; then
     # crash report back into the real ones (the bundle carries it to Google Play)
     mkdir -p "$play/dex" "$play/root"
     if ! java -cp "$bt/lib/d8.jar" com.android.tools.r8.R8 --release --min-api "$min_sdk" --lib "$platform/android.jar" \
-        --output "$play/dex" --pg-conf "$root/engine/android/$libs.pro" --pg-conf "$play/manifest.pro" \
+        --output "$play/dex" --pg-conf "$root/engine/android/$libs.pro" "${source_pro[@]}" --pg-conf "$play/manifest.pro" \
         --pg-conf "$play/tough.pro" --pg-map-output "$play/mapping.txt" "$play/app.jar" "${jars[@]}" > "$play/r8.log" 2>&1; then
         cat "$play/r8.log" >&2
         exit 1

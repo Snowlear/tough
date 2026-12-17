@@ -18,8 +18,22 @@ cache build_android.sh uses, and writes three files the build reads, to be looke
     engine/android/SET.xml    what the libraries add to the manifest (permissions, activities, services)
     engine/android/SET.pro    the libraries' own rules for the shrinker (R8)
 The build downloads only what the lock names, and only a file whose SHA-256 matches.
+
+AdMob can let other ad networks bid for each ad (mediation): for that the package needs the network's AdMob
+adapter and the network's own SDK, nothing in the game's code. Each network has its own three files, in
+engine/android/ads/NAME.lock, .xml and .pro, with only what the ads set does not have already; build_android.sh
+--ad-sources applovin,unity,... adds them to the set the game uses:
+
+    python tools/play_libs.py sources                # every network, at the newest adapter for our ads version
+    python tools/play_libs.py sources applovin=13.3.1.0   # an adapter at a version of one's own
+
+The networks are worked out together, against every set that has ads, so that any of them with any set holds one
+version of each library: when an adapter would need a newer version of something a set already has (Google
+Mobile Ads itself, an AndroidX library), the tool stops and says so, and ads= is moved on first. A network's SDK
+may carry native code (lib*.so): it goes into the package for the CPUs the game is built for, and the tool
+checks that every 64-bit one is laid out for 16 KB pages, as Google Play asks.
 """
-import hashlib, io, json, os, re, sys, urllib.request, zipfile
+import hashlib, io, json, os, re, struct, sys, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 
 VERSIONS = {"billing": "9.1.0", "ads": "25.5.0", "consent": "4.0.0", "games": "21.0.0"}
@@ -32,7 +46,19 @@ NAMES = {"billing": "Google Play Billing", "ads": "Google Mobile Ads", "consent"
 SETS = {"billing": ["billing"], "ads": ["ads", "consent"], "both": ["billing", "ads", "consent"],
         "games": ["games"], "billing-games": ["billing", "games"], "ads-games": ["ads", "consent", "games"],
         "both-games": ["billing", "ads", "consent", "games"]}
-REPOS = {"google": "https://dl.google.com/dl/android/maven2/", "central": "https://repo1.maven.org/maven2/"}
+# the networks for AdMob's mediation: our name, the adapter (Google's), and its version (None: the newest that
+# goes with our Google Mobile Ads; each network's page: developers.google.com/admob/android/mediation/NAME)
+SOURCES = {"applovin": ("com.google.ads.mediation", "applovin"),
+           "unity": ("com.google.ads.mediation", "unity"),
+           "liftoff": ("com.google.ads.mediation", "vungle"),          # Liftoff Monetize, once Vungle
+           "mintegral": ("com.google.ads.mediation", "mintegral"),
+           "pangle": ("com.google.ads.mediation", "pangle"),
+           "meta": ("com.google.ads.mediation", "facebook")}           # Meta Audience Network
+SOURCE_VERSIONS = {name: None for name in SOURCES}
+# the build_android.sh repository names: Mintegral's and Pangle's SDKs are in their own (the lock says which)
+REPOS = {"google": "https://dl.google.com/dl/android/maven2/", "central": "https://repo1.maven.org/maven2/",
+         "mintegral": "https://dl-maven-android.mintegral.com/repository/mbridge/",
+         "pangle": "https://artifact.bytedance.com/repository/pangle/"}
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(HERE, "engine", "android")
 A = "{http://schemas.android.com/apk/res/android}"
@@ -226,26 +252,32 @@ def resolve(roots):
 
 
 def main():
-    versions, only = dict(VERSIONS), []
+    versions, sources, only = dict(VERSIONS), dict(SOURCE_VERSIONS), []
     for arg in sys.argv[1:]:
         lib, _, v = arg.partition("=")
-        if not v and lib in SETS:                    # only these sets (the others are left as they are)
+        if not v and (lib in SETS or lib == "sources"):   # only these sets (the others are left as they are)
             only.append(lib)
             continue
+        if lib in sources and v:
+            sources[lib] = v
+            continue
         if lib not in versions or not v:
-            sys.exit("usage: play_libs.py [billing=VERSION] [ads=VERSION] [consent=VERSION] [games=VERSION] [SET ...]")
+            sys.exit("usage: play_libs.py [billing=VERSION] [ads=VERSION] [consent=VERSION] [games=VERSION] "
+                     "[NETWORK=VERSION] [SET ... | sources]\n  networks: " + ", ".join(SOURCES))
         versions[lib] = v
     for name, libs in SETS.items():
         if only and name not in only:
             continue
         write(name, " and ".join(f"{NAMES[lib]} {versions[lib]}" for lib in libs),
               {LIBS[lib]: versions[lib] for lib in libs})
+    if not only or "sources" in only:
+        write_sources(versions, sources)
 
 
-def write(set_name, title, roots):
-    modules = resolve(roots)
+def pin(modules):
+    """Each module's file: downloaded into the cache, its lock line, its manifest, its rules, its native code."""
     cache = cache_dir()
-    lock, manifests, rules, min_sdk = [], [], [], 1
+    lock, manifests, rules, min_sdk, native = [], [], [], 1, []
     for (g, a), v in sorted(modules.items()):
         repo, _, _, name = info(g, a, v)
         if not name:                                  # only a pointer to another module
@@ -254,6 +286,12 @@ def write(set_name, title, roots):
         local = os.path.join(cache, *path.split("/"))
         if not os.path.exists(local):
             data = fetch(REPOS[repo] + path)
+            if data is None and name.endswith((".jar", ".aar")):    # a .pom that does not say it is an Android library
+                other = name[:-3] + ("aar" if name.endswith(".jar") else "jar")
+                data = fetch(REPOS[repo] + path[:-len(name)] + other)
+                if data is not None:
+                    name, path = other, path[:-len(name)] + other
+                    local = os.path.join(cache, *path.split("/"))
             if data is None:
                 sys.exit(f"cannot download {REPOS[repo] + path}")
             os.makedirs(os.path.dirname(local), exist_ok=True)
@@ -265,8 +303,14 @@ def write(set_name, title, roots):
         if name.endswith(".aar"):
             z = zipfile.ZipFile(io.BytesIO(data))
             names = z.namelist()
-            if any(n.startswith("jni/") for n in names):
-                sys.exit(f"{name} carries native code: the build does not take that yet")
+            abis = sorted({n.split("/")[1] for n in names if n.startswith("jni/") and n.endswith(".so")})
+            for n in names:
+                if n.startswith("jni/") and n.endswith(".so"):
+                    bad = unaligned(z.read(n))
+                    if bad:
+                        sys.exit(f"{g}:{a}:{v}: {n} {bad}: Google Play refuses it; another version of it is needed")
+            if abis:
+                native.append(f"{g}:{a}:{v} ({' '.join(abis)})")
             man = ET.fromstring(z.read("AndroidManifest.xml"))
             pkg = man.get("package") or "-"
             sdk = man.find("uses-sdk")
@@ -281,23 +325,112 @@ def write(set_name, title, roots):
             if not has_res:
                 pkg = pkg + ":nores"
         lock.append(f"{sha} {repo} {path} {pkg}")
-    os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, set_name + ".lock"), "w", newline="\n") as f:
+    return lock, manifests, rules, min_sdk, native
+
+
+def unaligned(so):
+    """What is wrong with a native library for 16 KB pages, or None: every loaded segment of a 64-bit library must
+    be aligned to 16 KB at least (a 32-bit one runs only on phones with 4 KB pages)."""
+    if so[:4] != b"\x7fELF" or so[4] != 2:          # not 64-bit
+        return None
+    end = "<" if so[5] == 1 else ">"
+    phoff, = struct.unpack_from(end + "Q", so, 0x20)
+    phentsize, phnum = struct.unpack_from(end + "HH", so, 0x36)
+    for i in range(phnum):
+        o = phoff + i * phentsize
+        kind, = struct.unpack_from(end + "I", so, o)
+        align, = struct.unpack_from(end + "Q", so, o + 0x30)
+        if kind == 1 and align < 16384:                # PT_LOAD
+            return f"is laid out for {align // 1024} KB pages, not 16 KB"
+    return None
+
+
+def write_files(stem, title, lock, manifests, rules, min_sdk, native):
+    os.makedirs(os.path.dirname(stem), exist_ok=True)
+    with open(stem + ".lock", "w", newline="\n") as f:
         f.write(f"# {title} and the libraries beneath: written by tools/play_libs.py, not by hand.\n")
         f.write(f"# sha256 repository path package (':nores': the library has no resources). The oldest Android: {min_sdk}\n")
+        for n in native:
+            f.write(f"# native code: {n}\n")
         f.write(f"min-sdk {min_sdk}\n")
-        f.write("\n".join(lock) + "\n")
-    with open(os.path.join(OUT, set_name + ".pro"), "w", newline="\n") as f:
+        f.write("\n".join(lock) + ("\n" if lock else ""))
+    with open(stem + ".pro", "w", newline="\n") as f:
         f.write(f"# The shrinker's rules that come with {title} and the libraries beneath.\n")
         f.write("# Written by tools/play_libs.py from each library's proguard.txt, not by hand.\n\n")
         f.write("\n".join(rules))
     part = merge(manifests, title)
-    with open(os.path.join(OUT, set_name + ".xml"), "w", newline="\n") as f:
+    with open(stem + ".xml", "w", newline="\n") as f:
         f.write(part)
     # the build fills in ${applicationId} alone: any other placeholder would reach the manifest as it is
     for left in sorted(set(re.findall(r"\$\{(\w+)\}", part)) - {"applicationId"}):
-        print(f"{set_name}: the manifest part still has ${{{left}}}, which build_android.sh does not fill in", file=sys.stderr)
-    print(f"{set_name}: {title}: {len(lock)} files, oldest Android {min_sdk}; cache {cache}")
+        print(f"{os.path.basename(stem)}: the manifest part still has ${{{left}}}, which build_android.sh does not fill in", file=sys.stderr)
+
+
+def write(set_name, title, roots):
+    modules = resolve(roots)
+    lock, manifests, rules, min_sdk, native = pin(modules)
+    write_files(os.path.join(OUT, set_name), title, lock, manifests, rules, min_sdk, native)
+    print(f"{set_name}: {title}: {len(lock)} files, oldest Android {min_sdk}; cache {cache_dir()}")
+
+
+def newest_adapter(g, a, ads):
+    """The newest release of an adapter whose Google Mobile Ads is not newer than ours."""
+    meta = fetch(REPOS["google"] + f"{g.replace('.', '/')}/{a}/maven-metadata.xml")
+    if not meta:
+        sys.exit(f"{g}:{a}: not found on Google's repository")
+    found = [v for v in re.findall(r"<version>([^<]+)</version>", meta.decode()) if "-" not in v]
+    for v in sorted(found, key=vkey, reverse=True)[:40]:
+        _, deps, _, _ = info(g, a, v)
+        gma = [dv for dg, da, dv in deps if dg == "com.google.android.gms" and da.startswith("play-services-ads")]
+        if all(vkey(x) <= vkey(ads) for x in gma):
+            return v
+    sys.exit(f"{g}:{a}: no recent version goes with Google Mobile Ads {ads}")
+
+
+def closure(root, versions):
+    """The modules one module brings in, at the versions given."""
+    seen, todo = set(), [root]
+    while todo:
+        ga = todo.pop()
+        if ga in seen:
+            continue
+        seen.add(ga)
+        _, deps, _, _ = info(*ga, versions[ga])
+        todo += [(g, a) for g, a, _ in deps]
+    return seen
+
+
+def write_sources(versions, sources):
+    """engine/android/ads/NAME.*: each network's adapter and SDK, beyond what the sets with ads have."""
+    ad_sets = [name for name, libs in SETS.items() if "ads" in libs]
+    picked = {}
+    for name, (g, a) in SOURCES.items():
+        picked[name] = sources[name] or newest_adapter(g, a, versions["ads"])
+    adapters = {SOURCES[n]: v for n, v in picked.items()}
+    roots = lambda s: {LIBS[lib]: versions[lib] for lib in SETS[s]}
+    joint = resolve({**roots("ads"), **adapters})
+    base = resolve(roots("ads"))
+    # every set with ads, with every network in it: nothing a set has may change, and each network's libraries
+    # must come out at one version whichever set it joins
+    for s in ad_sets:
+        have = base if s == "ads" else resolve(roots(s))
+        alls = joint if s == "ads" else resolve({**roots(s), **adapters})
+        for ga, v in sorted(alls.items()):
+            if ga in have and have[ga] != v:
+                who = [n for n, ad in SOURCES.items()
+                       if resolve({**roots(s), ad: picked[n]}).get(ga) != have[ga]]
+                sys.exit(f"{', '.join(who) or 'the networks together'} would move {ga[0]}:{ga[1]} from {have[ga]} "
+                         f"(the {s} set's) to {v}: move ads= (and the sets) to a newer version first, "
+                         f"or give the network an older adapter (NAME=VERSION)")
+            if ga not in have and ga in joint and joint[ga] != v:
+                sys.exit(f"{ga[0]}:{ga[1]} comes out at {joint[ga]} beside the ads set but {v} beside {s}")
+    for name, (g, a) in SOURCES.items():
+        mods = {ga: joint[ga] for ga in closure((g, a), joint) if ga not in base}
+        lock, manifests, rules, min_sdk, native = pin(mods)
+        title = f"AdMob's {name} adapter {picked[name]} (mediation)"
+        write_files(os.path.join(OUT, "ads", name), title, lock, manifests, rules, min_sdk, native)
+        print(f"ads/{name}: {g}:{a}:{picked[name]}: {len(lock)} files, oldest Android {min_sdk}"
+              + (f"; native code: {'; '.join(native)}" if native else ""))
 
 
 def merge(manifests, title):
