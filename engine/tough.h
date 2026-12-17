@@ -706,11 +706,20 @@ int net_result(int id);
 #define LAN_LOOPBACK  0x7F000001u                    /* this machine (127.0.0.1): copies of a game on one computer */
 #define LAN_PORTS     12                             /* lan_open tries port .. port + 11 */
 #define LAN_MAX       1472                           /* the most a datagram carries without being split (Ethernet) */
+#define LAN_NETWORKS  8                              /* lan_addresses gives at most this many */
 int  lan_open(int port);                             /* a socket on every address of this device at port, or the next free
                                                         one of the LAN_PORTS from it (several copies on one computer); the
                                                         port it got, 0 when none (no network here, all taken). Broadcasts
                                                         allowed. Again while open: the port it already has */
-int  lan_send(u32 addr, int port, const void *data, int len);   /* len bytes (1..LAN_MAX) as one datagram: 1 sent, 0 not */
+int  lan_send(u32 addr, int port, const void *data, int len);   /* len bytes (1..LAN_MAX) as one datagram: 1 sent, 0 not.
+                                                        To LAN_BROADCAST it goes to 255.255.255.255 and to the broadcast
+                                                        address of each network of lan_addresses as well (a phone that is
+                                                        a hotspot, a computer with a VPN: 255.255.255.255 alone would
+                                                        leave by the wrong way); 1 when any of them went */
+int  lan_addresses(u32 *addr, u32 *mask, int max);  /* this device's IPv4 addresses and their netmasks (Wi-Fi, hotspot,
+                                                        Ethernet, mobile; not loopback), at most max (LAN_NETWORKS is
+                                                        plenty): how many. Shown to players so one can type another's
+                                                        address when broadcasts are not let through. 0: none, no network */
 int  lan_recv(void *buf, int cap, u32 *addr, int *port);         /* the next datagram waiting: its size (cut to cap), who
                                                         sent it (addr, port may be 0); 0 nothing waiting; -1 no socket */
 void lan_close(void);

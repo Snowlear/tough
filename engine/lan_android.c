@@ -14,6 +14,9 @@ int  bind(int fd, const void *addr, u32 len);
 long sendto(int fd, const void *buf, __SIZE_TYPE__ len, int flags, const void *addr, u32 alen);
 long recvfrom(int fd, void *buf, __SIZE_TYPE__ len, int flags, void *addr, u32 *alen);
 int  close(int fd);
+struct ifaddrs { struct ifaddrs *next; char *name; unsigned flags; void *addr, *netmask, *broadaddr, *data; };
+int  getifaddrs(struct ifaddrs **list);             /* bionic, Android 7 and later */
+void freeifaddrs(struct ifaddrs *list);
 int *__errno(void);
 
 typedef struct { u16 family, port; u32 addr; u8 zero[8]; } Addr;   /* sockaddr_in: network order */
@@ -114,8 +117,8 @@ int lan_open(int port) {
     return 0;
 }
 
-int lan_send(u32 addr, int port, const void *data, int len) {
-    if (sock < 0 || len <= 0 || len > LAN_MAX || port <= 0 || port > 65535) return 0;
+static int send_one(u32 addr, int port, const void *data, int len) {
+    if (sock < 0) return 0;
     Addr a;
     mem_set(&a, 0, sizeof a);
     a.family = AF_INET;
@@ -123,6 +126,24 @@ int lan_send(u32 addr, int port, const void *data, int len) {
     a.addr = net32(addr);
     return sendto(sock, data, (__SIZE_TYPE__)len, 0, &a, sizeof a) == len;
 }
+
+/* every IPv4 address of an interface that is up: wlan0 (Wi-Fi), ap0 / swlan0 (this phone's hotspot), rmnet (mobile) */
+static int find_addresses(u32 *addr, u32 *mask, int max) {
+    struct ifaddrs *list = 0;
+    int n = 0;
+    if (getifaddrs(&list) != 0) return 0;
+    for (struct ifaddrs *i = list; i && n < max; i = i->next) {
+        const Addr *a = i->addr, *m = i->netmask;
+        if (!a || !m || a->family != AF_INET || !(i->flags & 1)) continue;   /* IFF_UP */
+        addr[n] = net32(a->addr);
+        mask[n] = net32(m->addr);
+        n++;
+    }
+    freeifaddrs(list);
+    return n;
+}
+
+#include "lan_all.h"
 
 int lan_recv(void *buf, int cap, u32 *addr, int *port) {
     if (sock < 0) return -1;

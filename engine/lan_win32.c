@@ -77,8 +77,8 @@ int lan_open(int port) {
     return 0;
 }
 
-int lan_send(u32 addr, int port, const void *data, int len) {
-    if (sock == NO_SOCKET || len <= 0 || len > LAN_MAX || port <= 0 || port > 65535) return 0;
+static int send_one(u32 addr, int port, const void *data, int len) {
+    if (sock == NO_SOCKET) return 0;
     Addr a;
     mem_set(&a, 0, sizeof a);
     a.family = AF_INET;
@@ -86,6 +86,27 @@ int lan_send(u32 addr, int port, const void *data, int len) {
     a.addr = net32(addr);
     return SendTo(sock, data, len, 0, &a, sizeof a) == len;
 }
+
+/* every IPv4 address of an interface that is up (SIO_GET_INTERFACE_LIST): INTERFACE_INFO is 76 bytes, flags then
+   three 24-byte addresses (the address, its broadcast, its netmask), each a sockaddr_in at its start */
+static int find_addresses(u32 *addr, u32 *mask, int max) {
+    static u8 info[76 * 32];
+    u32 got = 0;
+    if (sock == NO_SOCKET || !Ioctl || Ioctl(sock, 0x4004747Fu, 0, 0, info, sizeof info, &got, 0, 0) != 0) return 0;
+    int n = 0;
+    for (u32 i = 0; i + 76 <= got && n < max; i += 76) {
+        const u8 *r = info + i;
+        u32 flags = *(const u32 *)r;
+        const Addr *a = (const Addr *)(r + 4), *m = (const Addr *)(r + 52);
+        if (!(flags & 1) || a->family != AF_INET) continue;              /* IFF_UP */
+        addr[n] = net32(a->addr);
+        mask[n] = net32(m->addr);
+        n++;
+    }
+    return n;
+}
+
+#include "lan_all.h"
 
 int lan_recv(void *buf, int cap, u32 *addr, int *port) {
     if (sock == NO_SOCKET) return -1;

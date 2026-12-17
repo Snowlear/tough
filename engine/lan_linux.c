@@ -6,7 +6,7 @@
 #include "tough.h"
 
 #if defined(__x86_64__)
-enum { SYS_close = 3, SYS_socket = 41, SYS_sendto = 44, SYS_recvfrom = 45, SYS_bind = 49, SYS_setsockopt = 54 };
+enum { SYS_ioctl = 16, SYS_close = 3, SYS_socket = 41, SYS_sendto = 44, SYS_recvfrom = 45, SYS_bind = 49, SYS_setsockopt = 54 };
 static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     i64 ret;
     register i64 r10 __asm__("r10") = d;
@@ -17,7 +17,7 @@ static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     return ret;
 }
 #elif defined(__aarch64__)
-enum { SYS_close = 57, SYS_socket = 198, SYS_bind = 200, SYS_sendto = 206, SYS_recvfrom = 207, SYS_setsockopt = 208 };
+enum { SYS_ioctl = 29, SYS_close = 57, SYS_socket = 198, SYS_bind = 200, SYS_sendto = 206, SYS_recvfrom = 207, SYS_setsockopt = 208 };
 static i64 sys6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
     register i64 x8 __asm__("x8") = n;
     register i64 x0 __asm__("x0") = a;
@@ -64,8 +64,8 @@ int lan_open(int port) {
     return 0;
 }
 
-int lan_send(u32 addr, int port, const void *data, int len) {
-    if (sock < 0 || len <= 0 || len > LAN_MAX || port <= 0 || port > 65535) return 0;
+static int send_one(u32 addr, int port, const void *data, int len) {
+    if (sock < 0) return 0;
     Addr a;
     mem_set(&a, 0, sizeof a);
     a.family = AF_INET;
@@ -73,6 +73,27 @@ int lan_send(u32 addr, int port, const void *data, int len) {
     a.addr = net32(addr);
     return sys6(SYS_sendto, sock, (i64)data, len, 0, (i64)&a, sizeof a) == len;
 }
+
+/* every IPv4 address the kernel has (SIOCGIFCONF lists only interfaces that are up), with its netmask */
+typedef struct { char name[16]; union { Addr a; u8 pad[24]; } u; } IfReq;   /* struct ifreq: 40 bytes */
+static int find_addresses(u32 *addr, u32 *mask, int max) {
+    IfReq req[LAN_NETWORKS * 2];
+    struct { i32 len; void *buf; } conf = { (i32)sizeof req, req };     /* struct ifconf */
+    if (sock < 0 || sys6(SYS_ioctl, sock, 0x8912, (i64)&conf, 0, 0, 0) < 0) return 0;   /* SIOCGIFCONF */
+    int n = 0;
+    for (int i = 0; i < conf.len / (int)sizeof(IfReq) && n < max; i++) {
+        if (req[i].u.a.family != AF_INET) continue;
+        u32 a = net32(req[i].u.a.addr);
+        IfReq q = req[i];
+        if (sys6(SYS_ioctl, sock, 0x891B, (i64)&q, 0, 0, 0) < 0) continue;  /* SIOCGIFNETMASK */
+        addr[n] = a;
+        mask[n] = net32(q.u.a.addr);
+        n++;
+    }
+    return n;
+}
+
+#include "lan_all.h"
 
 int lan_recv(void *buf, int cap, u32 *addr, int *port) {
     if (sock < 0) return -1;
