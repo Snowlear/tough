@@ -530,6 +530,7 @@ const char *plat_arg(const char *prefix) {
 }
 
 /* the user's first language, from the system's list ("tr-TR" gives "tr"); else LANG */
+void plat_keep_awake(int on) { (void)on; }
 void plat_vibrate(int ms, int strength) { (void)ms; (void)strength; }   /* no motor here */
 
 const char *plat_language(void) {

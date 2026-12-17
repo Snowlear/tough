@@ -285,6 +285,7 @@ static void vib_setup(void) {
     vib_state = 1;
 }
 
+void plat_keep_awake(int on) { if (activity) ANativeActivity_setWindowFlags(activity, on ? 0x80 : 0, on ? 0 : 0x80); }
 void plat_vibrate(int ms, int strength) {
     if (ms <= 0 || tough_tv) return;
     if (!vib_state) vib_setup();

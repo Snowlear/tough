@@ -67,6 +67,9 @@ const char *plat_language(void);                    /* the user's language, two 
  * must ask for it: build with --vibrate. */
 #define TOUGH_VIBRATE 1
 void  plat_vibrate(int ms, int strength);
+/* A phone's screen kept on while the game is in front (1, as it starts) or left to dim and lock as the phone's settings
+ * say (0). Nothing on a computer. */
+void  plat_keep_awake(int on);
 void  plat_exit(int code);
 void  tough_crash_note(const char *s);               /* a line (the build, say) for crash.txt, if the game dies of a fault */
 int   plat_cpu_count(void);
