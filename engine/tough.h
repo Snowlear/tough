@@ -278,6 +278,13 @@ int   text_draw(Font *f, f32 px, int x, int y, const char *utf8, u32 color, int 
 int   text_width(Font *f, f32 px, const char *utf8, f32 track);
 f32   text_widthf(Font *f, f32 px, const char *utf8, f32 track);
 Image *text_image(Font *f, f32 px, const char *utf8, f32 track, int *base);   /* to draw into a picture; image_free it */
+/* Every script: a font's chain gives the letters it lacks (an Arabic, a Devanagari, a CJK font after a Latin one);
+ * Arabic and Hebrew run right to left (numbers and names in them left to right); Arabic's joined forms, the Indic
+ * scripts' conjuncts and matras, Khmer, Myanmar, Thai: the font's own OpenType rules (shape.c). */
+void  font_fallback(Font *f, Font *fb);              /* fb after f's chain */
+enum { TEXT_AUTO, TEXT_LTR, TEXT_RTL };
+void  text_direction(int dir);                       /* the paragraph's direction (TEXT_AUTO: from its first strong letter) */
+void  text_language(const char *opentype_tag);       /* "MAR ", "NEP ", "URD ", "FAR "...: a language's own glyphs; 0 none */
 
 Image *image_new(int w, int h);
 /* Give an image back, its GPU copy included; like mesh_free, only between frames. Not for sprites. */

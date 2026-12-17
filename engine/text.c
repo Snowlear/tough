@@ -24,7 +24,7 @@
 struct Font {
     const u8 *b;
     usize size;
-    u32 glyf, loca, hmtx, cmap, gvar, gpos, kern;
+    u32 glyf, loca, hmtx, cmap, gvar, gpos, kern, gsub, gdef;
     int upem, nglyphs, loca_long, nhm, cmap_fmt;
     f32 ascent, descent, gap, cap;                  /* font units */
     int naxes;
@@ -38,6 +38,7 @@ struct Font {
     u32 cs, gsubr, fdsel;                           /* CFF: the CharStrings and global subroutines INDEXes, FDSelect (0: none) */
     u32 *lsubr;                                     /* each font dict's local subroutines INDEX (0: it has none) */
     int nfd;
+    struct Font *next;                              /* where a letter it lacks is looked for (font_fallback) */
 };
 
 static inline u16 be16(const u8 *p) { return (u16)(p[0] << 8 | p[1]); }
@@ -242,6 +243,8 @@ static int tx_open(Font *f, u32 off) {
     }
     f->gvar = tx_table(b, size, off, "gvar");
     f->gpos = tx_table(b, size, off, "GPOS");
+    f->gsub = tx_table(b, size, off, "GSUB");
+    f->gdef = tx_table(b, size, off, "GDEF");
     f->kern = tx_table(b, size, off, "kern");
     f->avar = tx_table(b, size, off, "avar");
     u32 fvar = tx_table(b, size, off, "fvar");
@@ -296,6 +299,7 @@ Font *font_style(Font *base, f32 weight, f32 width, f32 slant) {
     Font *f = plat_alloc(sizeof *f);
     *f = *base->base;
     f->base = base->base;
+    f->next = 0;
     f->slant = slant;
     f->adv = plat_alloc(sizeof(f32) * (usize)(f->nglyphs + 1));
     for (int i = 0; i <= f->nglyphs; i++) f->adv[i] = -1;
@@ -929,6 +933,9 @@ static f32 tx_kern(const Font *f, int l, int r) {
     return v;
 }
 
+static u32 tx_utf8(const char **s);
+#include "shape.c"
+
 /* ---------------------------------------------------------------- drawing a glyph's coverage */
 
 /* one line of the outline into the area accumulator: each pixel it crosses gets the signed area left of it */
@@ -1147,8 +1154,20 @@ f32 font_cap(const Font *f, f32 px) { return f ? f->cap * px / f->upem : 0; }
 f32 font_ascent(const Font *f, f32 px) { return f ? f->ascent * px / f->upem : 0; }
 f32 font_descent(const Font *f, f32 px) { return f ? -f->descent * px / f->upem : 0; }
 
+/* every letter of s in f itself and none of them shaped: drawn one after another (the quick way) */
+static int tx_plain(const Font *f, const char *s) {
+    if (tx_dir == 2) return 0;
+    while (*s) {
+        if ((u8)*s < 0x80) { s++; continue; }
+        u32 c = tx_utf8(&s);
+        if (sh_complex(c) || sh_ignorable(c) || !font_glyph(f, c)) return 0;
+    }
+    return 1;
+}
+
 f32 text_widthf(Font *f, f32 px, const char *s, f32 track) {
     if (!f) return 0;
+    if (!tx_plain(f, s)) { int n; f32 w; tx_lay(f, px, s, track, &n, &w); return w; }
     f32 sc = px / f->upem, x = 0;
     int prev = 0, n = 0;
     while (*s) {
@@ -1167,6 +1186,23 @@ int text_draw(Font *f, f32 px, int x, int y, const char *s, u32 color, int fx, u
     if (!f) return x;
     f32 sc = px / f->upem, base = y + f->cap * sc, pen = (f32)x;
     f32 r = fx & TEXT_OUTLINE ? (px / 14 > 1.2f ? px / 14 : 1.2f) : px / 18 > 1 ? px / 18 : 1;
+    if (!tx_plain(f, s)) {                           /* shaped: each glyph where its layout put it, from its own font */
+        int n;
+        f32 w;
+        const TxPos *P = tx_lay(f, px, s, track, &n, &w);
+        for (int pass = (fx & (TEXT_SHADOW | TEXT_OUTLINE)) ? 0 : 1; pass < 2; pass++)
+            for (int i = 0; i < n; i++) {
+                TxGlyph *G = tx_get(P[i].f, P[i].gid, px, pass ? 0 : fx & TEXT_OUTLINE ? 1 : 2, r);
+                if (!G || !G->img) continue;
+                int gx = (int)(x + P[i].x + 0.5f) + G->dx, gy = (int)(base + P[i].y + 0.5f) + G->dy;
+                if (pass) gfx_sprite_tint(G->img, gx, gy, color);
+                else {
+                    f32 off = fx & TEXT_OUTLINE ? 0 : px / 22 > 1 ? px / 22 : 1;
+                    gfx_sprite_tint(G->img, gx + (int)(off + 0.5f), gy + (int)(off + 0.5f), fx_color);
+                }
+            }
+        return (int)(x + w + 0.5f);
+    }
     int prev = 0;
     for (int pass = (fx & (TEXT_SHADOW | TEXT_OUTLINE)) ? 0 : 1; pass < 2; pass++) {
         const char *t = s;
@@ -1195,30 +1231,39 @@ int text_draw(Font *f, f32 px, int x, int y, const char *s, u32 color, int fx, u
  * *base: the baseline's row in it. 0 if there is nothing to show. Not a sprite: image_free it. */
 Image *text_image(Font *f, f32 px, const char *s, f32 track, int *base) {
     if (!f || !*s) return 0;
-    f32 sc = px / f->upem, asc = f->ascent * sc, desc = -f->descent * sc;
+    f32 sc = px / f->upem, asc = f->ascent * sc * 1.25f, desc = -f->descent * sc * 1.4f;
     int pad = 2, w = (int)(text_widthf(f, px, s, track) + px * 0.2f) + 2 * pad, h = (int)(asc + desc) + 2 * pad;
     if (w <= 2 * pad || h <= 0) return 0;
     Image *img = image_new(w, h);
-    int b = pad + (int)(asc + 0.5f);
-    f32 pen = (f32)pad;
-    int prev = 0;
-    while (*s) {
-        int g = font_glyph(f, tx_utf8(&s));
-        pen += tx_kern(f, prev, g) * sc;
-        TxGlyph *G = tx_get(f, g, px, 0, 0);
-        if (G && G->img) {
-            int gx = (int)(pen + 0.5f) + G->dx, gy = b + G->dy;
-            for (int y = 0; y < G->img->h; y++)
-                for (int x = 0; x < G->img->w; x++) {
-                    int X = gx + x, Y = gy + y;
-                    if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
-                    u32 a = G->img->px[y * G->img->w + x] >> 24, o = img->px[Y * w + X] >> 24;
-                    if (a > o) img->px[Y * w + X] = a << 24 | 0xFFFFFF;
-                }
-        }
-        pen += tx_advance(f, g) * sc + track;
-        prev = g;
+    int b = pad + (int)(asc + 0.5f), n;
+    f32 wd;
+    const TxPos *P = tx_lay(f, px, s, track, &n, &wd);
+    for (int i = 0; i < n; i++) {
+        TxGlyph *G = tx_get(P[i].f, P[i].gid, px, 0, 0);
+        if (!G || !G->img) continue;
+        int gx = (int)(pad + P[i].x + 0.5f) + G->dx, gy = (int)(b + P[i].y + 0.5f) + G->dy;
+        for (int y = 0; y < G->img->h; y++)
+            for (int x = 0; x < G->img->w; x++) {
+                int X = gx + x, Y = gy + y;
+                if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+                u32 a = G->img->px[y * G->img->w + x] >> 24, o = img->px[Y * w + X] >> 24;
+                if (a > o) img->px[Y * w + X] = a << 24 | 0xFFFFFF;
+            }
     }
     *base = b;
     return img;
+}
+
+/* the font's chain: a letter it lacks is drawn from fb (and fb's own chain after it) */
+void font_fallback(Font *f, Font *fb) {
+    if (!f || !fb || f == fb) return;
+    Font *k = f;
+    while (k->next) { if (k->next == fb) return; k = k->next; }
+    k->next = fb;
+}
+void text_direction(int dir) { tx_dir = dir; }
+void text_language(const char *tag) {
+    tx_lang_tag = 0;
+    if (!tag || !tag[0]) return;
+    for (int i = 0; i < 4; i++) tx_lang_tag = tx_lang_tag << 8 | (u8)(tag[i] && i < 4 ? tag[i] : ' ');
 }
