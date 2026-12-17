@@ -71,6 +71,7 @@ One header, three functions, no project file. → [The API tour](docs/api.md)
 | **Phones** | Android 8.0+: an APK or a Google Play bundle from one command; tablets and Google TV from the same package |
 | **Money** | Purchases through Google Play (`store_*`) and AdMob ads with the consent form (`ads_*`): each only in a game that calls it |
 | **Network** | A small HTTPS POST to the game's own server (`net_*`), by the system's own HTTPS: only in a game that calls it |
+| **Local network** | UDP between devices on the same Wi-Fi (`lan_*`), broadcasts included, no server: only in a game that calls it |
 | **Play Games** | Saves in the cloud (`cloud_*`), achievements (`achievement_*`), Play Games Sidekick: only in a game that calls them |
 
 ## Platforms
@@ -97,6 +98,7 @@ Every target is built from one machine. → [Building](docs/building.md) · [And
 | `shop.c` | The store: something kept, something used up, a subscription |
 | `ads.c` | Ads: a full screen one, a rewarded one, a banner, the privacy button |
 | `send.c` | The network: a JSON POST over HTTPS, and its answer |
+| `lan.c` | The local network: copies find each other, ping and answer |
 | `cloud.c` | Play Games: progress saved in the cloud and read back, an achievement |
 
 Keys every example has: **G** GPU / CPU, **F** the 60 FPS limit, **+ / -** render resolution, **F11** full
@@ -114,6 +116,7 @@ screen, **Esc** quit.
 | [Runbooks](runbooks/) | Jobs done step by step, for a person or an agent: [signed builds without a prompt, uploads to a Play testing track](runbooks/play-test-track.md) |
 | [Ads](docs/ads.md) | AdMob ads and the consent form; what the engine does and what is yours to do |
 | [The network](docs/net.md) | Sending to the game's own server: an HTTPS POST in the background |
+| [The local network](docs/lan.md) | UDP between devices on one network: finding each other, playing without a server |
 | [Play Games](docs/cloud.md) | Saves in the cloud, achievements, Sidekick; setting it up in Play Console |
 | [How it works](docs/how-it-works.md) | The renderers, the frame, performance, each system, each file |
 

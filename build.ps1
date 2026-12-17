@@ -35,7 +35,7 @@ function Build-One($src, $target) {
         $arch = if ($target -eq "windows-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $dir "$name.exe"
         $plat = @((Join-Path $root "engine\platform_win32.c"), (Join-Path $root "engine\gpu_d3d11.c")) + $WinExtra
-        $net = "net_win32"
+        $net = "net_win32"; $lan = "lan_win32"
         $code = "-target", "$arch-windows-gnu", "-mno-stack-arg-probe"
         $link = "-Wl,--subsystem,windows", "-Wl,--entry,tough_entry", "-lkernel32", "-luser32", "-lgdi32", "-lwinmm",
                 "-lapi-ms-win-core-synch-l1-2-0"
@@ -45,25 +45,26 @@ function Build-One($src, $target) {
         $plat = (Join-Path $root "engine\platform_macos.c"), (Join-Path $root "engine\gpu_metal.c")
         $code = "-target", "$arch-macos"
         $link = @("-lSystem")                          # the rest (AppKit, Metal, ...) is loaded when it starts
-        $net = "net_macos"
+        $net = "net_macos"; $lan = "lan_macos"
     } else {
         $arch = if ($target -eq "linux-x64") { "x86_64" } else { "aarch64" }
         $out = Join-Path $dir $name
         $plat = (Join-Path $root "engine\platform_linux.c"), (Join-Path $root "engine\gpu_none.c")
         $code = "-target", "$arch-linux-none", "-fno-pie"
         $link = "-static", "-no-pie", "-s", "-Wl,--gc-sections"
-        $net = "net_none"                              # no C library: no network
+        $net = "net_none"                              # no C library: no HTTPS
+        $lan = "lan_linux"                             # UDP by the kernel's own calls
     }
     if ($arch -eq "x86_64") { $code += "-mcpu=" + $(if ($Cpu -eq "modern") { "x86_64_v3" } else { "x86_64" }) }
     New-Item -ItemType Directory -Force $dir | Out-Null
-    # the store, the ads, the network and Play Games (store.c, store_try.c, ads.c, ads_try.c, net.c and the
-    # system's own half of it, cloud.c, cloud_try.c) in an archive: the linker takes each only into a game that
-    # calls store_*, ads_*, net_*, or cloud_* and achievement_*
+    # the store, the ads, the network, the local network and Play Games (store.c, store_try.c, ads.c, ads_try.c,
+    # net.c and the system's own half of it, lan_*.c, cloud.c, cloud_try.c) in an archive: the linker takes each
+    # only into a game that calls store_*, ads_*, net_*, lan_*, or cloud_* and achievement_*
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("tough-parts-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force $tmp | Out-Null
     try {
         $parts = @()
-        foreach ($f in "store", "store_try", "ads", "ads_try", "net", $net, "cloud", "cloud_try") {
+        foreach ($f in "store", "store_try", "ads", "ads_try", "net", $net, $lan, "cloud", "cloud_try") {
             & $zig cc @common @code -c (Join-Path $root "engine\$f.c") -o (Join-Path $tmp "$f.o")
             if ($LASTEXITCODE -ne 0) { throw "build failed: engine\$f.c ($target)" }
             $parts += Join-Path $tmp "$f.o"

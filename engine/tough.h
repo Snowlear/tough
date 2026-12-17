@@ -666,6 +666,29 @@ int net_result(int id);
     /* 0 still going; the HTTP status when done (200..599); -1 it failed (no network, the name not found, TLS, no
        answer in time) or the id is not known. Said once: after an answer that is not 0 the id is forgotten */
 
+/* ---------------------------------------------------------------- the local network (lan_*.c): UDP between devices
+ * For games played by phones on the same Wi-Fi (or computers on the same network), with no server: one socket,
+ * small datagrams (up to about 1400 bytes each, so nothing is split on the way), sent to one address or to the
+ * whole network at once (LAN_BROADCAST). Nothing is waited for: lan_recv is asked from update() until it has
+ * nothing more. Datagrams may be lost, doubled or come out of order: a game sends its state again and again
+ * rather than counting on one packet. A game that calls none of these has none of it: the code is linked only
+ * into a game that calls lan_open, and only then does an Android build ask for the INTERNET, ACCESS_WIFI_STATE
+ * and CHANGE_WIFI_MULTICAST_STATE permissions (the last for a Wi-Fi multicast lock, held while the socket is
+ * open: many phones drop broadcasts to save power without one). Addresses are IPv4 in host order
+ * (192.168.1.20 is 0xC0A80114). Call these from the game's own thread (init, update, draw). */
+#define LAN_BROADCAST 0xFFFFFFFFu                    /* every device on the network */
+#define LAN_LOOPBACK  0x7F000001u                    /* this machine (127.0.0.1): copies of a game on one computer */
+#define LAN_PORTS     12                             /* lan_open tries port .. port + 11 */
+#define LAN_MAX       1472                           /* the most a datagram carries without being split (Ethernet) */
+int  lan_open(int port);                             /* a socket on every address of this device at port, or the next free
+                                                        one of the LAN_PORTS from it (several copies on one computer); the
+                                                        port it got, 0 when none (no network here, all taken). Broadcasts
+                                                        allowed. Again while open: the port it already has */
+int  lan_send(u32 addr, int port, const void *data, int len);   /* len bytes (1..LAN_MAX) as one datagram: 1 sent, 0 not */
+int  lan_recv(void *buf, int cap, u32 *addr, int *port);         /* the next datagram waiting: its size (cut to cap), who
+                                                        sent it (addr, port may be 0); 0 nothing waiting; -1 no socket */
+void lan_close(void);
+
 /* ---------------------------------------------------------------- Play Games (cloud*.c): saves in the cloud, achievements
  * The player's progress kept on their Google account (Google Play Games' Saved Games, on their own Google Drive),
  * so it comes back on a new phone or after the game was deleted; and achievements, which Play Games shows (in its

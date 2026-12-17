@@ -74,12 +74,12 @@ build_one() {   # $1 source, $2 target (macos-arm64 or macos-x64), $3 output fil
         set -- "$cc"
     fi
     mkdir -p "$(dirname "$o")"
-    # the store, the ads, the network and Play Games (store.c, store_try.c, ads.c, ads_try.c, net.c, net_macos.c,
-    # cloud.c, cloud_try.c) in an archive: the linker takes each only into a game that calls store_*, ads_*, net_*,
-    # or cloud_* and achievement_*
+    # the store, the ads, the network, the local network and Play Games (store.c, store_try.c, ads.c, ads_try.c,
+    # net.c, net_macos.c, lan_macos.c, cloud.c, cloud_try.c) in an archive: the linker takes each only into a game
+    # that calls store_*, ads_*, net_*, lan_*, or cloud_* and achievement_*
     local tmp f parts=()
     tmp="$(mktemp -d)"
-    for f in store store_try ads ads_try net net_macos cloud cloud_try; do
+    for f in store store_try ads ads_try net net_macos lan_macos cloud cloud_try; do
         "$@" -O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin \
             -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" -c "$root/engine/$f.c" -o "$tmp/$f.o"
         parts+=("$tmp/$f.o")

@@ -44,7 +44,8 @@
 #   ads, both - billing and ads - and each of those with -games, or games alone) and downloaded once into
 #   ~/Android/billing (on a Mac ~/Library/Android/billing; $TOUGH_BILLING_CACHE). A game that calls none of
 #   them gets none of it: no library, no class, no permission. A game whose code calls net_post sends over HTTPS
-#   with the system's own java.net: the manifest asks for INTERNET, and nothing else is added.
+#   with the system's own java.net: the manifest asks for INTERNET, and nothing else is added. A game whose code
+#   calls lan_open talks UDP on the local network: INTERNET, ACCESS_WIFI_STATE and CHANGE_WIFI_MULTICAST_STATE.
 #
 # The game draws on the phone's GPU (engine/gpu_gles.c: OpenGL ES 3.0, loaded when the game starts, so nothing
 # more is linked) and on the CPU where there is none: the manifest says ES 3.0 is used, not that it is needed.
@@ -172,10 +173,10 @@ for abi in $(echo "$abis" | tr ',' ' '); do
     mkdir -p "$work/lib/$abi" "$work/symbols/$abi" "$work/parts/$abi"
     cflags=(-O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden
             -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}")
-    # the store, the ads, the network and Play Games in an archive: the linker takes each only into a game that
-    # calls store_*, ads_*, net_*, or cloud_* and achievement_*
+    # the store, the ads, the network, the local network and Play Games in an archive: the linker takes each only
+    # into a game that calls store_*, ads_*, net_*, lan_*, or cloud_* and achievement_*
     parts=()
-    for f in store store_play ads ads_admob net net_android cloud cloud_play; do
+    for f in store store_play ads ads_admob net net_android lan_android cloud cloud_play; do
         "$llvm/clang" "${cflags[@]}" -c "$root/engine/$f.c" -o "$work/parts/$abi/$f.o"
         parts+=("$work/parts/$abi/$f.o")
     done
@@ -323,6 +324,18 @@ if printf '%s\n' "$syms" | grep -q ' [tT] net_post$'; then
     *) net_use='<uses-permission android:name="android.permission.INTERNET" />' ;;
     esac
     printf '%s %s\n' "android" "a network: HTTPS POST (net_post), the INTERNET permission" >&2
+fi
+# the local network: a game that calls lan_open asks for INTERNET (sockets), ACCESS_WIFI_STATE and
+# CHANGE_WIFI_MULTICAST_STATE (the Wi-Fi multicast lock, without which many phones drop broadcasts)
+if printf '%s\n' "$syms" | grep -q ' [tT] lan_open$'; then
+    case "$play_top$net_use" in
+    *android.permission.INTERNET*) ;;
+    *) net_use="$net_use"'<uses-permission android:name="android.permission.INTERNET" />' ;;
+    esac
+    net_use="$net_use"'
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />'
+    printf '%s %s\n' "android" "a local network: UDP (lan_open), INTERNET, ACCESS_WIFI_STATE, CHANGE_WIFI_MULTICAST_STATE" >&2
 fi
 
 # ---------------------------------------------------------------- Play Games Sidekick: where its button sits
