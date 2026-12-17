@@ -210,7 +210,8 @@ int plat_init(const char *title, int w, int h) {
     wc.iconSm = LoadImageA(inst, (const char *)1, 1, GetSystemMetrics(49), GetSystemMetrics(50), 0);   /* SM_CXSMICON, SM_CYSMICON */
     wc.cls = "ToughWindow";
     if (!RegisterClassExA(&wc)) return 0;
-    u32 style = WINDOW_STYLE;
+    /* Screenshot automation needs a render target, never a visible or active window. */
+    u32 style = tough_shot ? WINDOW_STYLE & ~0x10000000u : WINDOW_STYLE; /* WS_VISIBLE */
     RECT r = {0, 0, w * scale, h * scale};
     const char *win = plat_arg("--window=");                                    /* --window=1920x1080 */
     if (win) {
@@ -236,7 +237,7 @@ int plat_init(const char *title, int w, int h) {
         at_y = (GetSystemMetrics(17) + edge_h - (r.bottom - r.top)) / 2;
         if (at_y < 0) at_y = 0;
     }
-    hwnd = CreateWindowExA(0, "ToughWindow", title, style, at_x, at_y,
+    hwnd = CreateWindowExA(tough_shot ? 0x08000000u : 0, "ToughWindow", title, style, at_x, at_y,
                            r.right - r.left, r.bottom - r.top, 0, 0, inst, 0);
     if (!hwnd) return 0;
     RAWINPUTDEVICE mouse = {1, 2, 0, hwnd};                                    /* the mouse's motion, as it moves */
@@ -290,7 +291,7 @@ void plat_view_size(int *w, int *h) {
 }
 
 void plat_fullscreen(int on) {
-    if (on == fullscreen) return;
+    if (tough_shot || on == fullscreen) return;
     fullscreen = on;
     if (on) {
         GetWindowRect(hwnd, &windowed);
