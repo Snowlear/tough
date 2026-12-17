@@ -938,12 +938,59 @@ static u32 tx_utf8(const char **s);
 
 /* ---------------------------------------------------------------- drawing a glyph's coverage */
 
+/* Variable fonts can join a stem to a bar by overlapping two contours.
+ * Adding their areas doubles the shared antialiased edge. Keep the analytic
+ * path for ordinary glyphs; where winding exceeds one, integrate the union
+ * of the filled spans. Horizontal coverage stays continuous. */
+typedef struct { f32 x, y0, y1, slope, dir; } TxEdge;
+typedef struct { f32 x, dir; } TxCross;
+#define TX_EDGES 4096
+static TxEdge tx_edges[TX_EDGES];
+static int tx_nedges;
+
+static void tx_union(f32 *cv, int w, int h) {
+    static TxCross cuts[TX_EDGES];
+    for (int y = 0; y < h; y++) {
+        f32 *row = cv + (usize)y * w;
+        for (int x = 0; x < w; x++) row[x] = 0;
+        for (int sample = 0; sample < 16; sample++) {
+            f32 sy = y + (sample + 0.5f) / 16;
+            int n = 0;
+            for (int i = 0; i < tx_nedges; i++) {
+                const TxEdge *e = &tx_edges[i];
+                if (sy < e->y0 || sy >= e->y1) continue;
+                f32 x = e->x + (sy - e->y0) * e->slope;
+                int j = n++;
+                while (j && cuts[j - 1].x > x) { cuts[j] = cuts[j - 1]; j--; }
+                cuts[j].x = x; cuts[j].dir = e->dir;
+            }
+            int winding = 0;
+            f32 start = 0;
+            for (int i = 0; i < n; i++) {
+                if (!winding) start = cuts[i].x;
+                winding += (int)cuts[i].dir;
+                if (winding) continue;
+                f32 end = cuts[i].x;
+                if (start < 0) start = 0;
+                for (int x = (int)start; x < end && x < w; x++) {
+                    f32 left = start > x ? start : (f32)x;
+                    f32 right = end < x + 1 ? end : (f32)(x + 1);
+                    row[x] += (right - left) / 16;
+                }
+            }
+        }
+    }
+}
+
+
 /* one line of the outline into the area accumulator: each pixel it crosses gets the signed area left of it */
 static void tx_line(f32 *acc, int w, int h, f32 x0, f32 y0, f32 x1, f32 y1) {
     if (y0 == y1) return;
     f32 dir = 1;
     if (y0 > y1) { f32 t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; dir = -1; }
     f32 dxdy = (x1 - x0) / (y1 - y0), x = x0;
+    if (tx_nedges < TX_EDGES) tx_edges[tx_nedges] = (TxEdge){x0, y0, y1, dxdy, dir};
+    tx_nedges++;
     if (y0 < 0) x -= y0 * dxdy;
     int ys = y0 < 0 ? 0 : (int)y0, ye = y1 > h ? h : (int)(y1 + 0.999999f);
     for (int y = ys; y < ye; y++) {
@@ -1041,6 +1088,7 @@ static TxGlyph *tx_get(Font *f, int gid, f32 px, int kind, f32 r) {
     int ix = (int)(x0 < 0 ? x0 - 1 : x0) - pad, iy = (int)(y0 < 0 ? y0 - 1 : y0) - pad;
     int w = (int)(x1 + 1) - ix + pad + 1, hh = (int)(y1 + 1) - iy + pad + 1;
     if (w <= 0 || hh <= 0 || w > 2048 || hh > 2048) return g;
+    tx_nedges = 0;
     f32 *acc = plat_alloc(sizeof(f32) * ((usize)w * hh + 2));
     for (int c = 0, a = 0; c < nc; a = ends[c] + 1, c++) {                       /* each contour, its curves flattened */
         int b = ends[c], cnt = b - a + 1;
@@ -1076,15 +1124,19 @@ static TxGlyph *tx_get(Font *f, int gid, f32 px, int kind, f32 r) {
         else tx_line(acc, w, hh, cx, cy, sx, sy);
     }
     Image *img = image_new(w, hh);
-    f32 sum = 0;
+    int overlap = 0;
     static f32 cov[2048 * 2048 / 16];
     f32 *cv = (usize)w * hh <= sizeof cov / sizeof cov[0] ? cov : plat_alloc(sizeof(f32) * (usize)w * hh);
-    for (int y = 0; y < hh; y++)
+    for (int y = 0; y < hh; y++) {
+        f32 sum = 0;
         for (int x = 0; x < w; x++) {
             sum += acc[(usize)y * w + x];
             f32 a = sum < 0 ? -sum : sum;
+            if (a > 1.001f) overlap = 1;
             cv[y * w + x] = a > 1 ? 1 : a;
         }
+    }
+    if (overlap && tx_nedges <= TX_EDGES) tx_union(cv, w, hh);
     if (kind == 1) {                                                             /* the outline: the shape grown by r */
         static const f32 dirs[16][2] = {{1, 0}, {0.924f, 0.383f}, {0.707f, 0.707f}, {0.383f, 0.924f}, {0, 1}, {-0.383f, 0.924f},
                                         {-0.707f, 0.707f}, {-0.924f, 0.383f}, {-1, 0}, {-0.924f, -0.383f}, {-0.707f, -0.707f},
