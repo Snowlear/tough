@@ -908,9 +908,14 @@ static void gpu_run(void) {
             Image *img = (Image *)o->img;
             u32 al = o->color >> 24;
             u32 col = rgba8(o->color & 0xFFFFFF, al ? al : 255);
-            if (gpu_image(img, &u0, &v0, &u1, &v1))
-                quad((f32)o->x, (f32)o->y, (f32)(o->x + o->w), (f32)(o->y + o->h), col, col, u0, v0, u1, v1,
+            if (gpu_image(img, &u0, &v0, &u1, &v1)) {
+                /* A bilinear tap at a magnified edge would otherwise reach into
+                 * a neighbouring atlas cell. Keep 1:1 and reduced images exact. */
+                f32 du = o->w > img->w ? (u1-u0)*0.5f*(1.0f/img->w - 1.0f/o->w) : 0;
+                f32 dv = o->h > img->h ? (v1-v0)*0.5f*(1.0f/img->h - 1.0f/o->h) : 0;
+                quad((f32)o->x, (f32)o->y, (f32)(o->x + o->w), (f32)(o->y + o->h), col, col, u0+du, v0+dv, u1-du, v1-dv,
                      0, 0, 1, 1, 7);
+            }
         } else if (e == exec_text) gpu_text(a);
         else if (e == g3d_exec_zclear) { qflush(); gpu_clear_depth(); }
         /* other commands (custom ones from gfx_cmd_push) only exist on the CPU renderer */
