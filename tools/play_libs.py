@@ -28,8 +28,9 @@ engine/android/ads/NAME.lock, .xml and .pro, with only what the ads set does not
     python tools/play_libs.py sources applovin=13.3.1.0   # an adapter at a version of one's own
 
 The networks are worked out together, against every set that has ads, so that any of them with any set holds one
-version of each library: when an adapter would need a newer version of something a set already has (Google
-Mobile Ads itself, an AndroidX library), the tool stops and says so, and ads= is moved on first. A network's SDK
+version of each library: when a network needs a newer version of something the set has already (Kotlin's
+standard library, an AndroidX library), its lock carries that version, and the build takes it in place of the
+set's, as Gradle would (the highest version asked for wins). A network's SDK
 may carry native code (lib*.so): it goes into the package for the CPUs the game is built for, and the tool
 checks that every 64-bit one is laid out for 16 KB pages, as Google Play asks.
 """
@@ -403,7 +404,9 @@ def closure(root, versions):
 
 
 def write_sources(versions, sources):
-    """engine/android/ads/NAME.*: each network's adapter and SDK, beyond what the sets with ads have."""
+    """engine/android/ads/NAME.*: each network's adapter and SDK, and the newer versions it needs of what the sets
+    with ads have already (Gradle's way: the highest version asked for wins; the build then takes the network's
+    version of such a library in place of the set's)."""
     ad_sets = [name for name, libs in SETS.items() if "ads" in libs]
     picked = {}
     for name, (g, a) in SOURCES.items():
@@ -412,26 +415,36 @@ def write_sources(versions, sources):
     roots = lambda s: {LIBS[lib]: versions[lib] for lib in SETS[s]}
     joint = resolve({**roots("ads"), **adapters})
     base = resolve(roots("ads"))
-    # every set with ads, with every network in it: nothing a set has may change, and each network's libraries
-    # must come out at one version whichever set it joins
-    for s in ad_sets:
-        have = base if s == "ads" else resolve(roots(s))
-        alls = joint if s == "ads" else resolve({**roots(s), **adapters})
-        for ga, v in sorted(alls.items()):
-            if ga in have and have[ga] != v:
-                who = [n for n, ad in SOURCES.items()
-                       if resolve({**roots(s), ad: picked[n]}).get(ga) != have[ga]]
-                sys.exit(f"{', '.join(who) or 'the networks together'} would move {ga[0]}:{ga[1]} from {have[ga]} "
-                         f"(the {s} set's) to {v}: move ads= (and the sets) to a newer version first, "
-                         f"or give the network an older adapter (NAME=VERSION)")
-            if ga not in have and ga in joint and joint[ga] != v:
-                sys.exit(f"{ga[0]}:{ga[1]} comes out at {joint[ga]} beside the ads set but {v} beside {s}")
+    # what each network brings, at the versions all of them together come out at (so that any of them side by
+    # side hold one version of each library): its own libraries, and the set's that it moves on
+    own = {}
     for name, (g, a) in SOURCES.items():
-        mods = {ga: joint[ga] for ga in closure((g, a), joint) if ga not in base}
-        lock, manifests, rules, min_sdk, native = pin(mods)
+        own[name] = {ga: joint[ga] for ga in closure((g, a), joint) if base.get(ga) != joint[ga]}
+    carried = {}
+    for mods in own.values():
+        carried.update(mods)
+    # every other set with ads, with every network in it, must come out the same: what the set has and a network
+    # moves on is in that network's lock, and a network's library is not at another version beside that set
+    for s in ad_sets:
+        if s == "ads":
+            continue
+        have, alls = resolve(roots(s)), resolve({**roots(s), **adapters})
+        for ga, v in sorted(alls.items()):
+            if ga in have and have[ga] != v and carried.get(ga) != v:
+                sys.exit(f"the networks would move {ga[0]}:{ga[1]} from {have[ga]} (the {s} set's) to {v}, which no "
+                         f"network's lock says: move {s}'s libraries on first, or give a network an older adapter")
+            if ga in carried and carried[ga] != v:
+                sys.exit(f"{ga[0]}:{ga[1]} comes out at {carried[ga]} beside the ads set but {v} beside {s}")
+    for name, (g, a) in SOURCES.items():
+        lock, manifests, rules, min_sdk, native = pin(own[name])
+        # a library of the set's whose newer version is only a name now (its classes went into another): left out
+        drops = [f"drop {ga[0].replace('.', '/')}/{ga[1]}" for ga in sorted(own[name])
+                 if ga in base and not info(*ga, own[name][ga])[3]]
+        moved = [f"{ga[1]} {base[ga]} -> {v}" for ga, v in sorted(own[name].items()) if ga in base]
         title = f"AdMob's {name} adapter {picked[name]} (mediation)"
-        write_files(os.path.join(OUT, "ads", name), title, lock, manifests, rules, min_sdk, native)
+        write_files(os.path.join(OUT, "ads", name), title, lock + drops, manifests, rules, min_sdk, native)
         print(f"ads/{name}: {g}:{a}:{picked[name]}: {len(lock)} files, oldest Android {min_sdk}"
+              + (f"; moves on: {', '.join(moved)}" if moved else "")
               + (f"; native code: {'; '.join(native)}" if native else ""))
 
 

@@ -249,8 +249,9 @@ the networks are set up in AdMob's console, and the package carries each network
 - Each network's files are pinned like Google's, in `engine/android/ads/NAME.lock` (with `NAME.xml`, its
   part of the manifest, and `NAME.pro`, its rules for R8), holding only what the ads set does not have.
   `python tools/play_libs.py sources` writes them; it works the networks out together against every set
-  with ads, so any of them with any set holds one version of each library, and stops when an adapter would
-  need a newer Google Mobile Ads first. Mintegral's and Pangle's SDKs come from their own repositories.
+  with ads, so any of them with any set holds one version of each library. A network that needs a newer
+  version of a library the set has (Kotlin's, AndroidX's) carries it in its lock, and the build takes it in
+  place of the set's, as Gradle would. Mintegral's and Pangle's SDKs come from their own repositories.
 - A network's native code goes into the package for the CPUs the game is built for; the tool checks that
   its 64-bit libraries are laid out for 16 KB pages, as Google Play asks. A network with nothing for one
   of the CPUs (the build says so) does not answer on those devices.

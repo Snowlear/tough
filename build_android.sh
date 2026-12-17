@@ -269,13 +269,16 @@ if [ -n "$libs" ]; then
     lock="$root/engine/android/$libs.lock"
     [ -f "$lock" ] || { echo "engine/android/$libs.lock is not written yet: run  python tools/play_libs.py $libs  once (it pins Google's libraries; commit what it writes)" >&2; exit 1; }
     if [ "${#sources[@]}" -gt 0 ]; then
-        # the set's lock and the networks' as one: a library already in it (by its group and name) is taken once
-        # (tools/play_libs.py saw that each comes out at one version), the oldest Android the newest any asks for
+        # the networks' locks and the set's as one: each library (by its group and name) once, the networks' first,
+        # for a network's lock holds the newer version it needs of a library the set has too (tools/play_libs.py
+        # saw that the networks agree on it), and drops one whose classes went into another; the oldest Android
+        # the newest any asks for
         mkdir -p "$work/play-lock"
         all="$work/play-lock/$libs.lock"
         for s in "${sources[@]}"; do printf '%s\n' "$root/engine/android/ads/$s.lock"; done |
-            { echo "$lock"; cat; } | while read -r f; do tr -d '\r' < "$f"; done |
+            { cat; echo "$lock"; } | while read -r f; do tr -d '\r' < "$f"; done |
             awk '$1 == "min-sdk" { if ($2 > m) m = $2; next } /^#/ || NF == 0 { next }
+                 $1 == "drop" { seen[$2] = 1; next }
                  { ga = $3; sub("/[^/]*/[^/]*$", "", ga); if (!(ga in seen)) { seen[ga] = 1; print } }
                  END { print "min-sdk " m }' > "$all"
         lock="$all"
@@ -291,7 +294,7 @@ if [ -n "$libs" ]; then
     mkdir -p "$play/res"
     jars=(); packages=(); n=0
     while read -r hash repo path pkg; do
-        case "$hash" in ''|'#'*|min-sdk) continue ;; esac
+        case "$hash" in ''|'#'*|min-sdk|drop) continue ;; esac
         file="$cache/$path"
         if [ ! -f "$file" ] || [ "$(sha "$file")" != "$hash" ]; then
             case "$repo" in                           # (tools/play_libs.py's REPOS)
@@ -340,8 +343,9 @@ if [ -n "$libs" ]; then
     # their part of the manifest, with the game's id
     part="$play/play.xml"
     if [ "${#sources[@]}" -gt 0 ]; then              # the set's part and the networks', joined
-        parts_xml=("$(native "$root/engine/android/$libs.xml")")
+        parts_xml=()                                  # the networks' first: their newer libraries' entries win
         for s in "${sources[@]}"; do parts_xml+=("$(native "$root/engine/android/ads/$s.xml")"); done
+        parts_xml+=("$(native "$root/engine/android/$libs.xml")")
         java "$(native "$root/tools/ManifestParts.java")" "$(native "$part")" "${parts_xml[@]}"
         tr -d '\r' < "$part" > "$part.new"; mv "$part.new" "$part"
     else
