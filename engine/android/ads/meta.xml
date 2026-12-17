@@ -1,0 +1,35 @@
+<!-- What AdMob's meta adapter 6.22.1.0 (mediation) and the libraries beneath add to the manifest: written by
+     tools/play_libs.py, not by hand. build_android.sh puts the part above the line in <manifest>,
+     the part below it in <application>, with the game's id for ${applicationId}. -->
+    <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    <queries>
+        <package android:name="com.facebook.katana" />
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+<!-- application -->
+    <provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup" android:exported="false">
+        <meta-data android:name="androidx.profileinstaller.ProfileInstallerInitializer" android:value="androidx.startup" />
+    </provider>
+    <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" android:directBootAware="false" android:enabled="true" android:exported="true" android:permission="android.permission.DUMP">
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+        </intent-filter>
+    </receiver>
+    <activity android:name="com.facebook.ads.AudienceNetworkActivity" android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    <provider android:name="com.facebook.ads.AudienceNetworkContentProvider" android:authorities="${applicationId}.AudienceNetworkContentProvider" android:exported="false" />
+    <activity android:name="com.google.android.gms.common.api.GoogleApiActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />

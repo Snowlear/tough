@@ -1,0 +1,58 @@
+<!-- What AdMob's applovin adapter 13.7.1.0 (mediation) and the libraries beneath add to the manifest: written by
+     tools/play_libs.py, not by hand. build_android.sh puts the part above the line in <manifest>,
+     the part below it in <application>, with the game's id for ${applicationId}. -->
+    <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+    <uses-permission android:name="com.android.vending.CHECK_LICENSE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+<!-- application -->
+    <provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup" android:exported="false">
+        <meta-data android:name="androidx.profileinstaller.ProfileInstallerInitializer" android:value="androidx.startup" />
+    </provider>
+    <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" android:directBootAware="false" android:enabled="true" android:exported="true" android:permission="android.permission.DUMP">
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+        </intent-filter>
+    </receiver>
+    <provider android:name="com.applovin.sdk.AppLovinInitProvider" android:authorities="${applicationId}.applovininitprovider" android:exported="false" android:initOrder="101" />
+    <activity android:name="com.applovin.adview.AppLovinFullscreenActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:exported="false" android:hardwareAccelerated="true" android:launchMode="singleTop" android:screenOrientation="behind" android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
+    <activity android:name="com.applovin.adview.AppLovinFullscreenImmersiveActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:exported="false" android:hardwareAccelerated="true" android:launchMode="singleTop" android:theme="@android:style/Theme.NoTitleBar" />
+    <activity android:name="com.applovin.sdk.AppLovinWebViewActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerDetailActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerMultiAdActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerAdUnitsListActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerAdUnitWaterfallsListActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerAdUnitDetailActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerCmpNetworksListActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerTcfConsentStatusesListActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerTcfInfoListActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerTcfStringActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerTestLiveNetworkActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerTestModeNetworkActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerUnifiedFlowActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerWaterfallSegmentsActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.mediation.MaxDebuggerAxonEventsListActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.mediation.MaxDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.creative.MaxCreativeDebuggerActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.creative.CreativeDebuggerActivity.Theme" />
+    <activity android:name="com.applovin.creative.MaxCreativeDebuggerDisplayedAdActivity" android:configChanges="fontScale|keyboard|keyboardHidden|locale|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" android:theme="@style/com.applovin.creative.CreativeDebuggerActivity.Theme" />
+    <service android:name="com.applovin.impl.adview.activity.FullscreenAdService" android:exported="false" android:stopWithTask="false" />
+    <service android:name="com.applovin.impl.adview.activity.AppRestartDuringAdDetectionService" android:exported="false" />
+    <activity android:name="com.google.android.gms.common.api.GoogleApiActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />

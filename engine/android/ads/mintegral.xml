@@ -1,0 +1,46 @@
+<!-- What AdMob's mintegral adapter 17.2.31.0 (mediation) and the libraries beneath add to the manifest: written by
+     tools/play_libs.py, not by hand. build_android.sh puts the part above the line in <manifest>,
+     the part below it in <application>, with the game's id for ${applicationId}. -->
+    <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+        </intent>
+    </queries>
+<!-- application -->
+    <provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup" android:exported="false">
+        <meta-data android:name="androidx.profileinstaller.ProfileInstallerInitializer" android:value="androidx.startup" />
+    </provider>
+    <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" android:directBootAware="false" android:enabled="true" android:exported="true" android:permission="android.permission.DUMP">
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+        </intent-filter>
+    </receiver>
+    <activity android:name="com.google.android.gms.common.api.GoogleApiActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
+    <provider android:name="com.mbridge.msdk.config.component.status.MBComponentLifecycleProvider" android:authorities="${applicationId}.mbcomponentlifcycleprovider" android:exported="false" />
+    <activity android:name="com.mbridge.msdk.config.activity.MBRewardVideoActivity" android:configChanges="orientation|keyboard|keyboardHidden|screenSize|fontScale|locale|layoutDirection|screenLayout|smallestScreenSize|uiMode|density|navigation|touchscreen|mcc|mnc|colorMode" android:exported="false" android:theme="@style/mbridge_transparent_activity_style" />
+    <service android:name="com.mbridge.msdk.config.activity.MBAdTaskWatchService" android:exported="false" android:stopWithTask="false" />
+    <activity android:name="com.mbridge.msdk.activity.MBCommonActivity" android:configChanges="keyboard|orientation" android:exported="false" android:theme="@style/mbridge_common_activity_style" />
+    <activity android:name="com.mbridge.msdk.out.LoadingActivity" />
+    <activity android:name="com.mbridge.msdk.reward.player.MBRewardVideoActivity" android:configChanges="orientation|keyboardHidden|screenSize" android:theme="@style/mbridge_transparent_activity_style" />
+    <receiver android:name="com.mbridge.msdk.foundation.same.broadcast.NetWorkChangeReceiver" android:exported="true">
+        <intent-filter>
+            <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
+        </intent-filter>
+    </receiver>

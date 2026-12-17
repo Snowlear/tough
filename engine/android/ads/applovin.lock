@@ -1,0 +1,32 @@
+# AdMob's applovin adapter 13.7.1.0 (mediation) and the libraries beneath: written by tools/play_libs.py, not by hand.
+# sha256 repository path package (':nores': the library has no resources). The oldest Android: 24
+# native code: com.applovin:applovin-sdk:13.7.1 (arm64-v8a armeabi-v7a x86 x86_64)
+min-sdk 24
+46fc8e842d9a4e030dfd9e108c3bc08310f922bd7421f29f67dcaaa4adac3764 google androidx/activity/activity/1.9.0/activity-1.9.0.aar androidx.activity
+65308a06b1c00ee186cb9e19321383f043b993813f1522c47f4a3e3303bdba41 google androidx/arch/core/core-common/2.2.0/core-common-2.2.0.jar -
+a1be5e0caa2b07623862af6ae21b3ab0718123245184d0e30dea81b53f990a47 google androidx/arch/core/core-runtime/2.2.0/core-runtime-2.2.0.aar androidx.arch.core
+b6aa2d575d27252233aee98fd93575e8327715f2ebd1dc14ad7ea4a7d2ec4592 google androidx/browser/browser/1.9.0/browser-1.9.0.aar androidx.browser
+984ce9bd780055eafb8a105aca3f514686bf7b1b6272ec7c645a98ce40fc7db4 google androidx/collection/collection-jvm/1.4.2/collection-jvm-1.4.2.jar -
+1b96c8eb10c4b40283fdd6e9aa74ffff05fae4f15d54f61ba69d517fcd144695 google androidx/core/core/1.13.0/core-1.13.0.aar androidx.core
+59c54e6129e9261c6d810f8eea4a6ee2f4994d8162b1cd9fc88c9c84c92accfc google androidx/core/core-ktx/1.13.0/core-ktx-1.13.0.aar androidx.core.ktx
+f34831b6c71cd844e1d35d1be49d5e79447c5ab856346531b1e8676fda7374b1 google androidx/lifecycle/lifecycle-common/2.6.2/lifecycle-common-2.6.2.jar -
+67359f609dfc2bf65da1270b23033f856064ec279f058e0a70c715f7c9003031 google androidx/lifecycle/lifecycle-livedata/2.6.2/lifecycle-livedata-2.6.2.aar androidx.lifecycle.livedata
+2256780a3cff4a1e57fbb3d442557c17dc363ab8af105bcaf5261d8e2d5db949 google androidx/lifecycle/lifecycle-livedata-core/2.6.2/lifecycle-livedata-core-2.6.2.aar androidx.lifecycle.livedata.core
+4867fd5279742fba8388821930cb2affe06d81a52814e7e41e70392ea0ef887c google androidx/lifecycle/lifecycle-runtime/2.6.2/lifecycle-runtime-2.6.2.aar androidx.lifecycle.runtime
+8ace99313f0ae6af47194bcafe28f344e363f4d293f84b2b97b481735b04ded2 google androidx/lifecycle/lifecycle-service/2.6.2/lifecycle-service-2.6.2.aar androidx.lifecycle.service
+e4ff4338999e1c6c9c724719f5d4aa7dd61bf6f545d5256a27a9d375df9f2330 google androidx/lifecycle/lifecycle-viewmodel/2.6.2/lifecycle-viewmodel-2.6.2.aar androidx.lifecycle.viewmodel
+7bc7dcbab17636ec076f12afe4d02671265c389457b1b366b37a0e8cb91e2da0 google androidx/lifecycle/lifecycle-viewmodel-savedstate/2.6.2/lifecycle-viewmodel-savedstate-2.6.2.aar androidx.lifecycle.viewmodel.savedstate
+d0e402ec31f24028a1dc7eb6a0a3f9d9635c1459392cd734396343b73d673948 google androidx/profileinstaller/profileinstaller/1.3.1/profileinstaller-1.3.1.aar androidx.profileinstaller
+21a7d4bcf6bdb94ad7b9283801529300b4fbb8808ca4f191e0cdce6fd8e4705a google androidx/savedstate/savedstate/1.2.1/savedstate-1.2.1.aar androidx.savedstate
+e0a6329a371262fe4c450372b70fdaf33b769ef6917094723787cfce896b1dd3 google androidx/startup/startup-runtime/1.1.1/startup-runtime-1.1.1.aar androidx.startup
+70b06a438422c6a74c6e33c878a6f9e2f205927f091dcb51a7df9ce010391209 central com/applovin/applovin-sdk/13.7.1/applovin-sdk-13.7.1.aar com.applovin.sdk
+50aedaa813e782f67d6faca95dff74e768422c8edc0a0c24be183a46dcf7ef87 google com/google/ads/mediation/applovin/13.7.1.0/applovin-13.7.1.0.aar com.applovin.mediation:nores
+2726016bff50589854483ca77d1a1e8daf5727947f8be84e04593720a425e00c google com/google/ads/mediation/common/1.1.0/common-1.1.0.aar com.google.ads.mediation.common:nores
+2896d76f432be52167295bb9ce45ade25c310aeffc04d28cf8db6a15868e83de google com/google/android/gms/play-services-base/18.0.1/play-services-base-18.0.1.aar com.google.android.gms.base
+263bdc679e1f62012db7b091796279b6d71cf36f4797a98ff1ace05835f201c8 central org/jetbrains/kotlin/kotlin-stdlib/2.1.21/kotlin-stdlib-2.1.21.jar -
+e713f1f874244115a07571065cffa0f24f5e78300e9720fea16de3af1d75fd41 central org/jetbrains/kotlinx/kotlinx-coroutines-android/1.10.2/kotlinx-coroutines-android-1.10.2.jar -
+5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd central org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar -
+1fad6e6be7557781e4d33729d49ae1cdc8fdda6fe477bb0cc68ce351eafdfbab central org/jspecify/jspecify/1.0.0/jspecify-1.0.0.jar -
+drop androidx/collection/collection
+drop org/jetbrains/kotlinx/kotlinx-coroutines-bom
+drop org/jetbrains/kotlinx/kotlinx-coroutines-core

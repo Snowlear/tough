@@ -59,6 +59,12 @@ SOURCE_VERSIONS = {name: None for name in SOURCES}
 # a network whose adapter does not name its SDK (Google's page has the game add it beside the adapter): the SDK at
 # the adapter's version less its last part (unity 4.22.0.0: com.unity3d.ads:unity-ads:4.22.0)
 SOURCE_SDKS = {"unity": ("com.unity3d.ads", "unity-ads")}
+# what R8 is told of a network beyond its own rules, in place of the -ignorewarnings keepable() leaves out: classes
+# its SDK names but neither has nor needs (Pangle's TikTok Business SDK reaches for Play Billing only when the game
+# has it; two of Pangle's own inner classes were shrunk out of its SDK before it shipped)
+SOURCE_RULES = {"pangle": ["-dontwarn com.android.billingclient.api.**",
+                           "-dontwarn com.bytedance.sdk.openadsdk.core.model.NetExtParams$RenderType",
+                           "-dontwarn com.bytedance.sdk.openadsdk.core.settings.TTSdkSettings$FETCH_REQUEST_SOURCE"]}
 # the build_android.sh repository names: Mintegral's and Pangle's SDKs are in their own (the lock says which)
 REPOS = {"google": "https://dl.google.com/dl/android/maven2/", "central": "https://repo1.maven.org/maven2/",
          "mintegral": "https://dl-maven-android.mintegral.com/repository/mbridge_android_sdk_oversea/",
@@ -462,6 +468,8 @@ def write_sources(versions, sources):
                 sys.exit(f"{ga[0]}:{ga[1]} comes out at {carried[ga]} beside the ads set but {v} beside {s}")
     for name, (g, a) in SOURCES.items():
         lock, manifests, rules, min_sdk, native = pin(own[name])
+        if name in SOURCE_RULES:
+            rules.append("# ---- tools/play_libs.py (SOURCE_RULES)\n" + "\n".join(SOURCE_RULES[name]) + "\n")
         # a library of the set's whose newer version is only a name now (its classes went into another): left out
         drops = [f"drop {ga[0].replace('.', '/')}/{ga[1]}" for ga in sorted(own[name])
                  if ga in base and not info(*ga, own[name][ga])[3]]

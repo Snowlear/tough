@@ -1,0 +1,46 @@
+<!-- What AdMob's unity adapter 4.22.0.0 (mediation) and the libraries beneath add to the manifest: written by
+     tools/play_libs.py, not by hand. build_android.sh puts the part above the line in <manifest>,
+     the part below it in <application>, with the game's id for ${applicationId}. -->
+    <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    <queries>
+        <intent>
+            <action android:name="com.attribution.REFERRAL_PROVIDER" />
+        </intent>
+        <package android:name="com.android.vending" />
+        <package android:name="com.google.market" />
+        <package android:name="com.amazon.venezia" />
+        <package android:name="com.sec.android.app.samsungapps" />
+        <package android:name="com.xiaomi.market" />
+        <package android:name="com.huawei.appmarket" />
+        <package android:name="com.oppo.market" />
+        <package android:name="com.bbk.appstore" />
+    </queries>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_TOPICS" />
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_ATTRIBUTION" />
+<!-- application -->
+    <provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup" android:exported="false">
+        <meta-data android:name="androidx.lifecycle.ProcessLifecycleInitializer" android:value="androidx.startup" />
+        <meta-data android:name="androidx.profileinstaller.ProfileInstallerInitializer" android:value="androidx.startup" />
+        <meta-data android:name="com.unity3d.services.core.configuration.AdsSdkInitializer" android:value="androidx.startup" />
+    </provider>
+    <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" android:directBootAware="false" android:enabled="true" android:exported="true" android:permission="android.permission.DUMP">
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+        </intent-filter>
+    </receiver>
+    <activity android:name="com.google.android.gms.common.api.GoogleApiActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
+    <activity android:name="com.unity3d.ads.adplayer.FullScreenWebViewDisplay" android:configChanges="fontScale|keyboard|keyboardHidden|locale|mnc|mcc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|touchscreen" android:enableOnBackInvokedCallback="false" android:exported="false" android:hardwareAccelerated="true" android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
+    <service android:name="com.unity3d.ads.adplayer.AdTaskRemovalDetectionService" android:exported="false" android:stopWithTask="false" />
