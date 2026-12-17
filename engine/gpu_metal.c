@@ -386,7 +386,7 @@ static int rt_w, rt_h, ms_on, ms_pending, msi;
 static id shadow_tex;
 static int shadow_made, shadow_casc = -1;
 static id atlas_tex, dummy_tex, dummy_depth, dummy_buf;
-static int atlas_x, atlas_y, atlas_row;
+static int atlas_x, atlas_y, atlas_row, atlas_gen = 1;   /* gen: which filling of the atlas this is */
 #define ATLAS 4096
 static GpuParams params;
 static int water_pass, glass_pass, draws_now, back_w, back_h, sync_now = -1;
@@ -724,6 +724,9 @@ static void resolve_frame(void) {
 void gpu_frame(int w, int h, const GpuParams *p) {
     static int last_msaa = -1;
     if (last_msaa != tough_msaa) { last_msaa = tough_msaa; rt_w = -1; }      /* changed: the targets again */
+    /* the atlas starts over between frames once three quarters full (pictures then go in again as they are
+     * drawn): it never runs out mid-frame, which would drop that frame's late pictures */
+    if ((atlas_y + atlas_row) * 4 > ATLAS * 3) { atlas_x = atlas_y = atlas_row = 0; atlas_gen++; }
     frame_begin();
     ensure_target(w, h);
     gpu_draw_calls = draws_now;                                                 /* the frame before's */
@@ -878,7 +881,7 @@ void gpu_mesh_free(void *gpu) {
 
 /* images live in one big texture, packed in shelves on first use */
 int gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1) {
-    if (!img->gpu_ok) {
+    if (img->gpu_ok != atlas_gen) {
         if (img->w > ATLAS || img->h > ATLAS) return 0;
         if (atlas_x + img->w > ATLAS) { atlas_x = 0; atlas_y += atlas_row + 1; atlas_row = 0; }
         if (atlas_y + img->h > ATLAS) return 0;                                 /* atlas full */
@@ -892,7 +895,7 @@ int gpu_image(Image *img, f32 *u0, f32 *v0, f32 *u1, f32 *v1) {
         if (!a.p) return 0;
         mem_copy(a.p, img->px, bytes);
         texture_upload(atlas_tex, a.off, img->gpu_x, img->gpu_y, img->w, img->h, a.buf);
-        img->gpu_ok = 1;
+        img->gpu_ok = atlas_gen;
     }
     *u0 = (f32)img->gpu_x / ATLAS;
     *v0 = (f32)img->gpu_y / ATLAS;

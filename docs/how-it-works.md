@@ -47,7 +47,11 @@ queue, and **G** switches between them while the game runs.
   sprite, circle, shadow and lit-ball shaders), consecutive meshes are grouped by mesh into **instanced**
   draws (the 8000 meshes of `city.c` become about a dozen draw calls), and the frame is drawn into a
   texture of the render size, then stretched to the window. Images are packed into one texture atlas on
-  first use; meshes are uploaded on first use, with shared vertices and an index buffer.
+  first use; meshes are uploaded on first use, with shared vertices and an index buffer. The atlas only grows
+  until it starts over, between frames, once three quarters full (every image then goes in again as it is
+  drawn), so it never runs out in the middle of a frame. A game that makes a new image every frame (a panel
+  whose size is animated) still makes it start over every few seconds: animate a picture's position, or draw
+  it scaled (`gfx_sprite_scaled`), rather than making it anew at each size.
 * The meshes of a frame are grouped **once**, for every pass (the sun's two shadow cascades, the frame, the
   sea and the glass held back to the end), and all their instances go to the GPU in **one upload**.
 * A **big mesh** (radius over 48 m, over 2048 triangles: a town's quarter, the ground) is split on its

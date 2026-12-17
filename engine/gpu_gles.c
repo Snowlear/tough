@@ -1104,6 +1104,10 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     upload_deferred_last = upload_deferred;
     upload_deferred = 0;
     upload_spent = 0;
+    /* Pictures go into the atlas one after another and only leave when it starts over. Starting over when it runs
+     * out in the middle of a frame drops that frame's late pictures (a flicker); so it starts over between frames,
+     * as soon as it is three quarters full: a frame's own pictures then always fit. */
+    if (atlas_size > 0 && (atlas_y + atlas_row) * 4 > atlas_size * 3) atlas_over = 1;
     if (atlas_over) {                                /* it ran out: started over, larger if it may be */
         if (atlas_grow && atlas_size * 2 <= max_tex && atlas_size < 4096) atlas_size = -atlas_size * 2;   /* (< 0: to be made) */
         atlas_over = atlas_grow = 0;

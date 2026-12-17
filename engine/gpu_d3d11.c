@@ -947,6 +947,9 @@ void gpu_frame(int w, int h, const GpuParams *p) {
     upload_deferred_last = upload_deferred;
     upload_deferred = 0;
     upload_spent = 0;
+    /* started over between frames once three quarters full, rather than when it runs out mid-frame (which drops
+     * that frame's late pictures: a flicker) */
+    if ((atlas_y + atlas_row) * 4 > ATLAS * 3) atlas_over = 1;
     if (atlas_over) { atlas_over = 0; atlas_x = atlas_y = atlas_row = 0; atlas_gen++; gpu_atlas_fill = 0; }   /* it ran out: started over */
     static int last_msaa = -1;
     if (last_msaa != tough_msaa) { last_msaa = tough_msaa; rt_w = -1; }      /* changed: the targets again */
