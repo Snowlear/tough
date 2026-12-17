@@ -79,6 +79,24 @@ void  plat_wake_all(volatile i32 *addr);
  * be typed in. Windows only so far; elsewhere always "" (a phone's game draws its own keyboard). */
 const char *text_typed(void);
 void input_text(u32 codepoint);                     /* platforms: a letter typed */
+/* A line of text typed with the device's own keyboard: a name, say. On a phone the system's keyboard (and its
+ * own text field, over the game: autocorrect, every language's letters); on a computer the keyboard as it is, the
+ * game drawing the text itself. One field at a time. Linked only into a game that calls text_input_begin; on
+ * Android only then is the little Java class that shows the keyboard (org.tough.ToughText) put into the package.
+ *   text_input_begin(title, initial, max_letters)   opens it (title: what it is for, shown on a phone); 1 opened
+ *   text_input_text()    the text now, UTF-8 (follows every key)
+ *   text_input_state()   TEXT_EDITING, TEXT_DONE (Enter, the keyboard's Done, OK), TEXT_CANCELLED (Esc, back,
+ *                        Cancel); -1 when no field is open
+ *   text_input_end()     closes it (and the phone's keyboard) */
+enum { TEXT_EDITING = 0, TEXT_DONE = 1, TEXT_CANCELLED = 2 };
+int  text_input_begin(const char *title, const char *initial, int max_letters);
+const char *text_input_text(void);
+int  text_input_state(void);
+void text_input_end(void);
+void text_input_start(const char *initial, int max);   /* engine: textin_*.c */
+void text_input_set(const char *utf8);              /* platforms: the whole text (a phone's field) */
+void text_input_finish(int state);                  /* platforms: TEXT_DONE or TEXT_CANCELLED */
+extern int tough_ti_open;
 int  key_down(int key);
 int  key_hit(int key);                               /* went down since the last update step */
 int  mouse_x(void);                                  /* framebuffer coordinates; may leave the screen while dragging */

@@ -72,7 +72,7 @@ function Build-One($src, $target) {
     New-Item -ItemType Directory -Force $tmp | Out-Null
     try {
         $parts = @()
-        foreach ($f in "store", "store_try", "ads", "ads_try", "net", $net, $lan, "cloud", "cloud_try") {
+        foreach ($f in "store", "store_try", "ads", "ads_try", "net", $net, $lan, "textin_none", "cloud", "cloud_try") {
             & $zig cc @common @code -c (Join-Path $root "engine\$f.c") -o (Join-Path $tmp "$f.o")
             if ($LASTEXITCODE -ne 0) { throw "build failed: engine\$f.c ($target)" }
             $parts += Join-Path $tmp "$f.o"

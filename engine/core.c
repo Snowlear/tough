@@ -160,9 +160,59 @@ static void mouse_press(int down) {
 static int m_raw_x, m_raw_y, m_raw_down;             /* the computer's mouse, when it is a finger (--device=) */
 enum { MOUSE_FINGER = 0x7E57 };
 
+/* ---------------------------------------------------------------- a line of text being typed (text_input_*)
+ * The field's text lives here, whichever keyboard fills it: the computer's (letters through input_text, Backspace,
+ * Enter and Esc through input_key) or a phone's own (its platform hands the whole text over, text_input_set, from
+ * the system's thread: under a small lock). Opening and closing it is the platform's (textin_*.c). */
+static char ti_text[256];
+static volatile i32 ti_lock;
+int tough_ti_open, tough_ti_max;
+static int ti_state;
+static void ti_in(void) { while (__atomic_exchange_n(&ti_lock, 1, __ATOMIC_ACQUIRE)) {} }
+static void ti_out(void) { __atomic_store_n(&ti_lock, 0, __ATOMIC_RELEASE); }
+static int ti_letters(const char *s) { int n = 0; for (; *s; s++) n += ((u8)*s & 0xC0) != 0x80; return n; }
+void text_input_set(const char *utf8) {
+    ti_in();
+    int k = 0, letters = 0;
+    for (; utf8[k] && k < (int)sizeof ti_text - 4; k++) {
+        if (((u8)utf8[k] & 0xC0) != 0x80 && ++letters > tough_ti_max) break;
+        ti_text[k] = utf8[k];
+    }
+    while (k > 0 && ((u8)ti_text[k - 1] & 0xC0) == 0xC0) k--;   /* never half a letter */
+    ti_text[k] = 0;
+    ti_out();
+}
+void text_input_finish(int state) { if (tough_ti_open && !ti_state) ti_state = state; }
+void text_input_start(const char *initial, int max) {   /* textin_*.c: the field opens */
+    tough_ti_max = max > 0 && max < 120 ? max : 120;
+    text_input_set(initial ? initial : "");
+    ti_state = 0;
+    tough_ti_open = 1;
+}
+const char *text_input_text(void) {
+    static char copy[256];
+    ti_in();
+    mem_copy(copy, ti_text, sizeof copy);
+    ti_out();
+    return copy;
+}
+int text_input_state(void) { return tough_ti_open ? ti_state : -1; }
+
 /* a --shot run takes no input: what is typed into its window while it runs belongs to someone else */
 void input_key(int key, int down) {
     if (key <= KEY_NONE || key >= KEY_COUNT || tough_shot) return;
+    if (down && !keys[key] && tough_ti_open && !ti_state) {   /* the field's own keys */
+        if (key == KEY_BACKSPACE) {
+            ti_in();
+            int len = (int)str_len(ti_text);
+            while (len > 0 && ((u8)ti_text[len - 1] & 0xC0) == 0x80) len--;
+            if (len > 0) len--;
+            ti_text[len] = 0;
+            ti_out();
+        }
+        if (key == KEY_ENTER) ti_state = TEXT_DONE;
+        if (key == KEY_ESC) ti_state = TEXT_CANCELLED;
+    }
     if (down && !keys[key]) hits[key] = 1;
     keys[key] = (u8)down;
 }
@@ -229,6 +279,15 @@ void input_text(u32 c) {
     int n = c < 0x80 ? (b[0] = (u8)c, 1) : c < 0x800 ? (b[0] = (u8)(0xC0 | c >> 6), b[1] = (u8)(0x80 | (c & 63)), 2)
           : (b[0] = (u8)(0xE0 | c >> 12), b[1] = (u8)(0x80 | (c >> 6 & 63)), b[2] = (u8)(0x80 | (c & 63)), 3);
     if (c > 0xFFFF) return;
+    if (tough_ti_open && !ti_state) {               /* into the field too */
+        ti_in();
+        int len = (int)str_len(ti_text);
+        if (ti_letters(ti_text) < tough_ti_max && len + n < (int)sizeof ti_text - 1) {
+            for (int i = 0; i < n; i++) ti_text[len + i] = (char)b[i];
+            ti_text[len + n] = 0;
+        }
+        ti_out();
+    }
     if (ntyped + n >= (int)sizeof typed) return;
     for (int i = 0; i < n; i++) typed[ntyped++] = (char)b[i];
     typed[ntyped] = 0;

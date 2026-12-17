@@ -85,7 +85,7 @@ build_one() {   # $1 source, $2 target (macos-arm64 or macos-x64), $3 output fil
     # that calls store_*, ads_*, net_*, lan_*, or cloud_* and achievement_*
     local tmp f parts=()
     tmp="$(mktemp -d)"
-    for f in store store_try ads ads_try net net_macos lan_macos cloud cloud_try; do
+    for f in store store_try ads ads_try net net_macos lan_macos textin_none cloud cloud_try; do
         "$@" -O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin \
             -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" ${defines[@]+"${defines[@]}"} -c "$root/engine/$f.c" -o "$tmp/$f.o"
         parts+=("$tmp/$f.o")

@@ -133,6 +133,7 @@ the same mesh into instanced draws. [How it works](how-it-works.md) has the deta
 |---|---|
 | `key_down(k)`, `key_hit(k)` | Held now / pressed since the last update. Keys are `KEY_A` ... `KEY_Z`, `KEY_0` ... `KEY_9`, `KEY_SPACE`, `KEY_ENTER`, `KEY_LEFT`, `KEY_ESC` ... (not characters: `'A'` is another key) |
 | `text_typed()` | The letters typed since the last update, as UTF-8 (`""` none): the keyboard layout's own letters (ğ, ş, ı, İ on a Turkish one), for typing a name. Backspace and Enter stay keys (`key_hit`). Windows so far; elsewhere `""`, and a phone game draws its own keyboard |
+| `text_input_begin(title, initial, max)`, `text_input_text()`, `text_input_state()`, `text_input_end()` | A line typed with the device's own keyboard: on Android the system's keyboard over the game (a small dialog with a text field: suggestions, accents, every language), on a computer the keyboard as it is (Enter done, Esc cancel, Backspace). The state is `TEXT_EDITING`, `TEXT_DONE` or `TEXT_CANCELLED`. Only a game that calls it has it; on Android only then is `org.tough.ToughText` packed. macOS and Linux take Enter, Esc and Backspace but not letters yet; there is no iOS platform |
 | `mouse_x()`, `mouse_y()`, `mouse_down()`, `mouse_hit()` | The pointer, the left button |
 | `mouse_right_down()`, `mouse_right_hit()`, `mouse_wheel()` | The right button, wheel notches since the last update |
 | `mouse_dx()`, `mouse_dy()` | Movement, for looking round (`tough_mouse_look`) |

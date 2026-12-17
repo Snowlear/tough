@@ -191,7 +191,7 @@ for abi in $(echo "$abis" | tr ',' ' '); do
     # the store, the ads, the network, the local network and Play Games in an archive: the linker takes each only
     # into a game that calls store_*, ads_*, net_*, lan_*, or cloud_* and achievement_*
     parts=()
-    for f in store store_play ads ads_admob net net_android lan_android cloud cloud_play; do
+    for f in store store_play ads ads_admob net net_android lan_android textin_android cloud cloud_play; do
         "$llvm/clang" "${cflags[@]}" -c "$root/engine/$f.c" -o "$work/parts/$abi/$f.o"
         parts+=("$work/parts/$abi/$f.o")
     done
@@ -225,6 +225,13 @@ EOF
 # engine/android/SET.lock (tools/play_libs.py writes them): downloaded once into a cache, checked each time.
 play=""; play_top=""; play_app=""; link_extra=(); has_store=""; has_ads=""; has_games=""; libs=""
 syms="$("$llvm/llvm-nm" "$work/symbols/$abi/lib$lib.so" | tr -d '\r')"
+# text typed with the system's keyboard: our small class that shows it, for a game that calls text_input_begin
+text_java=()
+if printf '%s\n' "$syms" | grep -q ' [tT] text_input_begin$'; then
+    cp "$root/engine/android/ToughText.java" "$work/java/org/tough/"
+    text_java=("$work/java/org/tough/ToughText.java")
+    printf '%s %s\n' "android" "text input: the system's keyboard (org.tough.ToughText)" >&2
+fi
 printf '%s\n' "$syms" | grep -q ' [tT] store_start$' && { has_store=1; libs="billing"; }
 printf '%s\n' "$syms" | grep -q ' [tT] ads_start$' && { has_ads=1; libs="${has_store:+both}"; libs="${libs:-ads}"; }
 printf '%s\n' "$syms" | grep -q ' [tT] cloud_start$' && { has_games=1; libs="${libs:+$libs-}games"; }
@@ -368,7 +375,8 @@ if [ -n "$libs" ]; then
     # (after the header comment, which ends on its first line in a joined part: sed's 1,/re/ would look past it)
     play_top="$(printf '\n'; sed -n '/^<!-- application -->$/q;p' "$part" | awk 'f; /-->$/ && !f { f = 1 }' | sed "s/\${applicationId}/$app_id/g")"
     play_app="$(printf '\n'; sed '1,/^<!-- application -->$/d' "$part" | sed -e "s/\${applicationId}/$app_id/g" -e 's/^/    /')"
-    play_java=(); play_keep=""; source_pro=()
+    play_java=(${text_java[@]+"${text_java[@]}"}); play_keep=""; source_pro=()
+    [ ${#text_java[@]} -eq 0 ] || play_keep="-keep class org.tough.ToughText { *; }"
     for s in ${sources[@]+"${sources[@]}"}; do source_pro+=(--pg-conf "$root/engine/android/ads/$s.pro"); done
     if [ -n "$has_store" ]; then
         cp "$root/engine/android/ToughStore.java" "$work/java/org/tough/"
@@ -403,10 +411,10 @@ if [ -n "$libs" ]; then
         <meta-data android:name=\"com.google.android.gms.games.APP_ID\" android:value=\"@string/tough_games_id\" />"
         printf '%s %s\n' "android" "Play Games: Play Games Services $(sed -n 's#.*/play-services-games-v2/\([^/]*\)/.*#\1#p' "$lock"), saves in the cloud and achievements" >&2
     fi
-else       # the empty class alone
-    javac --release 11 -nowarn -classpath "$platform/android.jar" -d "$work/classes" "$work/java/org/tough/ToughActivity.java"
+else       # the empty class alone (and the text input's, for a game that types)
+    javac --release 11 -nowarn -encoding UTF-8 -classpath "$platform/android.jar" -d "$work/classes" "$work/java/org/tough/ToughActivity.java" ${text_java[@]+"${text_java[@]}"}
     java -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --release --min-api "$min_sdk" --lib "$platform/android.jar" \
-        --output "$work/dex" "$work/classes/org/tough/ToughActivity.class"    # the jar itself: the same on every system
+        --output "$work/dex" "$work/classes"/org/tough/*.class    # the jar itself: the same on every system
 fi
 
 # ---------------------------------------------------------------- the network: a game that sends asks for INTERNET
