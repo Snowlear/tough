@@ -148,6 +148,8 @@ def from_module(repo, g, a, v, m):
         var = m["variants"][0]                       # a bill of materials: versions for others, no file of its own
         return (repo, [], [(d["group"], d["module"], plain(d.get("version", ""))) for d in var.get("dependencyConstraints", [])], None)
     var = max(m["variants"], key=score)
+    if score(var) < 0 and not any(v.get("files") or v.get("available-at") for v in m["variants"]):
+        return (repo, [], [], None)                  # an empty stub (kotlin-stdlib-common from 2.0: in kotlin-stdlib now)
     if score(var) < 0:
         sys.exit(f"{g}:{a}:{v}: no runtime variant for Android")
     if "available-at" in var:                        # the real module lives elsewhere (Kotlin's multiplatform)
