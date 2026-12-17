@@ -23,7 +23,8 @@ calls `lan_open`. Only then does the Android build ask for `INTERNET`, `ACCESS_W
 | Call | |
 |---|---|
 | `int lan_open(port)` | A socket on every address of this device, at `port` or the next free one of `LAN_PORTS` (12) from it, so several copies can run on one computer. Broadcasts allowed, nothing ever waits. The port it got; 0 when none. Called again while open: the same port |
-| `int lan_send(addr, port, data, len)` | One datagram of 1..`LAN_MAX` (1472) bytes. `addr` is IPv4 in host order (192.168.1.20 is `0xC0A80114`); `LAN_BROADCAST` is every device on the network, `LAN_LOOPBACK` this computer. 1 sent, 0 not |
+| `int lan_send(addr, port, data, len)` | One datagram of 1..`LAN_MAX` (1472) bytes. `addr` is IPv4 in host order (192.168.1.20 is `0xC0A80114`); `LAN_BROADCAST` is every device on the network: it goes to 255.255.255.255 and to the broadcast address of each of the device's networks (a phone that is a hotspot, or a computer with a VPN, would send 255.255.255.255 the wrong way), `LAN_LOOPBACK` this computer. 1 sent, 0 not |
+| `int lan_addresses(addr, mask, max)` | This device's IPv4 addresses and netmasks (not loopback), at most `max` (`LAN_NETWORKS`, 8, is plenty): how many. Show one so a player can type it on another device when a network lets no broadcast through, and send to it directly |
 | `int lan_recv(buf, cap, &addr, &port)` | The next datagram waiting: its size (cut to `cap`), and who sent it. 0 nothing waiting, -1 no socket. Ask from `update()` until it says 0 |
 | `void lan_close()` | The socket closed (and on Android the Wi-Fi lock given back) |
 
