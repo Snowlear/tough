@@ -115,6 +115,7 @@ void AAsset_close(void *asset);
 void *AConfiguration_new(void);
 void AConfiguration_fromAssetManager(void *config, void *mgr);
 void AConfiguration_getLanguage(void *config, char *out2);
+void AConfiguration_getCountry(void *config, char *out2);
 i32  AConfiguration_getUiModeType(void *config);
 void AConfiguration_delete(void *config);
 
