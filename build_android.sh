@@ -296,7 +296,7 @@ if [ -n "$libs" ]; then
         if [ ! -f "$file" ] || [ "$(sha "$file")" != "$hash" ]; then
             case "$repo" in                           # (tools/play_libs.py's REPOS)
             google) url="https://dl.google.com/dl/android/maven2/$path" ;;
-            mintegral) url="https://dl-maven-android.mintegral.com/repository/mbridge/$path" ;;
+            mintegral) url="https://dl-maven-android.mintegral.com/repository/mbridge_android_sdk_oversea/$path" ;;
             pangle) url="https://artifact.bytedance.com/repository/pangle/$path" ;;
             *) url="https://repo1.maven.org/maven2/$path" ;;
             esac

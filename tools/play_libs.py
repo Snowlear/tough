@@ -57,7 +57,7 @@ SOURCES = {"applovin": ("com.google.ads.mediation", "applovin"),
 SOURCE_VERSIONS = {name: None for name in SOURCES}
 # the build_android.sh repository names: Mintegral's and Pangle's SDKs are in their own (the lock says which)
 REPOS = {"google": "https://dl.google.com/dl/android/maven2/", "central": "https://repo1.maven.org/maven2/",
-         "mintegral": "https://dl-maven-android.mintegral.com/repository/mbridge/",
+         "mintegral": "https://dl-maven-android.mintegral.com/repository/mbridge_android_sdk_oversea/",
          "pangle": "https://artifact.bytedance.com/repository/pangle/"}
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(HERE, "engine", "android")
