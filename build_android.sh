@@ -269,18 +269,30 @@ if [ -n "$libs" ]; then
     lock="$root/engine/android/$libs.lock"
     [ -f "$lock" ] || { echo "engine/android/$libs.lock is not written yet: run  python tools/play_libs.py $libs  once (it pins Google's libraries; commit what it writes)" >&2; exit 1; }
     if [ "${#sources[@]}" -gt 0 ]; then
-        # the networks' locks and the set's as one: each library (by its group and name) once, the networks' first,
-        # for a network's lock holds the newer version it needs of a library the set has too (tools/play_libs.py
-        # saw that the networks agree on it), and drops one whose classes went into another; the oldest Android
-        # the newest any asks for
+        # the networks' locks and the set's as one: each library (by its group and name) once, at the newest
+        # version any of them names (Gradle's way: a network may need a newer one than the set has, and a set with
+        # the store may have a newer one than the networks need; tools/play_libs.py saw that they agree), less
+        # one a network's lock drops (its classes went into another); the oldest Android the newest any asks for
         mkdir -p "$work/play-lock"
         all="$work/play-lock/$libs.lock"
         for s in "${sources[@]}"; do printf '%s\n' "$root/engine/android/ads/$s.lock"; done |
             { cat; echo "$lock"; } | while read -r f; do tr -d '\r' < "$f"; done |
-            awk '$1 == "min-sdk" { if ($2 > m) m = $2; next } /^#/ || NF == 0 { next }
-                 $1 == "drop" { seen[$2] = 1; next }
-                 { ga = $3; sub("/[^/]*/[^/]*$", "", ga); if (!(ga in seen)) { seen[ga] = 1; print } }
-                 END { print "min-sdk " m }' > "$all"
+            awk 'function vcmp(a, b,   x, y, n, k, i) {         # 1.10 > 1.9; 1.0 > 1.0-rc01; 1.0.1 > 1.0
+                     n = split(a, x, /[.-]/); k = split(b, y, /[.-]/)
+                     for (i = 1; i <= (n > k ? n : k); i++) {
+                         if (i > n) return y[i] ~ /^[0-9]+$/ ? -1 : 1
+                         if (i > k) return x[i] ~ /^[0-9]+$/ ? 1 : -1
+                         if (x[i] ~ /^[0-9]+$/ && y[i] ~ /^[0-9]+$/) { if (x[i] + 0 != y[i] + 0) return x[i] + 0 > y[i] + 0 ? 1 : -1 }
+                         else if (x[i] != y[i]) return x[i] > y[i] ? 1 : -1
+                     }
+                     return 0
+                 }
+                 $1 == "min-sdk" { if ($2 > m) m = $2; next } /^#/ || NF == 0 { next }
+                 $1 == "drop" { drop[$2] = 1; next }
+                 { ga = $3; sub("/[^/]*/[^/]*$", "", ga); v = $3; sub("/[^/]*$", "", v); sub(".*/", "", v)
+                   if (!(ga in best)) { order[++c] = ga; best[ga] = $0; ver[ga] = v }
+                   else if (vcmp(v, ver[ga]) > 0) { best[ga] = $0; ver[ga] = v } }
+                 END { for (i = 1; i <= c; i++) if (!(order[i] in drop)) print best[order[i]]; print "min-sdk " m }' > "$all"
         lock="$all"
     fi
     need="$(tr -d '\r' < "$lock" | awk '$1 == "min-sdk" { print $2 }')"      # (a Windows checkout may have CRLF lines)
@@ -353,7 +365,8 @@ if [ -n "$libs" ]; then
     fi
     # a game that must not read the advertising id does not ask for it
     [ "$ad_id" = 1 ] || { grep -v 'AD_ID"' "$part" > "$part.new"; mv "$part.new" "$part"; }
-    play_top="$(printf '\n'; sed -n '/^<!-- application -->$/q;p' "$part" | sed '1,/-->$/d' | sed "s/\${applicationId}/$app_id/g")"
+    # (after the header comment, which ends on its first line in a joined part: sed's 1,/re/ would look past it)
+    play_top="$(printf '\n'; sed -n '/^<!-- application -->$/q;p' "$part" | awk 'f; /-->$/ && !f { f = 1 }' | sed "s/\${applicationId}/$app_id/g")"
     play_app="$(printf '\n'; sed '1,/^<!-- application -->$/d' "$part" | sed -e "s/\${applicationId}/$app_id/g" -e 's/^/    /')"
     play_java=(); play_keep=""; source_pro=()
     for s in ${sources[@]+"${sources[@]}"}; do source_pro+=(--pg-conf "$root/engine/android/ads/$s.pro"); done
@@ -537,7 +550,11 @@ if [ -n "$play" ]; then
     # the engine's own classes: C calls them, and gives their native methods, by name. AndroidX's annotations are
     # only notes for the compiler and lint (Play Games' basement names ChecksSdkIntAtLeast, which the older
     # androidx.annotation its set has does not hold): none of them is needed when the game runs
-    printf '%s\n%s\n' "$play_keep" "-dontwarn androidx.annotation.**" > "$play/tough.pro"
+    printf '%s\n%s\n%s\n' "$play_keep" "-dontwarn androidx.annotation.**" "-dontwarn android.support.annotation.**" > "$play/tough.pro"
+    # a network's rules may keep InnerClasses alone (AppLovin's do), and R8 keeps the two only together; OkHttp
+    # (Unity's, Liftoff's) names TLS providers it uses only where the app has them: OkHttp's README has R8 told so
+    [ "${#sources[@]}" -eq 0 ] || printf '%s\n' "-keepattributes InnerClasses,EnclosingMethod" "-dontwarn org.bouncycastle.jsse.**" \
+        "-dontwarn org.conscrypt.**" "-dontwarn org.openjsse.**" >> "$play/tough.pro"
     # R8 keeps only what is used, from our classes on, and puts it into dex; mapping.txt turns its short names in a
     # crash report back into the real ones (the bundle carries it to Google Play)
     mkdir -p "$play/dex" "$play/root"

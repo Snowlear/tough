@@ -56,6 +56,9 @@ SOURCES = {"applovin": ("com.google.ads.mediation", "applovin"),
            "pangle": ("com.google.ads.mediation", "pangle"),
            "meta": ("com.google.ads.mediation", "facebook")}           # Meta Audience Network
 SOURCE_VERSIONS = {name: None for name in SOURCES}
+# a network whose adapter does not name its SDK (Google's page has the game add it beside the adapter): the SDK at
+# the adapter's version less its last part (unity 4.22.0.0: com.unity3d.ads:unity-ads:4.22.0)
+SOURCE_SDKS = {"unity": ("com.unity3d.ads", "unity-ads")}
 # the build_android.sh repository names: Mintegral's and Pangle's SDKs are in their own (the lock says which)
 REPOS = {"google": "https://dl.google.com/dl/android/maven2/", "central": "https://repo1.maven.org/maven2/",
          "mintegral": "https://dl-maven-android.mintegral.com/repository/mbridge_android_sdk_oversea/",
@@ -303,6 +306,13 @@ def pin(modules):
         data = open(local, "rb").read()
         sha = hashlib.sha256(data).hexdigest()
         pkg = "-"
+        if name.endswith(".jar"):                    # a plain jar's rules ride in META-INF/proguard (OkHttp's do)
+            z = zipfile.ZipFile(io.BytesIO(data))
+            for n in sorted(z.namelist()):
+                if n.startswith("META-INF/proguard/") and n.endswith((".pro", ".txt")):
+                    text = keepable(z.read(n).decode("utf8", "replace").strip(), f"{g}:{a}:{v}")
+                    if text:
+                        rules.append(f"# ---- {g}:{a}:{v} ({n})\n{text}\n")
         if name.endswith(".aar"):
             z = zipfile.ZipFile(io.BytesIO(data))
             names = z.namelist()
@@ -321,7 +331,7 @@ def pin(modules):
                 min_sdk = max(min_sdk, int(sdk.get(A + "minSdkVersion")))
             manifests.append((f"{g}:{a}:{v}", man))
             if "proguard.txt" in names:
-                text = z.read("proguard.txt").decode("utf8", "replace").strip()
+                text = keepable(z.read("proguard.txt").decode("utf8", "replace").strip(), f"{g}:{a}:{v}")
                 if text:
                     rules.append(f"# ---- {g}:{a}:{v}\n{text}\n")
             has_res = any(n.startswith("res/") and not n.endswith("/") for n in names)
@@ -329,6 +339,16 @@ def pin(modules):
                 pkg = pkg + ":nores"
         lock.append(f"{sha} {repo} {path} {pkg}")
     return lock, manifests, rules, min_sdk, native
+
+
+def keepable(text, who):
+    """A library's rules less those that would reach past it: -ignorewarnings (Pangle's) would hide every missing
+    class of every library from R8, and a missing class is a crash when that code runs."""
+    lines = text.splitlines()
+    kept = [l for l in lines if l.split("#")[0].strip() != "-ignorewarnings"]
+    if len(kept) != len(lines):
+        print(f"{who}: its -ignorewarnings is left out of the rules", file=sys.stderr)
+    return "\n".join(kept).strip()
 
 
 def unaligned(so):
@@ -412,6 +432,8 @@ def write_sources(versions, sources):
     for name, (g, a) in SOURCES.items():
         picked[name] = sources[name] or newest_adapter(g, a, versions["ads"])
     adapters = {SOURCES[n]: v for n, v in picked.items()}
+    sdks = {n: SOURCE_SDKS[n] for n in picked if n in SOURCE_SDKS}
+    adapters.update({sdks[n]: picked[n].rsplit(".", 1)[0] for n in sdks})
     roots = lambda s: {LIBS[lib]: versions[lib] for lib in SETS[s]}
     joint = resolve({**roots("ads"), **adapters})
     base = resolve(roots("ads"))
@@ -419,7 +441,8 @@ def write_sources(versions, sources):
     # side hold one version of each library): its own libraries, and the set's that it moves on
     own = {}
     for name, (g, a) in SOURCES.items():
-        own[name] = {ga: joint[ga] for ga in closure((g, a), joint) if base.get(ga) != joint[ga]}
+        own[name] = {ga: joint[ga] for r in [(g, a)] + ([sdks[name]] if name in sdks else [])
+                     for ga in closure(r, joint) if base.get(ga) != joint[ga]}
     carried = {}
     for mods in own.values():
         carried.update(mods)
@@ -433,7 +456,9 @@ def write_sources(versions, sources):
             if ga in have and have[ga] != v and carried.get(ga) != v:
                 sys.exit(f"the networks would move {ga[0]}:{ga[1]} from {have[ga]} (the {s} set's) to {v}, which no "
                          f"network's lock says: move {s}'s libraries on first, or give a network an older adapter")
-            if ga in carried and carried[ga] != v:
+            # the set holds a newer version than the networks need (the store pulls it on): Gradle's way, it stays,
+            # and the build takes the newer of the two
+            if ga in carried and carried[ga] != v and not (have.get(ga) == v and vkey(v) > vkey(carried[ga])):
                 sys.exit(f"{ga[0]}:{ga[1]} comes out at {carried[ga]} beside the ads set but {v} beside {s}")
     for name, (g, a) in SOURCES.items():
         lock, manifests, rules, min_sdk, native = pin(own[name])
