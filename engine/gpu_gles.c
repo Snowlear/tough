@@ -222,8 +222,9 @@ enum { GL_TRIANGLES = 4, GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x40
     "  float nz = inversesqrt(1.0 + slope * slope * 0.25);\n" \
     "  vec2 frag = gl_FragCoord.xy; vec3 c;\n" \
     "  if (frosted) {\n" \
-    "    c = noback ? vec3(0.07, 0.09, 0.14) : mix(g_back(frag, false), vec3(0.05, 0.07, 0.12), 0.55);\n" \
-    "    c += vec3(0.06) * (1.0 - smoothstep(0.0, 1.5, -d));\n" \
+    "    c = noback ? vec3(0.11, 0.14, 0.21) : mix(g_back(frag, false), vec3(0.11, 0.14, 0.21), 0.5) + 0.03;\n" \
+    "    float hl = 1.0 - smoothstep(0.0, 1.5, -d);\n" \
+    "    c += vec3(0.10 + 0.12 * max(-n.y, 0.0)) * hl;\n" \
     "  } else {\n" \
     "    float refr = (solid ? 0.3 : 1.0) * (1.0 + 0.3 * press) * (contrast ? 0.0 : 1.0);\n" \
     "    float off = 0.12 * size * (1.0 - y) * refr;\n" \

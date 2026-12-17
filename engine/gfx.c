@@ -582,8 +582,8 @@ static void exec_glass(const Band *b, const void *p) {
             f32 lum = 0.2126f * cr + 0.7152f * cg + 0.0722f * cb;
             f32 e = clamp01(-d / (bw > 1 ? bw : 1));                     /* 0 at the rim, 1 inside the bezel */
             if (frosted) {                                                /* content: darkened, no lens */
-                cr = cr * 0.45f + 0.05f * 0.55f; cg = cg * 0.45f + 0.07f * 0.55f; cb = cb * 0.45f + 0.12f * 0.55f;
-                if (-d < 1.5f) { cr += 0.08f; cg += 0.08f; cb += 0.08f; }
+                cr = cr * 0.5f + 0.11f * 0.5f + 0.03f; cg = cg * 0.5f + 0.14f * 0.5f + 0.03f; cb = cb * 0.5f + 0.21f * 0.5f + 0.03f;
+                if (-d < 1.5f) { f32 h = 0.10f + 0.12f * (ny < 0 ? -ny : 0); cr += h; cg += h; cb += h; }
             } else {
                 cr = lum + (cr - lum) * 1.35f; cg = lum + (cg - lum) * 1.35f; cb = lum + (cb - lum) * 1.35f;
                 f32 veil = 0.08f * (1 - lum) + 0.10f;                    /* no blur here: a little more veil instead */
