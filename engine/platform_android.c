@@ -350,8 +350,41 @@ void plat_vibrate(int ms, int strength) {
 /* ---------------------------------------------------------------- memory, time, files */
 void tough_crash_note(const char *s) { (void)s; }      /* a crash record: Windows only, so far */
 void plat_exit(int code) { _exit(code); }
-int plat_has_arg(const char *flag) { (void)flag; return 0; }                /* an app has no command line */
-const char *plat_arg(const char *prefix) { (void)prefix; return 0; }
+/* An app has no command line; for trying things on a phone, the activity's start can carry one as an extra:
+ *   adb shell am start -n <app id>/android.app.NativeActivity --es args "--demo=kit --fps=60"
+ * Read once, from the game's thread (it joins Java's machine as the vibrator does). */
+static char app_args[512];
+static int app_args_read;
+static const char *args_text(void) {
+    if (app_args_read || !activity) return app_args;
+    app_args_read = 1;
+    void *env = 0;
+    if (JNI(activity->vm, 4, i32 (*)(void *, void **, void *))(activity->vm, &env, 0) != 0 || !env) return app_args;   /* AttachCurrentThread */
+    if (JNI(env, 19, i32 (*)(void *, i32))(env, 8) != 0) { j_failed(env); return app_args; }                    /* PushLocalFrame */
+    void *intent = j_object(env, activity->object, "getIntent", "()Landroid/content/Intent;");
+    void *get = intent ? j_method(env, intent, "getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;") : 0;
+    JValue a;
+    a.j = 0;
+    a.l = get ? JNI(env, 167, void *(*)(void *, const char *))(env, "args") : 0;                              /* NewStringUTF */
+    void *str = a.l && !j_failed(env) ? JNI(env, 36, void *(*)(void *, void *, void *, const JValue *))(env, intent, get, &a) : 0;
+    if (j_failed(env)) str = 0;
+    const char *utf = str ? JNI(env, 169, const char *(*)(void *, void *, u8 *))(env, str, 0) : 0;            /* GetStringUTFChars */
+    if (utf) {
+        usize n = str_len(utf);
+        if (n > sizeof app_args - 1) n = sizeof app_args - 1;
+        mem_copy(app_args, utf, n);
+        app_args[n] = 0;
+        JNI(env, 170, void (*)(void *, void *, const char *))(env, str, utf);                                 /* ReleaseStringUTFChars */
+    }
+    JNI(env, 20, void *(*)(void *, void *))(env, 0);                                                          /* PopLocalFrame */
+    return app_args;
+}
+int plat_has_arg(const char *flag) { return str_find(args_text(), flag) >= 0; }
+const char *plat_arg(const char *prefix) {
+    const char *t = args_text();
+    int i = str_find(t, prefix);
+    return i < 0 ? 0 : t + i + str_len(prefix);
+}
 
 void *plat_alloc(usize size) {
     void *p = mmap(0, size, 3, 0x22, -1, 0);                                /* RW, PRIVATE | ANONYMOUS */
