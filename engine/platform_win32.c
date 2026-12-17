@@ -41,6 +41,9 @@ IMPORT HANDLE WINAPI CreateWindowExA(u32, const char *, const char *, u32, i32, 
 IMPORT i64    WINAPI DefWindowProcA(HANDLE, u32, u64, i64);
 IMPORT i32    WINAPI PeekMessageA(MSG *, HANDLE, u32, u32, u32);
 IMPORT i32    WINAPI TranslateMessage(const MSG *);
+IMPORT i32    WINAPI GetKeyboardState(u8 *);
+IMPORT i32    WINAPI ToUnicodeEx(u32 vk, u32 scan, const u8 *state, u16 *out, i32 room, u32 flags, HANDLE layout);
+IMPORT HANDLE WINAPI GetKeyboardLayout(u32 thread);
 IMPORT i64    WINAPI DispatchMessageA(const MSG *);
 IMPORT void   WINAPI PostQuitMessage(i32);
 IMPORT HANDLE WINAPI LoadCursorA(HANDLE, const char *);
@@ -125,8 +128,18 @@ static i64 WINAPI wndproc(HANDLE w, u32 msg, u64 wp, i64 lp) {
             return 1;
         }
         break;
-    case 0x0100: case 0x0104:                                                    /* key down */
+    case 0x0100: case 0x0104: {                                                  /* key down */
         if (!((lp >> 30) & 1)) input_key(map_key(wp), 1);
+        /* the letter it types, as the keyboard's layout has it (ğ, ş, ı on a Turkish one), whatever the
+         * system's code page: ToUnicodeEx, told (4) to leave the keyboard's state alone */
+        u8 state[256];
+        u16 out[4];
+        if (msg == 0x0100 && GetKeyboardState(state) && !(state[0x11] & 0x80)) {   /* not with Ctrl */
+            i32 n = ToUnicodeEx((u32)wp, (u32)(lp >> 16) & 0xFF, state, out, 4, 4, GetKeyboardLayout(0));
+            for (i32 i = 0; i < n; i++)
+                if (out[i] >= 0x20 && (out[i] < 0xD800 || out[i] > 0xDFFF)) input_text(out[i]);
+        }
+    }
         if (msg == 0x0100) return 0;
         break;
     case 0x0101: case 0x0105:                                                    /* key up */

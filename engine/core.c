@@ -220,8 +220,25 @@ int touch_y(int i) { return i >= 0 && i < ntouch ? touches[i].y : 0; }
 int touch_down(int i) { return i >= 0 && i < ntouch && touches[i].down; }
 int touch_hit(int i) { return i >= 0 && i < ntouch && touches[i].hit; }
 
+/* letters typed since the last update step, UTF-8 */
+static char typed[64];
+static int ntyped;
+void input_text(u32 c) {
+    if (tough_shot || c < 0x20 || c == 0x7F) return;
+    u8 b[4];
+    int n = c < 0x80 ? (b[0] = (u8)c, 1) : c < 0x800 ? (b[0] = (u8)(0xC0 | c >> 6), b[1] = (u8)(0x80 | (c & 63)), 2)
+          : (b[0] = (u8)(0xE0 | c >> 12), b[1] = (u8)(0x80 | (c >> 6 & 63)), b[2] = (u8)(0x80 | (c & 63)), 3);
+    if (c > 0xFFFF) return;
+    if (ntyped + n >= (int)sizeof typed) return;
+    for (int i = 0; i < n; i++) typed[ntyped++] = (char)b[i];
+    typed[ntyped] = 0;
+}
+const char *text_typed(void) { return typed; }
+
 void input_clear_hits(void) {
     mem_set(hits, 0, sizeof hits);
+    ntyped = 0;
+    typed[0] = 0;
     int n = 0;
     for (int i = 0; i < ntouch; i++) {                  /* the step has seen them: fingers let go leave the list */
         if (!touches[i].down) continue;

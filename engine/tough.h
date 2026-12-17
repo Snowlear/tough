@@ -74,6 +74,11 @@ int   plat_thread_start(void (*fn)(void *), void *arg, usize stack);   /* 1 on s
 void  plat_wait(volatile i32 *addr, i32 seen);       /* sleep while *addr == seen (may wake spuriously) */
 void  plat_wake_all(volatile i32 *addr);
 
+/* Letters typed on a keyboard since the last update step, as UTF-8 ("" none): the layout's own letters (ğ, ş, ı, İ
+ * on a Turkish one), shift and AltGr applied; control keys are not in it (Backspace, Enter: key_hit). For a name to
+ * be typed in. Windows only so far; elsewhere always "" (a phone's game draws its own keyboard). */
+const char *text_typed(void);
+void input_text(u32 codepoint);                     /* platforms: a letter typed */
 int  key_down(int key);
 int  key_hit(int key);                               /* went down since the last update step */
 int  mouse_x(void);                                  /* framebuffer coordinates; may leave the screen while dragging */
