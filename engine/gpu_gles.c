@@ -238,14 +238,14 @@ enum { GL_TRIANGLES = 4, GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x40
     "    c = mix(vec3(lum), c, 1.35);\n" \
     "    c = mix(c, vec3(1.0), 0.06 + 0.04 * (1.0 - lum));\n" \
     "    c = mix(c, c * 0.5, smoothstep(0.55, 0.95, lum) * 0.6);\n" \
-    "    c = mix(c, v_col.rgb * (0.72 + 0.6 * lum), 0.7 * v_col.a);\n" \
+    "    c = mix(c, v_col.rgb * (0.95 + 0.2 * lum), 0.86 * v_col.a);\n" \
     "    if (solid || contrast) c = mix(c, v_col.a > 0.0 ? v_col.rgb : vec3(0.13, 0.15, 0.21), contrast ? 0.9 : 0.75);\n" \
     "    vec2 L = glight; float dl = dot(n, L);\n" \
     "    float f1 = 1.0 - nz, fres = f1 * f1 * f1 * f1 * 0.5 * (1.0 + 0.5 * press);\n" \
     "    float band = 1.0 - smoothstep(0.0, max(bw * 0.3, 2.0), -d);\n" \
     "    c += (fres + band * 0.35) * (max(dl, 0.0) + max(-dl, 0.0) * 0.4 + 0.12) * (1.0 + 0.5 * press);\n" \
     "    c = mix(c, vec3(1.0), 0.3 * max(-n.y, 0.0) * (1.0 - smoothstep(0.0, 1.5, -d)));\n" \
-    "    c *= 1.0 - 0.12 * clamp(dot(p / hs, -L) * 0.5 + 0.5, 0.0, 1.0);\n" \
+    "    c *= 1.0 - 0.12 * (1.0 - 0.6 * v_col.a) * clamp(dot(p / hs, -L) * 0.5 + 0.5, 0.0, 1.0);\n" \
     "    c += vec3(0.25 * press) * (1.0 - 0.7 * length(p / hs));\n" \
     "    if (contrast) c = mix(c, vec3(1.0), 0.8 * (1.0 - smoothstep(1.0, 2.5, -d)));\n" \
     "  }\n" \

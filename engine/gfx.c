@@ -590,7 +590,7 @@ static void exec_glass(const Band *b, const void *p) {
                 cr += (1 - cr) * veil; cg += (1 - cg) * veil; cb += (1 - cb) * veil;
                 f32 pull = lum > 0.55f ? (lum - 0.55f) * 0.9f : 0;      /* bright behind: toward the middle */
                 cr -= cr * pull * 0.5f; cg -= cg * pull * 0.5f; cb -= cb * pull * 0.5f;
-                f32 k = 0.55f + 0.8f * lum, m = 0.6f * ta;
+                f32 k = 0.95f + 0.2f * lum, m = 0.86f * ta;
                 cr += (tr * k - cr) * m; cg += (tg * k - cg) * m; cb += (tb * k - cb) * m;
                 if (solid || contrast) {
                     f32 f = contrast ? 0.9f : 0.75f, br = ta > 0 ? tr : 0.13f, bg = ta > 0 ? tg : 0.15f, bb2 = ta > 0 ? tb : 0.21f;
