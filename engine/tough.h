@@ -84,7 +84,7 @@ void  plat_wake_all(volatile i32 *addr);
 
 /* Letters typed on a keyboard since the last update step, as UTF-8 ("" none): the layout's own letters (ğ, ş, ı, İ
  * on a Turkish one), shift and AltGr applied; control keys are not in it (Backspace, Enter: key_hit). For a name to
- * be typed in. Windows only so far; elsewhere always "" (a phone's game draws its own keyboard). */
+ * be typed in. Windows and macOS; elsewhere always "" (a phone's game draws its own keyboard). */
 const char *text_typed(void);
 void input_text(u32 codepoint);                     /* platforms: a letter typed */
 /* A line of text typed with the device's own keyboard: a name, say. On a phone the system's keyboard (and its

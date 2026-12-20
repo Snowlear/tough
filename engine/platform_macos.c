@@ -393,6 +393,21 @@ static int inside(id ev) {
     return p.x >= 0 && p.y >= 0 && p.x < pts_w && p.y < pts_h;
 }
 
+/* the letters a key typed on the keyboard's own layout (ç ğ ı İ ö ş ü on a Turkish one, shift and option
+ * applied, a dead key's accent on the next letter) into text_typed and an open text_input field; arrows and
+ * other function keys (U+F700..U+F8FF) and control characters are not letters */
+static void typed_text(id ev) {
+    id chars = O(id)(ev, S("characters"));
+    const u8 *c = chars ? (const u8 *)O(const char *)(chars, S("UTF8String")) : 0;
+    while (c && *c) {
+        u32 cp = *c++;
+        int more = cp >= 0xF0 ? 3 : cp >= 0xE0 ? 2 : cp >= 0xC0 ? 1 : 0;
+        cp &= more == 3 ? 7 : more == 2 ? 15 : more == 1 ? 31 : 127;
+        while (more-- && (*c & 0xC0) == 0x80) cp = cp << 6 | (*c++ & 63);
+        if (cp < 0xF700 || cp > 0xF8FF) input_text(cp);
+    }
+}
+
 /* returns 1 when the event goes on to AppKit (moving the window, the menu's keys, ...) */
 static int handle(id ev, u64 type) {
     if (type == 10 || type == 11) {                                             /* key down, key up */
@@ -405,6 +420,7 @@ static int handle(id ev, u64 type) {
             return (mods & (1u << 20)) != 0;
         }
         if (mods & (1u << 20)) return 1;                                        /* command: the menu's (Q, H, M) */
+        typed_text(ev);                                                         /* letters, held keys repeating too */
         if (O(i8)(ev, S("isARepeat"))) return 0;
         int k = map_key(code, ev);
         key_of_code[code] = (u8)k;
