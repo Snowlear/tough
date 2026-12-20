@@ -1486,6 +1486,8 @@ static void pick_check(void) {
     plat_free(t, size + 1);
 }
 
+#include "mobile.h"
+
 static void main_panel(int x, int y, int w, int h) {
     pane(x, y, w, h, 0, 0x080B12, 110);
     if (sel < 0 || sel >= nproj) return;
@@ -1493,9 +1495,15 @@ static void main_panel(int x, int y, int w, int h) {
     int pad = R(22);
     int cx = x + pad, cw = w - 2 * pad;
     if (drawing) {
-        int e = text(ui_bold, 21, cx, y + R(14), R(30), fit(ui_bold, 21, p->name, cw - R(160)), 0xFFFFFF);
+        int e = text(ui_bold, 21, cx, y + R(14), R(30), fit(ui_bold, 21, p->name, cw - bw(MOBILE_TITLE, 3) - R(130)), 0xFFFFFF);
         if (!p->built) text(ui_font, 12, e + R(12), y + R(16), R(30), W_(T_NOT_BUILT), 0x7D8697);
         text(ui_font, 12, cx, y + R(44), R(18), fit(ui_font, 12, shown(p->src), cw), 0x7D8697);
+    }
+    int mw = bw(MOBILE_TITLE, 3);
+    if (button(cx + cw - mw, y + R(12), mw, R(30), MOBILE_TITLE, B_PLAIN, !build_p && !pick_p, 3)) {
+        mobile.game = p;
+        usb_scan();
+        return;
     }
     int by = y + R(76), bh = R(34), bx = cx;
     int busy_build = build_p != 0, mine = build_of == p || run_of == p;
@@ -1692,6 +1700,7 @@ static void no_engine(int w, int h) {
 static void ui(void) {
     int w = gfx_w, h = gfx_h;
     if (!drawing) npanes = 0;                        /* laid out again in this pass */
+    if (mobile.game) { mobile_ui(); return; }
     if (!root[0]) { no_engine(w, h); return; }
     int top = R(48), stat = R(28), side = (int)min64(R(250), w * 36 / 100);
     if (drawing) backdrop_draw();
@@ -1774,12 +1783,15 @@ static void update(void) {
     if (build_p) pump(&build_p, build_of, 1);
     if (run_p) pump(&run_p, run_of, 0);
     pick_check();
+    mobile_tick();
     mx = mouse_x();
     my = mouse_y();
     clicked = mouse_hit();
     wheel = mouse_wheel();
     drawing = 0;
+    int dialog = mobile.game != 0;
     ui();
+    if (dialog || mobile.game) return;
     if (!root[0] || sel < 0 || sel >= nproj) return;
     Project *p = proj[sel];
     if (key_hit(KEY_UP) && sel > 0) { sel--; save_config(); }
@@ -2025,6 +2037,7 @@ int tough_main(void) {
     tough_intro = 0;                                 /* a tool: it opens at once */
     if (plat_has_arg("--pick-device")) return tough_run("Tough Launcher", 880, 600, pick_init, pick_update, pick_draw);
     int r = tough_run("Tough Launcher", 600, 390, init, update, draw);
+    if (mobile.proc) proc_stop(mobile.proc);
     if (run_p) proc_stop(run_p);                     /* nothing of ours left behind */
     if (build_p) proc_stop(build_p);
     if (pick_p) proc_stop(pick_p);

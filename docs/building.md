@@ -172,6 +172,14 @@ calls `tough_run`, up to two folders away from the engine's. Others are added wi
 is built with this engine's script into its own `build/` folder and runs from its own folder, so its files
 are found. The target, the renderer (GPU, CPU, no GPU) and a `.app` bundle are chosen in the window.
 
+**Install via ADB** lists connected Android devices with USB debugging authorized. Install Android SDK
+Platform-Tools and accept the debugging prompt on each phone. **Refresh** scans again and selects all
+ready devices. Click individual rows or use **All**, **None** and **Invert**. **Install selected** uses
+`adb -s SERIAL install -r` for each selection and continues after a failure. Check the project log for details.
+**Download APK** saves a copy to a folder of your choice, even without a connected phone.
+On macOS both actions build the debug APK first. On Windows place the built APK at
+`build/android/<project-name>.apk` in the project folder first.
+
 **Run as a device** (or D) opens a list of phones and tablets in a window of its own: the most played on,
 iPhone and Android mixed, each drawn to its shape with its cutout, held upright or sideways (as the game's
 build script tells Android with `--orientation`, else as last time). A click runs the game as if on that
