@@ -1494,12 +1494,20 @@ static void main_panel(int x, int y, int w, int h) {
     Project *p = proj[sel];
     int pad = R(22);
     int cx = x + pad, cw = w - 2 * pad;
+    int mw = bw(MOBILE_TITLE, 3), aw = bw(APK_LABEL, 0);
+    int head = cw - mw - aw - R(24);
     if (drawing) {
-        int e = text(ui_bold, 21, cx, y + R(14), R(30), fit(ui_bold, 21, p->name, cw - bw(MOBILE_TITLE, 3) - R(130)), 0xFFFFFF);
-        if (!p->built) text(ui_font, 12, e + R(12), y + R(16), R(30), W_(T_NOT_BUILT), 0x7D8697);
+        int e = text(ui_bold, 21, cx, y + R(14), R(30), fit(ui_bold, 21, p->name, max64(R(40), head - (head > R(220) && !p->built ? R(116) : 0))), 0xFFFFFF);
+        if (!p->built && head > R(220)) text(ui_font, 12, e + R(12), y + R(16), R(30), W_(T_NOT_BUILT), 0x7D8697);
         text(ui_font, 12, cx, y + R(44), R(18), fit(ui_font, 12, shown(p->src), cw), 0x7D8697);
     }
-    int mw = bw(MOBILE_TITLE, 3);
+    if (button(cx + cw - mw - aw - R(8), y + R(12), aw, R(30), APK_LABEL, B_PLAIN, !build_p && !pick_p, 0)) {
+        mobile.game = p;
+        mobile.count = mobile.first = 0;
+        mobile.stage = APK_BUILD;
+        mobile_start(APK_ONLY);
+        return;
+    }
     if (button(cx + cw - mw, y + R(12), mw, R(30), MOBILE_TITLE, B_PLAIN, !build_p && !pick_p, 3)) {
         mobile.game = p;
         usb_scan();
@@ -1640,10 +1648,14 @@ static void top_bar(int w, int h) {
         gfx_rect(0, h - 1, w, 1, 0x2A2F3A);
         int e = logo(R(14), h / 2, R(30));
         e = text(ui_bold, 15, e + R(10), 0, h, "Tough Launcher", 0xFFFFFF);
-        if (root[0]) text(ui_font, 12, e + R(14), 0, h, fit(ui_font, 12, shown(root), w / 2), 0x6E7787);
+        if (root[0] && w > R(560)) text(ui_font, 12, e + R(14), 0, h, fit(ui_font, 12, shown(root), w - e - R(340)), 0x6E7787);
     }
     const char *l = W_(T_REFRESH);
     int wdt = tw(ui_font, 13, l) + R(24);
+    const char *update = M("Update ADB games", "ADB oyunlarını güncelle");
+    int uw = bw(update, 0);
+    if (button(w - wdt - uw - R(22), (h - R(28))/2, uw, R(28), update, B_PRIMARY,
+               nproj > nexamples && !build_p && !pick_p && !run_p, 0)) batch_start();
     if (button(w - wdt - R(14), (h - R(28)) / 2, wdt, R(28), l, B_PLAIN, 1, 0)) scan();
 }
 

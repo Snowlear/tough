@@ -6,18 +6,27 @@ typedef struct {
     int selected, result;
 } UsbDevice;
 
+#define APK_LABEL M("Build APK","APK Derle")
+enum { APK_INSTALL, APK_SAVE, APK_ONLY };
 enum { USB_SCAN, APK_BUILD, USB_INSTALL, USB_CONFIRM, USB_REMOVE, USB_RETRY };
 static struct {
     i64 success_until;
     Project *game;
     Proc *proc;
-    int stage, count, first, next, failed, download, used, signature_error, removed_error;
+    int stage, count, first, next, failed, action, used, signature_error, removed_error;
     char package[256];
     i64 confirm_after;
     UsbDevice devices[256];
     char adb[1200], apk[1400], folder[1100], line[4096];
     const char *status;
 } mobile;
+
+enum { BATCH_QUERY = USB_RETRY + 1, BATCH_INSTALL };
+static struct {
+    int active, project, device, updated, current, skipped, errors, denied, success;
+    i64 local, installed;
+    char report[512];
+} batch;
 
 static void find_adb(void) {
 #if defined(_WIN32)
@@ -51,10 +60,15 @@ static char *usb_word(char **line) {
 
 static void usb_device(char *line) {
     char *serial = usb_word(&line);
-    if (!*serial || !seq(usb_word(&line), "device") || starts(serial,"emulator-") ||
-        has(serial,":") || has(serial,"_adb-tls-connect.") || str_len(serial) >= 256) return;
+    char *state = usb_word(&line);
+    if (!*serial || str_len(serial) >= 256) return;
+    if (!seq(state,"device")) {
+        if (batch.active && (seq(state,"offline") || seq(state,"unauthorized"))) batch.skipped++;
+        return;
+    }
+    if (!batch.active && (starts(serial,"emulator-") || has(serial,":") || has(serial,"_adb-tls-connect."))) return;
 #if defined(__APPLE__)
-    if (!has(line, "usb:")) return;
+    if (!batch.active && !has(line, "usb:")) return;
 #endif
     char *model = "";
     while (*line) {
@@ -71,6 +85,7 @@ static void usb_device(char *line) {
 }
 
 static void usb_scan(void) {
+    batch.report[0] = 0;
     mobile.success_until = 0;
     find_adb();
     mobile.count = mobile.first = mobile.used = 0;
@@ -116,9 +131,10 @@ static void mobile_toast(void) {
     if (plat_now_us() >= mobile.success_until) return;
     const char *label = M("Installed successfully on all selected devices.",
                           "Seçilen tüm cihazlara başarıyla yüklendi.");
+    if (batch.report[0]) label = batch.report;
     int w = tw(ui_bold, 14, label) + R(36), h = R(40);
     int x = (gfx_w - w) / 2, y = gfx_h - R(46) - h;
-    rrect(x, y, w, h, R(10), 0x166445);
+    rrect(x, y, w, h, R(10), batch.report[0] && (batch.errors || batch.skipped || !mobile.count) ? 0x86521A : 0x166445);
     text(ui_bold, 14, x + R(18), y, h, label, 0xFFFFFF);
 }
 
@@ -127,7 +143,12 @@ static void apk_ready(void) {
         mobile.status = M("APK missing in build/android","build/android içinde APK bulunamadı");
         return;
     }
-    if (!mobile.download) { install_next(); return; }
+    if (mobile.action == APK_ONLY) {
+        mobile.status = M("APK ready in build/android. Refresh to scan USB.", "APK hazır (build/android). USB için Yenile düğmesine basın.");
+        log_say(&mobile.game->log, K_OK, "APK: ", mobile.apk, 0);
+        return;
+    }
+    if (mobile.action == APK_INSTALL) { install_next(); return; }
     char dest[1400];
     join(dest, sizeof dest, mobile.folder, base_name(mobile.apk));
     if (!seq(dest, mobile.apk)) {
@@ -177,8 +198,8 @@ static int android_file(const char *dir, const char *file) {
 static void missing_apk(void) {
     static char msg[4096];
     char home[1024], sdk[1200], local[1024], ndk[1024], java[1024];
-    scpy(msg, sizeof msg, M("Build the Android APK first. Expected file:\n",
-                            "Önce Android APK’sını derleyin. Beklenen dosya:\n"));
+    scpy(msg, sizeof msg, M("Click Build APK first. Expected file:\n",
+                            "Önce APK Derle düğmesine basın. Beklenen dosya:\n"));
     scat(msg, sizeof msg, mobile.apk);
     scat(msg, sizeof msg, M("\n\nIf the build used another name, copy the APK to this path.",
                             "\n\nDerleme farklı bir ad kullandıysa APK’yı bu yola kopyalayın."));
@@ -216,18 +237,18 @@ static void missing_apk(void) {
 }
 #endif
 
-static void mobile_start(int download) {
+static void mobile_start(int action) {
     Project *p = mobile.game;
     join(mobile.apk, sizeof mobile.apk, p->out, "android");
     join(mobile.apk, sizeof mobile.apk, mobile.apk, p->name);
     scat(mobile.apk, sizeof mobile.apk, ".apk");
 #if defined(_WIN32)
-    if (!sys_exists(mobile.apk)) { missing_apk(); return; }
+    if (action != APK_ONLY && !sys_exists(mobile.apk)) { missing_apk(); return; }
 #endif
-    if (download && !sys_pick_folder(M("Save APK to","APK kayıt klasörü"), mobile.folder, sizeof mobile.folder)) return;
-    mobile.download = download;
+    if (action == APK_SAVE && !sys_pick_folder(M("Save APK to","APK kayıt klasörü"), mobile.folder, sizeof mobile.folder)) return;
+    mobile.action = action;
     mobile.next = mobile.failed = mobile.used = mobile.signature_error = mobile.removed_error = 0;
-    if (!download) for (int i = 0; i < mobile.count; i++) mobile.devices[i].result = 0;
+    if (action == APK_INSTALL) for (int i = 0; i < mobile.count; i++) mobile.devices[i].result = 0;
 #if defined(__APPLE__)
     char script[1200];
     join(script, sizeof script, root, "build.sh");
@@ -240,7 +261,29 @@ static void mobile_start(int download) {
     mobile.proc = proc_start(p->own[0] ? own : generic, p->dir);
     mobile.status = mobile.proc ? M("Building APK…","APK derleniyor…") : W_(T_NO_START);
 #else
-    apk_ready();
+    if (action != APK_ONLY) { apk_ready(); return; }
+    char bash[1200], script[1200], dir[1024];
+    env_path(L"ProgramFiles", dir, sizeof dir);
+    join(bash, sizeof bash, dir, "Git/bin/bash.exe");
+    if (!sys_exists(bash)) {
+        env_path(L"LOCALAPPDATA", dir, sizeof dir);
+        join(bash, sizeof bash, dir, "Programs/Git/bin/bash.exe");
+    }
+    if (!sys_exists(bash)) {
+        mobile.status = M("Install Git for Windows (Git Bash).", "Git for Windows (Git Bash) kurun.");
+        return;
+    }
+    join(script, sizeof script, root, "tools/launcher/build-apk.sh");
+    if (!sys_exists(script)) {
+        mobile.status = M("Missing build-apk.sh. Update Tough.", "build-apk.sh eksik. Tough sürümünü güncelleyin.");
+        return;
+    }
+    const char *args[] = {bash, "--login", "-o", "igncr", script, root, p->src, p->out,
+                          p->name, p->example ? "example" : "project", 0};
+    mobile.stage = APK_BUILD;
+    log_say(&p->log, K_CMD, "Build APK: ", p->name, 0);
+    mobile.proc = proc_start(args, p->dir);
+    mobile.status = mobile.proc ? M("Building APK…", "APK derleniyor…") : W_(T_NO_START);
 #endif
 }
 
@@ -265,16 +308,19 @@ static void install_line(const char *line) {
     mobile.package[n] = 0;
 }
 
+#include "batch.h"
+
 static void mobile_read(void) {
     char buf[8192];
     int n;
     while ((n = proc_read(mobile.proc, buf, sizeof buf)) > 0) {
         log_write(&mobile.game->log, buf, n);
-        if (mobile.stage == APK_BUILD) continue;
+        if (mobile.stage == APK_BUILD && !batch.active) continue;
         for (int i = 0; i < n; i++) {
             if (buf[i] == '\n') {
                 mobile.line[mobile.used] = 0;
                 if (mobile.stage == USB_SCAN) usb_device(mobile.line);
+                else if (batch.active) batch_line(mobile.line);
                 else if (mobile.stage == USB_INSTALL) install_line(mobile.line);
                 mobile.used = 0;
             } else if (buf[i] != '\r' && mobile.used < 4095) mobile.line[mobile.used++] = buf[i];
@@ -318,6 +364,7 @@ static void mobile_tick(void) {
     log_end_part(&mobile.game->log);
     proc_free(mobile.proc);
     mobile.proc = 0;
+    if (batch.active) { batch_done(code); return; }
     if (mobile.stage == USB_SCAN) {
         if (code) mobile.count = 0;
         mobile.status = code ? M("Check ADB / platform-tools","ADB / platform-tools kurulumunu kontrol edin")
@@ -352,6 +399,19 @@ static void mobile_ui(void) {
         int end = text(ui_bold, 17, left, y + pad, bh, MOBILE_TITLE, 0xFFFFFF);
         text(ui_font, 14, end + R(12), y + pad, bh,
              fit(ui_font, 14, mobile.game->name, left + width - end - R(12)), 0x9CC2FF);
+    }
+    if (batch.active) {
+        if (drawing) {
+            text(ui_bold, 15, left, y + R(70), bh, mobile.status, 0xFFFFFF);
+            if (batch.device < mobile.count)
+                text(ui_font, 14, left, y + R(108), bh, mobile.devices[batch.device].serial, 0x9CC2FF);
+        }
+        if (button(left, bottom, bw(W_(T_CANCEL),0), bh, W_(T_CANCEL), B_PLAIN, 1, 0) ||
+            (!drawing && key_hit(KEY_ESC))) {
+            if (mobile.proc) { proc_stop(mobile.proc); proc_free(mobile.proc); mobile.proc = 0; }
+            batch_finish(M("Cancelled", "İptal edildi"));
+        }
+        return;
     }
     if (mobile.stage == USB_CONFIRM) {
         UsbDevice *d = &mobile.devices[mobile.next - 1];
@@ -395,6 +455,12 @@ static void mobile_ui(void) {
         }
         bx += b + R(6);
     }
+    int apk_w = bw(APK_LABEL, 0);
+    if (bx + apk_w <= left + width &&
+        button(left + width - apk_w, y + R(58), apk_w, bh, APK_LABEL, B_PLAIN, !busy, 0)) {
+        mobile_start(APK_ONLY);
+        return;
+    }
     int top = y + R(100), step = R(40), rows = max64(0, (bottom - R(38) - top)/step);
     if (!drawing) mobile.first = max64(0, min64(mobile.count - rows, mobile.first - wheel));
     for (int i = 0; i < mobile.count; i++) {
@@ -428,8 +494,8 @@ static void mobile_ui(void) {
     }
     const char *install = M("Install selected","Seçilenlere yükle"), *save = M("Download APK","APK indir");
     const char *close = busy ? W_(T_CANCEL) : M("Close","Kapat");
-    if (button(left, bottom, bw(install,0), bh, install, B_PRIMARY, selected && !busy, 0)) mobile_start(0);
-    if (button(left + bw(install,0) + R(8), bottom, bw(save,0), bh, save, B_PLAIN, !busy, 0)) mobile_start(1);
+    if (button(left, bottom, bw(install,0), bh, install, B_PRIMARY, selected && !busy, 0)) mobile_start(APK_INSTALL);
+    if (button(left + bw(install,0) + R(8), bottom, bw(save,0), bh, save, B_PLAIN, !busy, 0)) mobile_start(APK_SAVE);
     if (busy && (mobile.stage == USB_REMOVE || mobile.stage == USB_RETRY)) return;
     if (button(left + width - bw(close,0), bottom, bw(close,0), bh, close, B_PLAIN, 1, 0) ||
         (!drawing && key_hit(KEY_ESC))) {

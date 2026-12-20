@@ -177,13 +177,24 @@ Platform-Tools and accept the debugging prompt on each phone. **Refresh** scans 
 ready devices. Click individual rows or use **All**, **None** and **Invert**. **Install selected** uses
 `adb -s SERIAL install -r` for each selection and continues after a failure. Check the project log for details.
 **Download APK** saves a copy to a folder of your choice, even without a connected phone.
-On macOS both actions build the debug APK first. On Windows place the built APK at
-`build/android/<project-name>.apk` in the project folder first. Use the project folder name for the APK, even if the
-build script uses a different name. If it is missing, the launcher shows the expected path and checks
-standard locations for Git Bash, the JDK, Android SDK Platform, Build-Tools and NDK. A prebuilt APK
-does not require those build tools.
+**Build APK** runs a debug build without installing it. No phone is required. The result is
+`build/android/<project-name>.apk`. On Windows the launcher runs Git Bash with the project's
+`build.sh --target android` (or `build.sh android` when documented by the script). For examples
+and projects without a build script it uses the engine's build script. The log shows compiler errors.
 
-An update normally keeps app data. If Android reports a signing key mismatch and identifies the package,
+On macOS, installing and downloading also rebuild the APK. On Windows they use the existing file.
+Click **Build APK** after changing the game. If the file is missing, the launcher shows the expected
+path and checks standard locations for Git Bash, the JDK, Android SDK Platform, Build-Tools and NDK.
+A prebuilt APK does not require those build tools.
+
+**Update ADB games** builds each listed game once, excluding engine examples. It checks the active
+Android user on every online ADB device, including wireless devices and emulators. Only an exact
+package match with a lower installed `versionCode` gets an in-place update. Increment the version
+code to distribute a new build. Missing packages are left alone. The batch never uninstalls apps
+or clears data. Its toast counts updates, current or newer installs, skips (including offline or
+unauthorized devices and incompatible signatures), and errors. See individual game logs for details.
+
+For manual installation, an update normally keeps app data. If Android reports a signing key mismatch and identifies the package,
 the launcher asks separately for that device before removing the old app and retrying once. Removal
 erases local app data for all users on that device, even if the new install fails. Cancel to keep the
 old app and sign the update with the original key. Other installation failures never trigger removal.

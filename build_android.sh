@@ -604,6 +604,7 @@ if [ "$want_apk" = 1 ]; then
     fi
     java -jar "$bt/lib/apksigner.jar" sign "${sign[@]}" --out "$dir/$name.apk" "$work/aligned.apk"   # the jar itself: the same on every system
     rm -f "$dir/$name.apk.idsig"
+    printf 'TOUGH_APK %s %s %s.apk\n' "$app_id" "$vcode" "$name"
     printf '%-16s %s  (%s bytes, signed with %s)\n' "android" "$dir/$name.apk" "$(wc -c < "$dir/$name.apk" | tr -d ' ')" "$signed" >&2
     if [ "$install" = 1 ]; then
         "$sdk/platform-tools/adb" install -r "$dir/$name.apk"
