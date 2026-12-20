@@ -86,6 +86,15 @@ static const char *env_path(const WC *name, char *out, int cap) {
     return narrow(w, out, cap);
 }
 
+IMPORT i32 WINAPI MessageBoxW(WH owner, const WC *text, const WC *title, u32 flags);
+IMPORT WH WINAPI GetActiveWindow(void);
+
+static void sys_android_warning(const char *message) {
+    static WC text[4096];
+    if (wide(message, text, 4096, 0))
+        MessageBoxW(GetActiveWindow(), text, L"Tough Launcher - Android", 0x30);
+}
+
 /* a command line from argv, each argument quoted the way programs read them back */
 static int command_line(const char *const *argv, WC *cmd, int cap) {
     static char line[8192];

@@ -178,7 +178,15 @@ ready devices. Click individual rows or use **All**, **None** and **Invert**. **
 `adb -s SERIAL install -r` for each selection and continues after a failure. Check the project log for details.
 **Download APK** saves a copy to a folder of your choice, even without a connected phone.
 On macOS both actions build the debug APK first. On Windows place the built APK at
-`build/android/<project-name>.apk` in the project folder first.
+`build/android/<project-name>.apk` in the project folder first. Use the project folder name for the APK, even if the
+build script uses a different name. If it is missing, the launcher shows the expected path and checks
+standard locations for Git Bash, the JDK, Android SDK Platform, Build-Tools and NDK. A prebuilt APK
+does not require those build tools.
+
+An update normally keeps app data. If Android reports a signing key mismatch and identifies the package,
+the launcher asks separately for that device before removing the old app and retrying once. Removal
+erases local app data for all users on that device, even if the new install fails. Cancel to keep the
+old app and sign the update with the original key. Other installation failures never trigger removal.
 
 **Run as a device** (or D) opens a list of phones and tablets in a window of its own: the most played on,
 iPhone and Android mixed, each drawn to its shape with its cutout, held upright or sideways (as the game's

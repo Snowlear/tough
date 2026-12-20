@@ -6,12 +6,14 @@ typedef struct {
     int selected, result;
 } UsbDevice;
 
-enum { USB_SCAN, APK_BUILD, USB_INSTALL };
+enum { USB_SCAN, APK_BUILD, USB_INSTALL, USB_CONFIRM, USB_REMOVE, USB_RETRY };
 static struct {
     i64 success_until;
     Project *game;
     Proc *proc;
-    int stage, count, first, next, failed, download, used;
+    int stage, count, first, next, failed, download, used, signature_error, removed_error;
+    char package[256];
+    i64 confirm_after;
     UsbDevice devices[256];
     char adb[1200], apk[1400], folder[1100], line[4096];
     const char *status;
@@ -75,7 +77,8 @@ static void usb_scan(void) {
     mobile.stage = USB_SCAN;
     const char *args[] = {mobile.adb, "devices", "-l", 0};
     mobile.proc = proc_start(args, mobile.game->dir);
-    mobile.status = mobile.proc ? M("Scanning USB…","USB taranıyor…") : M("ADB unavailable","ADB bulunamadı");
+    mobile.status = mobile.proc ? M("Scanning USB…","USB taranıyor…")
+        : M("ADB missing. Install Android SDK Platform-Tools.","ADB bulunamadı. Android SDK Platform-Tools kurun.");
 }
 
 static void install_next(void) {
@@ -84,7 +87,9 @@ static void install_next(void) {
         if (!d->selected) continue;
         const char *args[] = {mobile.adb, "-s", d->serial, "install", "-r", mobile.apk, 0};
         log_say(&mobile.game->log, K_CMD, "adb install: ", d->serial, 0);
+        mobile.package[0] = 0;
         mobile.stage = USB_INSTALL;
+        mobile.used = 0;
         mobile.proc = proc_start(args, mobile.game->dir);
         if (mobile.proc) {
             mobile.status = M("Installing…","Yükleniyor…");
@@ -95,7 +100,12 @@ static void install_next(void) {
         mobile.failed++;
     }
     if (mobile.failed) {
-        mobile.status = M("Some installs failed. See log.","Bazı yüklemeler başarısız. Günlüğe bakın.");
+        mobile.status = mobile.removed_error
+            ? M("Removed, but reinstall failed. See log.", "Uygulama silindi, yeniden yükleme başarısız. Günlüğe bakın.")
+            : mobile.signature_error
+            ? M("Signature mismatch. Sign with the original key. See log.",
+                "İmza farklı. Önceki anahtarla imzalayın. Ayrıntılar günlükte.")
+            : M("Some installs failed. See log.","Bazı yüklemeler başarısız. Günlüğe bakın.");
         return;
     }
     mobile.game = 0;
@@ -135,15 +145,89 @@ static void apk_ready(void) {
     sys_reveal(dest);
 }
 
+#if defined(_WIN32)
+/* Windows consumes a prebuilt APK. Build tools are only relevant when that file is absent. */
+typedef struct { const char *dir, *file; int found; } AndroidProbe;
+
+static void android_version(void *ctx, const char *name, int dir) {
+    AndroidProbe *probe = ctx;
+    if (!dir || probe->found) return;
+    char path[1400];
+    join(path, sizeof path, probe->dir, name);
+    join(path, sizeof path, path, probe->file);
+    probe->found = sys_exists(path);
+}
+
+static int android_component(const char *sdk, const char *folder, const char *file) {
+    char dir[1200];
+    if (!*sdk) return 0;
+    join(dir, sizeof dir, sdk, folder);
+    AndroidProbe probe = {dir, file, 0};
+    sys_list(dir, android_version, &probe);
+    return probe.found;
+}
+
+static int android_file(const char *dir, const char *file) {
+    char path[1400];
+    if (!*dir) return 0;
+    join(path, sizeof path, dir, file);
+    return sys_exists(path);
+}
+
+static void missing_apk(void) {
+    static char msg[4096];
+    char home[1024], sdk[1200], local[1024], ndk[1024], java[1024];
+    scpy(msg, sizeof msg, M("Build the Android APK first. Expected file:\n",
+                            "Önce Android APK’sını derleyin. Beklenen dosya:\n"));
+    scat(msg, sizeof msg, mobile.apk);
+    scat(msg, sizeof msg, M("\n\nIf the build used another name, copy the APK to this path.",
+                            "\n\nDerleme farklı bir ad kullandıysa APK’yı bu yola kopyalayın."));
+    env_path(L"LOCALAPPDATA", local, sizeof local);
+    env_path(L"ANDROID_HOME", sdk, sizeof sdk);
+    if (!android_file(sdk, "build-tools")) env_path(L"ANDROID_SDK_ROOT", sdk, sizeof sdk);
+    if (!android_file(sdk, "build-tools")) join(sdk, sizeof sdk, local, "Android/Sdk");
+
+    char missing[512] = "";
+    if (!android_component(sdk, "platforms", "android.jar")) scat(missing, sizeof missing, "\n- Android SDK Platform");
+    if (!android_component(sdk, "build-tools", "aapt2.exe") ||
+        !android_component(sdk, "build-tools", "lib/apksigner.jar") ||
+        !android_component(sdk, "build-tools", "lib/d8.jar") ||
+        !android_component(sdk, "build-tools", "zipalign.exe"))
+        scat(missing, sizeof missing, "\n- Android SDK Build-Tools");
+    const char *clang = "toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe";
+    if (!android_file(env_path(L"ANDROID_NDK_HOME", ndk, sizeof ndk), clang) &&
+        !android_file(env_path(L"ANDROID_NDK_ROOT", ndk, sizeof ndk), clang) &&
+        !android_component(sdk, "ndk", clang))
+        scat(missing, sizeof missing, "\n- Android NDK");
+    if (!android_file(env_path(L"JAVA_HOME", java, sizeof java), "bin/javac.exe") &&
+        !android_component(sys_home(), "Android/jdk", "bin/javac.exe"))
+        scat(missing, sizeof missing, "\n- JDK (JAVA_HOME)");
+    if (!android_file(env_path(L"ProgramFiles", home, sizeof home), "Git/bin/bash.exe") &&
+        !android_file(local, "Programs/Git/bin/bash.exe"))
+        scat(missing, sizeof missing, "\n- Git Bash");
+    if (missing[0]) {
+        scat(msg, sizeof msg, M("\n\nBuild tools not found in standard locations:",
+                                "\n\nStandart konumlarda bulunamayan derleme araçları:"));
+        scat(msg, sizeof msg, missing);
+    }
+    mobile.status = M("APK missing. See log for path.", "APK eksik. Dosya yolu günlükte.");
+    log_say(&mobile.game->log, K_FAIL, mobile.status, " ", mobile.apk);
+    sys_android_warning(msg);
+}
+#endif
+
 static void mobile_start(int download) {
     Project *p = mobile.game;
-    if (download && !sys_pick_folder(M("Save APK to","APK kayıt klasörü"), mobile.folder, sizeof mobile.folder)) return;
-    mobile.download = download;
-    mobile.next = mobile.failed = mobile.used = 0;
-    if (!download) for (int i = 0; i < mobile.count; i++) mobile.devices[i].result = 0;
     join(mobile.apk, sizeof mobile.apk, p->out, "android");
     join(mobile.apk, sizeof mobile.apk, mobile.apk, p->name);
     scat(mobile.apk, sizeof mobile.apk, ".apk");
+#if defined(_WIN32)
+    if (!sys_exists(mobile.apk)) { missing_apk(); return; }
+#endif
+    if (download && !sys_pick_folder(M("Save APK to","APK kayıt klasörü"), mobile.folder, sizeof mobile.folder)) return;
+    mobile.download = download;
+    mobile.next = mobile.failed = mobile.used = mobile.signature_error = mobile.removed_error = 0;
+    if (!download) for (int i = 0; i < mobile.count; i++) mobile.devices[i].result = 0;
 #if defined(__APPLE__)
     char script[1200];
     join(script, sizeof script, root, "build.sh");
@@ -160,20 +244,69 @@ static void mobile_start(int download) {
 #endif
 }
 
+/* Only accept the package identified by Android in a signature mismatch. Never infer it
+ * from the project name, or offer to erase data for other install failures. */
+static void install_line(const char *line) {
+    const char *prefix = "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package ";
+    while (*line && !starts(line, prefix)) line++;
+    if (!*line) return;
+    line += str_len(prefix);
+    int n = 0, first = 1, dots = 0;
+    while (line[n] && line[n] != ' ') {
+        char c = line[n++];
+        if (n >= 256) return;
+        if (c == '.' && !first) { first = 1; dots++; continue; }
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (!first && ((c >= '0' && c <= '9') || c == '_'))) first = 0;
+        else return;
+    }
+    if (!dots || first || !starts(line + n, " signatures do not match newer version")) return;
+    mem_copy(mobile.package, line, n);
+    mobile.package[n] = 0;
+}
+
 static void mobile_read(void) {
     char buf[8192];
     int n;
     while ((n = proc_read(mobile.proc, buf, sizeof buf)) > 0) {
         log_write(&mobile.game->log, buf, n);
-        if (mobile.stage != USB_SCAN) continue;
+        if (mobile.stage == APK_BUILD) continue;
         for (int i = 0; i < n; i++) {
             if (buf[i] == '\n') {
                 mobile.line[mobile.used] = 0;
-                usb_device(mobile.line);
+                if (mobile.stage == USB_SCAN) usb_device(mobile.line);
+                else if (mobile.stage == USB_INSTALL) install_line(mobile.line);
                 mobile.used = 0;
             } else if (buf[i] != '\r' && mobile.used < 4095) mobile.line[mobile.used++] = buf[i];
         }
     }
+}
+
+static void finish_install(int failed) {
+    if (mobile.stage == USB_CONFIRM) mobile.stage = USB_INSTALL;
+    if (failed && mobile.stage == USB_RETRY) mobile.removed_error = 1;
+    mobile.devices[mobile.next - 1].result = failed ? -1 : 2;
+    mobile.failed += failed;
+    install_next();
+}
+
+static void replace_step(int stage) {
+    UsbDevice *d = &mobile.devices[mobile.next - 1];
+    int remove = stage == USB_REMOVE;
+    mobile.stage = stage;
+    mobile.used = 0;
+    if (!sys_exists(mobile.apk)) {
+        log_say(&mobile.game->log, K_FAIL, "APK missing: ", mobile.apk, 0);
+        finish_install(1);
+        return;
+    }
+    const char *args[] = {mobile.adb, "-s", d->serial, remove ? "uninstall" : "install",
+                          remove ? mobile.package : mobile.apk, 0};
+    log_say(&mobile.game->log, K_CMD, remove ? "adb uninstall: " : "adb install: ", d->serial, 0);
+    mobile.status = remove ? M("Removing old app…","Eski uygulama siliniyor…")
+                           : M("Reinstalling…","Yeniden yükleniyor…");
+    mobile.proc = proc_start(args, mobile.game->dir);
+    if (!mobile.proc) finish_install(1);
 }
 
 static void mobile_tick(void) {
@@ -194,9 +327,17 @@ static void mobile_tick(void) {
         if (code) mobile.status = M("APK build failed. See log.","APK derlenemedi. Günlüğe bakın.");
         else apk_ready();
     } else {
-        mobile.devices[mobile.next - 1].result = code ? -1 : 2;
-        mobile.failed += code != 0;
-        install_next();
+        if (mobile.stage == USB_INSTALL && code) {
+            mobile.line[mobile.used] = 0;
+            install_line(mobile.line);
+            if (mobile.package[0]) {
+                mobile.confirm_after = plat_now_us() + 500000;
+                mobile.stage = USB_CONFIRM;
+                return;
+            }
+        }
+        if (mobile.stage == USB_REMOVE && !code) replace_step(USB_RETRY);
+        else finish_install(code != 0);
     }
 }
 
@@ -211,6 +352,35 @@ static void mobile_ui(void) {
         int end = text(ui_bold, 17, left, y + pad, bh, MOBILE_TITLE, 0xFFFFFF);
         text(ui_font, 14, end + R(12), y + pad, bh,
              fit(ui_font, 14, mobile.game->name, left + width - end - R(12)), 0x9CC2FF);
+    }
+    if (mobile.stage == USB_CONFIRM) {
+        UsbDevice *d = &mobile.devices[mobile.next - 1];
+        const char *cancel = W_(T_CANCEL);
+        const char *erase = M("Delete data and reinstall","Verileri sil ve yeniden yükle");
+        const char *lines[] = {
+            M("Signature mismatch. Replace the installed app?", "İmzalar farklı. Uygulama yeniden yüklensin mi?"),
+            mobile.package, d->serial,
+            M("Uninstalling erases local app data for ALL users on this device.",
+              "Bu cihazdaki TÜM kullanıcıların bu uygulamaya ait yerel verileri silinir."),
+            M("Data is lost even if installation fails.", "Yükleme başarısız olsa bile veriler geri gelmez.")
+        };
+        int fits = bottom >= y + R(202) && width >= bw(cancel,0) + bw(erase,0) + R(8);
+        for (int k = 0; k < 5; k++) {
+            if (tw(ui_font, 13, lines[k]) > width) fits = 0;
+            if (drawing) text(ui_font, 13, left, y + R(54 + k*28), R(26),
+                              fit(ui_font, 13, lines[k], width), k >= 3 ? 0xFF9F92 : 0xFFFFFF);
+        }
+        if (button(left, bottom, bw(cancel,0), bh, cancel, B_PLAIN, 1, 0) ||
+            (!drawing && key_hit(KEY_ESC))) {
+            mobile.signature_error = 1;
+            finish_install(1);
+            return;
+        }
+        if (!fits && drawing) text(ui_font, 13, left + bw(cancel,0) + R(8), bottom, bh,
+            M("Enlarge window for details", "Ayrıntılar için pencereyi büyütün"), 0xFF9F92);
+        if (fits && button(left + width - bw(erase,0), bottom, bw(erase,0), bh, erase, B_DANGER, plat_now_us() >= mobile.confirm_after, 0))
+            replace_step(USB_REMOVE);
+        return;
     }
     const char *ops[] = {M("All","Tümünü seç"), M("None","Seçimi temizle"), M("Invert","Tersini seç"), W_(T_REFRESH)};
     int bx = left;
@@ -260,6 +430,7 @@ static void mobile_ui(void) {
     const char *close = busy ? W_(T_CANCEL) : M("Close","Kapat");
     if (button(left, bottom, bw(install,0), bh, install, B_PRIMARY, selected && !busy, 0)) mobile_start(0);
     if (button(left + bw(install,0) + R(8), bottom, bw(save,0), bh, save, B_PLAIN, !busy, 0)) mobile_start(1);
+    if (busy && (mobile.stage == USB_REMOVE || mobile.stage == USB_RETRY)) return;
     if (button(left + width - bw(close,0), bottom, bw(close,0), bh, close, B_PLAIN, 1, 0) ||
         (!drawing && key_hit(KEY_ESC))) {
         if (mobile.proc) { proc_stop(mobile.proc); proc_free(mobile.proc); mobile.proc = 0; }
