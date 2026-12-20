@@ -1783,13 +1783,14 @@ static void update(void) {
     if (build_p) pump(&build_p, build_of, 1);
     if (run_p) pump(&run_p, run_of, 0);
     pick_check();
+    int dialog = mobile.game != 0;
     mobile_tick();
+    if (dialog && !mobile.game) return;
     mx = mouse_x();
     my = mouse_y();
     clicked = mouse_hit();
     wheel = mouse_wheel();
     drawing = 0;
-    int dialog = mobile.game != 0;
     ui();
     if (dialog || mobile.game) return;
     if (!root[0] || sel < 0 || sel >= nproj) return;
@@ -1810,6 +1811,7 @@ static void draw(void) {
     my = mouse_y();
     drawing = 1;
     ui();
+    mobile_toast();
 }
 
 /* ---------------------------------------------------------------- the device list (--pick-device)

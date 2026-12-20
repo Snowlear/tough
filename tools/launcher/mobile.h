@@ -8,6 +8,7 @@ typedef struct {
 
 enum { USB_SCAN, APK_BUILD, USB_INSTALL };
 static struct {
+    i64 success_until;
     Project *game;
     Proc *proc;
     int stage, count, first, next, failed, download, used;
@@ -68,6 +69,7 @@ static void usb_device(char *line) {
 }
 
 static void usb_scan(void) {
+    mobile.success_until = 0;
     find_adb();
     mobile.count = mobile.first = mobile.used = 0;
     mobile.stage = USB_SCAN;
@@ -92,8 +94,22 @@ static void install_next(void) {
         d->result = -1;
         mobile.failed++;
     }
-    mobile.status = mobile.failed ? M("Some installs failed. See log.","Bazı yüklemeler başarısız. Günlüğe bakın.")
-                                  : M("Installation complete","Yükleme tamamlandı");
+    if (mobile.failed) {
+        mobile.status = M("Some installs failed. See log.","Bazı yüklemeler başarısız. Günlüğe bakın.");
+        return;
+    }
+    mobile.game = 0;
+    mobile.success_until = plat_now_us() + 3000000;
+}
+
+static void mobile_toast(void) {
+    if (plat_now_us() >= mobile.success_until) return;
+    const char *label = M("Installed successfully on all selected devices.",
+                          "Seçilen tüm cihazlara başarıyla yüklendi.");
+    int w = tw(ui_bold, 14, label) + R(36), h = R(40);
+    int x = (gfx_w - w) / 2, y = gfx_h - R(46) - h;
+    rrect(x, y, w, h, R(10), 0x166445);
+    text(ui_bold, 14, x + R(18), y, h, label, 0xFFFFFF);
 }
 
 static void apk_ready(void) {
