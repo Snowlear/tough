@@ -174,6 +174,17 @@ zip_add() {
 # ---------------------------------------------------------------- the game: one library for each CPU
 rm -rf "$work"
 mkdir -p "$work/res/values"
+units=(store store_play ads ads_admob net net_android lan_android textin_android cloud cloud_play)
+abi_count=$(echo "$abis" | tr ',' ' ' | wc -w)
+# Per ABI: objects, archive, shared library and stripped copy. Six packaging milestones.
+total_jobs=$((abi_count * (${#units[@]} + 3) + 6))
+jobs_done=0
+progress() {
+    if [ "$want_apk" = 1 ]; then
+        printf 'TOUGH_PROGRESS %d %s\n' "$((100 * jobs_done / total_jobs))" "$1" >&2
+        jobs_done=$((jobs_done + 1))
+    fi
+}
 for abi in $(echo "$abis" | tr ',' ' '); do
     rt=()                                             # the compiler's own helpers, where a CPU needs them
     case "$abi" in
@@ -191,11 +202,14 @@ for abi in $(echo "$abis" | tr ',' ' '); do
     # the store, the ads, the network, the local network and Play Games in an archive: the linker takes each only
     # into a game that calls store_*, ads_*, net_*, lan_*, or cloud_* and achievement_*
     parts=()
-    for f in store store_play ads ads_admob net net_android lan_android textin_android cloud cloud_play; do
+    for f in "${units[@]}"; do
+        progress "$abi · $f.c"
         "$llvm/clang" "${cflags[@]}" -c "$root/engine/$f.c" -o "$work/parts/$abi/$f.o"
         parts+=("$work/parts/$abi/$f.o")
     done
+    progress "$abi · llvm-ar"
     "$llvm/llvm-ar" rcs "$work/parts/$abi/libparts.a" "${parts[@]}"
+    progress "$abi · $name"
     # 16 KB pages: what Android 15's new phones use, and Google Play asks for
     "$llvm/clang" "${cflags[@]}" -shared \
         "$root/engine/base.c" "$root/engine/core.c" "$root/engine/gfx.c" "$root/engine/g3d.c" \
@@ -203,11 +217,13 @@ for abi in $(echo "$abis" | tr ',' ' '); do
         "$root/engine/platform_android.c" "$root/engine/gpu_gles.c" "$src" "$work/parts/$abi/libparts.a" ${rt[@]+"${rt[@]}"} \
         -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
         -Wl,-soname,"lib$lib.so" -landroid -lc -ldl -o "$work/symbols/$abi/lib$lib.so"
+    progress "$abi · llvm-strip"
     "$llvm/llvm-strip" --strip-unneeded -o "$work/lib/$abi/lib$lib.so" "$work/symbols/$abi/lib$lib.so"
     printf '%-16s %s  (%s bytes)\n' "android $abi" "lib$lib.so" "$(wc -c < "$work/lib/$abi/lib$lib.so" | tr -d ' ')" >&2
 done
 
 # ---------------------------------------------------------------- the activity: one empty class
+progress "Android · Java"
 # The system's NativeActivity does all the work; ours only gives the APK some code (classes.dex), because
 # Google Play's automatic protection puts its checks into an app's code and refuses a bundle that has none.
 mkdir -p "$work/java/org/tough" "$work/classes" "$work/dex"
@@ -418,6 +434,7 @@ else       # the empty class alone (and the text input's, for a game that types)
 fi
 
 # ---------------------------------------------------------------- the network: a game that sends asks for INTERNET
+progress "AndroidManifest.xml"
 # (Google's libraries ask for it themselves)
 net_use=""
 if printf '%s\n' "$syms" | grep -q ' [tT] net_post$'; then
@@ -539,6 +556,7 @@ cat > "$work/AndroidManifest.xml" <<EOF
 EOF
 [ -n "$res" ] && { mkdir -p "$work/assets"; cp -R "$res"/. "$work/assets/"; find "$work/assets" -name .DS_Store -delete; }
 find "$work/res" -name .DS_Store -delete
+progress "Android · aapt2"
 "$bt/aapt2" compile --dir "$work/res" -o "$work/res.zip"
 
 # ---------------------------------------------------------------- Google's libraries' code: ours and theirs, shrunk
@@ -581,11 +599,14 @@ fi
 
 # ---------------------------------------------------------------- the APK
 if [ "$want_apk" = 1 ]; then
+    progress "APK · link"
     "$bt/aapt2" link -o "$work/base.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip" "${link_extra[@]}"
     # libraries stored as they are, each at a 16 KB boundary: the system maps them straight from the APK
     (cd "$work" && zip_add -0 base.apk lib && { [ ! -d assets ] || zip_add base.apk assets; } && cd dex && zip_add ../base.apk classes*.dex)
     [ -z "$play" ] || [ -z "$(ls -A "$play/root")" ] || (cd "$play/root" && zip_add "$work/base.apk" .)
+    progress "APK · zipalign"
     "$bt/zipalign" -f -P 16 4 "$work/base.apk" "$work/aligned.apk"
+    progress "APK · apksigner"
     if [ -n "$keystore" ]; then
         sign=(--ks "$keystore")
         [ -n "$alias" ] && sign+=(--ks-key-alias "$alias")

@@ -27,6 +27,19 @@ static struct {
     i64 local, installed;
     char report[512];
 } batch;
+enum { WAITING, QUEUED, ABSENT, CURRENT, UPDATED, SKIPPED, FAILED };
+typedef struct {
+    char apk[1400], package[256];
+    i64 version, installed[256];
+    u8 state[256];
+    int built;
+} BatchGame;
+static struct {
+    BatchGame games[MAXP];
+    int installing, first, focus, progress, review;
+    i64 started;
+    char detail[256], bash[1200];
+} plan;
 
 static void find_adb(void) {
 #if defined(_WIN32)
@@ -134,6 +147,7 @@ static void mobile_toast(void) {
     if (batch.report[0]) label = batch.report;
     int w = tw(ui_bold, 14, label) + R(36), h = R(40);
     int x = (gfx_w - w) / 2, y = gfx_h - R(46) - h;
+    if (plan.review) y = gfx_h - h - R(4);
     rrect(x, y, w, h, R(10), batch.report[0] && (batch.errors || batch.skipped || !mobile.count) ? 0x86521A : 0x166445);
     text(ui_bold, 14, x + R(18), y, h, label, 0xFFFFFF);
 }
@@ -280,6 +294,7 @@ static void mobile_start(int action) {
     }
     const char *args[] = {bash, "--login", "-o", "igncr", script, root, p->src, p->out,
                           p->name, p->example ? "example" : "project", 0};
+    if (batch.active) scpy(plan.bash, sizeof plan.bash, bash);
     mobile.stage = APK_BUILD;
     log_say(&p->log, K_CMD, "Build APK: ", p->name, 0);
     mobile.proc = proc_start(args, p->dir);
@@ -389,6 +404,7 @@ static void mobile_tick(void) {
 }
 
 static void mobile_ui(void) {
+    if (batch.active || plan.review) { batch_ui(); return; }
     int w = min64(gfx_w - R(20), R(660)), h = min64(gfx_h - R(20), R(500));
     int x = (gfx_w - w)/2, y = (gfx_h - h)/2, pad = R(16), bh = R(32);
     int left = x + pad, width = w - pad*2, bottom = y + h - pad - bh;
@@ -399,19 +415,6 @@ static void mobile_ui(void) {
         int end = text(ui_bold, 17, left, y + pad, bh, MOBILE_TITLE, 0xFFFFFF);
         text(ui_font, 14, end + R(12), y + pad, bh,
              fit(ui_font, 14, mobile.game->name, left + width - end - R(12)), 0x9CC2FF);
-    }
-    if (batch.active) {
-        if (drawing) {
-            text(ui_bold, 15, left, y + R(70), bh, mobile.status, 0xFFFFFF);
-            if (batch.device < mobile.count)
-                text(ui_font, 14, left, y + R(108), bh, mobile.devices[batch.device].serial, 0x9CC2FF);
-        }
-        if (button(left, bottom, bw(W_(T_CANCEL),0), bh, W_(T_CANCEL), B_PLAIN, 1, 0) ||
-            (!drawing && key_hit(KEY_ESC))) {
-            if (mobile.proc) { proc_stop(mobile.proc); proc_free(mobile.proc); mobile.proc = 0; }
-            batch_finish(M("Cancelled", "İptal edildi"));
-        }
-        return;
     }
     if (mobile.stage == USB_CONFIRM) {
         UsbDevice *d = &mobile.devices[mobile.next - 1];
