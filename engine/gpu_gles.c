@@ -103,6 +103,7 @@ enum { EGL_ALPHA_SIZE = 0x3021, EGL_BLUE_SIZE = 0x3022, EGL_GREEN_SIZE = 0x3023,
     X(void, Uniform1i, (i32 at, i32 v)) \
     X(void, Uniform1f, (i32 at, f32 v)) \
     X(void, Uniform2f, (i32 at, f32 x, f32 y)) \
+    X(void, Uniform4fv, (i32 at, i32 count, const f32 *data)) \
     X(u32, GetUniformBlockIndex, (u32 program, const char *name)) \
     X(void, UniformBlockBinding, (u32 program, u32 block, u32 binding)) \
     X(void, GenBuffers, (i32 n, u32 *names)) \
@@ -419,6 +420,32 @@ static const char fs3d_src[] =
     "  float hi = smoothstep(0.12, 0.8, l), w = grd.z;\n"
     "  return g * mix(vec3(1.0 - 0.02 * w, 1.0 - 0.004 * w, 1.0 + 0.03 * w), vec3(1.0 + 0.05 * w, 1.0 + 0.012 * w, 1.0 - 0.06 * w), w > 0.0 ? hi : 1.0); }\n"
     "#ifdef WATER\n"
+    "uniform vec4 rayBodies[36];\n"
+    "uniform int rayCount;\n"
+    "// World-space reflection ray against yaw-oriented ellipsoids. The affine\n"
+    "// transform keeps the distance parameter in metres, even for nonuniform radii.\n"
+    "vec3 reflectedBodies(vec3 origin, vec3 ray, vec3 water, float fresnel, float daylight) {\n"
+    "  float closest=45.; vec3 colour=water;\n"
+    "  for(int i=0;i<12;i++) {\n"
+    "    if(i>=rayCount)break;\n"
+    "    vec4 c=rayBodies[i*3], s=rayBodies[i*3+1], paint=rayBodies[i*3+2];\n"
+    "    vec3 rel=origin-c.xyz;\n"
+    "    if(dot(rel,rel)>2500.)continue;\n"
+    "    mat3 turn=mat3(s.w,0.,c.w, 0.,1.,0., -c.w,0.,s.w);\n"
+    "    vec3 ro=(turn*rel)*s.xyz, rd=(turn*ray)*s.xyz;\n"
+    "    float a=dot(rd,rd), b=dot(rd,ro), k=dot(ro,ro)-1.;\n"
+    "    float disc=b*b-a*k;\n"
+    "    if(disc<0.)continue;\n"
+    "    float t=(-b-sqrt(disc))/a;\n"
+    "    if(t<.01 || t>=closest)continue;\n"
+    "    closest=t;\n"
+    "    vec3 n=normalize((ro+t*rd)*s.xyz);\n"
+    "    float lit=max(dot(n,turn*normalize(lightw.xyz)),0.);\n"
+    "    vec3 hit=paint.rgb*(.56*daylight+.44*lit*sunc.rgb*sun);\n"
+    "    colour=mix(water,hit,clamp(fresnel+.22,0.,1.)*paint.a);\n"
+    "  }\n"
+    "  return colour;\n"
+    "}\n"
     /* The sea, lit as water is: what comes up out of it - the Black Sea's dark green-blue, the sand under the
        shallows dimmed by the water - lit by the sun and the sky; the sky mirrored as Fresnel's law gives; the
        sun's glitter (a Beckmann spread of slopes, wider far off); foam on top. As in Direct3D, but for the
@@ -453,6 +480,7 @@ static const char fs3d_src[] =
     "  float Fh = 0.02 + 0.98 * pow(1.0 - clamp(dot(H, Vw), 0.0, 1.0), 5.0);\n"
     "  c += sunc.rgb * sun * step(0.0, Lw.y) * D * Fh / (4.0 * max(nv, 0.08)) * 1.6 * sh;\n"
     "  c = mix(c, 0.8 + 0.2 * (1.0 - exp(-(c - 0.8) * 5.0)), step(0.8, c));\n"   /* glitter rolls off to white */
+    "  if(rayCount>0 && v_vpos.z<100.) c=reflectedBodies(v_wpos,Rw,c,F,day);\n"
     "  float foam = 0.0;\n"
     "  if (depth < 2.4 || (v_wave.x > 0.8 && depth > 3.0 && nr > 0.0)) {\n"
     "    float nz = vnoise2(p * 0.35 + vec2(t * 0.05, 0.0)) * 0.6 + vnoise2(p * 1.3) * 0.4;\n"
@@ -1501,7 +1529,27 @@ void gpu_shadow_end(void) {
 /* The sea, after the rest of the 3D: drawn as any mesh is, with its own program. (Direct3D takes a copy of
  * the frame and of its depth here, for the sea to mirror: on a phone that is a whole frame stored and
  * fetched again.) */
-int gpu_water_begin(void) { water_pass = 1; return 1; }
+/* Optional local reflection geometry. Reset every submitted frame. */
+static f32 ray_bodies[12][12];
+static int ray_count;
+void g3d_water_rays_clear(void) { ray_count = 0; }
+int g3d_water_ellipsoid(f32 x, f32 y, f32 z, f32 rx, f32 ry, f32 rz, i64 yaw, u32 colour, f32 opacity) {
+    if (ray_count == 12 || rx <= 0 || ry <= 0 || rz <= 0) return 0;
+    f32 p[12] = { x, y, z, (f32)fsin_fine(yaw) / FX, 1/rx, 1/ry, 1/rz, (f32)fcos_fine(yaw) / FX,
+        (colour>>16 & 255)/255.f, (colour>>8 & 255)/255.f, (colour & 255)/255.f, opacity };
+    mem_copy(ray_bodies[ray_count++], p, sizeof p);
+    return 1;
+}
+int gpu_water_begin(void) {
+    water_pass = 1;
+    if (prog3d(pwater)) {
+        u32 p = G.prog[pwater];
+        use_program(p);
+        glUniform1i(glGetUniformLocation(p, "rayCount"), ray_count);
+        if (ray_count) glUniform4fv(glGetUniformLocation(p, "rayBodies[0]"), 3*ray_count, &ray_bodies[0][0]);
+    }
+    return 1;
+}
 int gpu_water_shade(void) { return 0; }
 void gpu_water_end(void) { water_pass = 0; }
 

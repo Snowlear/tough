@@ -352,6 +352,13 @@ extern i64 g3d_px, g3d_py, g3d_pz, g3d_vz;           /* last g3d_project() resul
 void  g3d_init(void);
 void  g3d_light(i64 x, i64 y, i64 z);
 void  g3d_ambient(int a);                            /* 0..256, default 72 */
+#ifdef __ANDROID__
+/* GLES water: one reflected ray per nearby water fragment against up to 12
+ * ellipsoids. Clear the list before describing each frame, even with no
+ * objects. Radii are in metres, yaw in fine units. Returns 0 if full or invalid. */
+void g3d_water_rays_clear(void);
+int g3d_water_ellipsoid(f32 x, f32 y, f32 z, f32 rx, f32 ry, f32 rz, i64 yaw, u32 colour, f32 opacity);
+#endif
 void  g3d_shadows(int on);                           /* the sun casts shadows (GPU only; off by default) */
 void  g3d_sun(i64 strength);                         /* FX: how strong the direct light is (FX full, 0 night) */
 /* the sky's colours for what reflects it (water, gloss): the sun's light (white at noon, red low down), the
