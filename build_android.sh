@@ -202,7 +202,8 @@ for abi in $(echo "$abis" | tr ',' ' '); do
         *) echo "unknown ABI: $abi (arm64-v8a, armeabi-v7a, x86_64)" >&2; exit 1 ;;
     esac
     mkdir -p "$work/lib/$abi" "$work/symbols/$abi" "$work/parts/$abi"
-    cflags=(-O3 -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden
+    # Preserve source lines in the symbols archive. Strip them from the shipping copy below.
+    cflags=(-O3 -gline-tables-only "-fdebug-prefix-map=$root=tough" "-fdebug-prefix-map=$(dirname "$src")=src" -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden
             -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" ${defines[@]+"${defines[@]}"})
     # the store, the ads, the network, the local network and Play Games in an archive: the linker takes each only
     # into a game that calls store_*, ads_*, net_*, lan_*, or cloud_* and achievement_*
