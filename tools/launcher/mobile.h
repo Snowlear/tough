@@ -7,7 +7,8 @@ typedef struct {
 } UsbDevice;
 
 #define APK_LABEL M("Build APK","APK Derle")
-enum { APK_INSTALL, APK_SAVE, APK_ONLY };
+enum { APK_INSTALL, APK_SAVE, APK_ONLY, APK_VERSION };
+static int versions_open;
 enum { USB_SCAN, APK_BUILD, USB_INSTALL, USB_CONFIRM, USB_REMOVE, USB_RETRY };
 static struct {
     i64 success_until;
@@ -79,9 +80,9 @@ static void usb_device(char *line) {
         if (batch.active && (seq(state,"offline") || seq(state,"unauthorized"))) batch.skipped++;
         return;
     }
-    if (!batch.active && (starts(serial,"emulator-") || has(serial,":") || has(serial,"_adb-tls-connect."))) return;
+    if (!batch.active && !versions_open && (starts(serial,"emulator-") || has(serial,":") || has(serial,"_adb-tls-connect."))) return;
 #if defined(__APPLE__)
-    if (!batch.active && !has(line, "usb:")) return;
+    if (!batch.active && !versions_open && !has(line, "usb:")) return;
 #endif
     char *model = "";
     while (*line) {
@@ -257,25 +258,26 @@ static void mobile_start(int action) {
     join(mobile.apk, sizeof mobile.apk, mobile.apk, p->name);
     scat(mobile.apk, sizeof mobile.apk, ".apk");
 #if defined(_WIN32)
-    if (action != APK_ONLY && !sys_exists(mobile.apk)) { missing_apk(); return; }
+    if (action < APK_ONLY && !sys_exists(mobile.apk)) { missing_apk(); return; }
 #endif
     if (action == APK_SAVE && !sys_pick_folder(M("Save APK to","APK kayıt klasörü"), mobile.folder, sizeof mobile.folder)) return;
     mobile.action = action;
+    const char *probe = action == APK_VERSION ? "--tough-version" : 0;
     mobile.next = mobile.failed = mobile.used = mobile.signature_error = mobile.removed_error = 0;
     if (action == APK_INSTALL) for (int i = 0; i < mobile.count; i++) mobile.devices[i].result = 0;
 #if defined(__APPLE__)
     char script[1200];
     join(script, sizeof script, root, "build.sh");
     const char *own[] = {"/bin/bash", p->own, "--target", "android", "--apk",
-                         "--out", p->out, "--name", p->name, 0};
+                         "--out", p->out, "--name", p->name, probe, 0};
     const char *generic[] = {"/bin/bash", script, p->src, "--target", "android", "--apk",
-                             "--out", p->out, "--name", p->name, 0};
+                             "--out", p->out, "--name", p->name, probe, 0};
     log_say(&p->log, K_CMD, "build.sh --target android --apk", 0, 0);
     mobile.stage = APK_BUILD;
     mobile.proc = proc_start(p->own[0] ? own : generic, p->dir);
     mobile.status = mobile.proc ? M("Building APK…","APK derleniyor…") : W_(T_NO_START);
 #else
-    if (action != APK_ONLY) { apk_ready(); return; }
+    if (action < APK_ONLY) { apk_ready(); return; }
     char bash[1200], script[1200], dir[1024];
     env_path(L"ProgramFiles", dir, sizeof dir);
     join(bash, sizeof bash, dir, "Git/bin/bash.exe");
@@ -293,10 +295,10 @@ static void mobile_start(int action) {
         return;
     }
     const char *args[] = {bash, "--login", "-o", "igncr", script, root, p->src, p->out,
-                          p->name, p->example ? "example" : "project", 0};
+                          p->name, p->example ? "example" : "project", probe, 0};
     if (batch.active) scpy(plan.bash, sizeof plan.bash, bash);
     mobile.stage = APK_BUILD;
-    log_say(&p->log, K_CMD, "Build APK: ", p->name, 0);
+    log_say(&p->log, K_CMD, probe ? "Version: " : "Build APK: ", p->name, 0);
     mobile.proc = proc_start(args, p->dir);
     mobile.status = mobile.proc ? M("Building APK…", "APK derleniyor…") : W_(T_NO_START);
 #endif
@@ -324,17 +326,19 @@ static void install_line(const char *line) {
 }
 
 #include "batch.h"
+#include "versions.h"
 
 static void mobile_read(void) {
     char buf[8192];
     int n;
     while ((n = proc_read(mobile.proc, buf, sizeof buf)) > 0) {
-        log_write(&mobile.game->log, buf, n);
-        if (mobile.stage == APK_BUILD && !batch.active) continue;
+        if (!versions_open || mobile.stage == APK_BUILD) log_write(&mobile.game->log, buf, n);
+        if (mobile.stage == APK_BUILD && !batch.active && !versions_open) continue;
         for (int i = 0; i < n; i++) {
             if (buf[i] == '\n') {
                 mobile.line[mobile.used] = 0;
                 if (mobile.stage == USB_SCAN) usb_device(mobile.line);
+                else if (versions_open) versions_line(mobile.line);
                 else if (batch.active) batch_line(mobile.line);
                 else if (mobile.stage == USB_INSTALL) install_line(mobile.line);
                 mobile.used = 0;
@@ -379,6 +383,7 @@ static void mobile_tick(void) {
     log_end_part(&mobile.game->log);
     proc_free(mobile.proc);
     mobile.proc = 0;
+    if (versions_open) { versions_done(code); return; }
     if (batch.active) { batch_done(code); return; }
     if (mobile.stage == USB_SCAN) {
         if (code) mobile.count = 0;
@@ -404,6 +409,7 @@ static void mobile_tick(void) {
 }
 
 static void mobile_ui(void) {
+    if (versions_open) { versions_ui(); return; }
     if (batch.active || plan.review) { batch_ui(); return; }
     int w = min64(gfx_w - R(20), R(660)), h = min64(gfx_h - R(20), R(500));
     int x = (gfx_w - w)/2, y = (gfx_h - h)/2, pad = R(16), bh = R(32);

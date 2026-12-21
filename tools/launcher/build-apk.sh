@@ -16,6 +16,7 @@ for var in ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT LOCAL
 done
 
 args=(--apk --out "$out" --name "$name")
+if [ "${6:-}" = --tough-version ]; then args+=(--tough-version); fi
 if [ "$5" = project ] && [ -f ./build.sh ]; then
     # Some projects document a positional Android command instead of --target.
     if grep -Eq '^[[:space:]]*#[[:space:]]*(bash[[:space:]]+)?(\./)?build\.sh[[:space:]]+android([[:space:]]|$)' ./build.sh; then

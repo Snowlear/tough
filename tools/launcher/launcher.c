@@ -1648,12 +1648,16 @@ static void top_bar(int w, int h) {
         gfx_rect(0, h - 1, w, 1, 0x2A2F3A);
         int e = logo(R(14), h / 2, R(30));
         e = text(ui_bold, 15, e + R(10), 0, h, "Tough Launcher", 0xFFFFFF);
-        if (root[0] && w > R(560)) text(ui_font, 12, e + R(14), 0, h, fit(ui_font, 12, shown(root), w - e - R(340)), 0x6E7787);
+        if (root[0] && w > R(700)) text(ui_font, 12, e + R(14), 0, h, fit(ui_font, 12, shown(root), w - e - R(450)), 0x6E7787);
     }
     const char *l = W_(T_REFRESH);
     int wdt = tw(ui_font, 13, l) + R(24);
     const char *update = M("Update ADB games", "ADB oyunlarını güncelle");
     int uw = bw(update, 0);
+    const char *versions = M("Versions","Sürümler");
+    int vw = bw(versions,0);
+    if (button(w-wdt-uw-vw-R(30), (h-R(28))/2, vw, R(28), versions, B_PLAIN,
+               nproj && !build_p && !pick_p, 0)) versions_start();
     if (button(w - wdt - uw - R(22), (h - R(28))/2, uw, R(28), update, B_PRIMARY,
                nproj > nexamples && !build_p && !pick_p && !run_p, 0)) batch_start();
     if (button(w - wdt - R(14), (h - R(28)) / 2, wdt, R(28), l, B_PLAIN, 1, 0)) scan();

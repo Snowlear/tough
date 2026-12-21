@@ -84,6 +84,7 @@ while [ $# -gt 0 ]; do
         --title) title="$2"; shift 2 ;;
         --version) version="$2"; shift 2 ;;
         --version-code) vcode="$2"; shift 2 ;;
+        --tough-version) version_only=1; shift ;;
         --resources) res="$2"; shift 2 ;;
         --android-res) ares="$2"; shift 2 ;;
         --orientation) orient="$2"; shift 2 ;;
@@ -129,6 +130,10 @@ lib="$(echo "$name" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_\n' '_')"            # the 
 [ "$min_sdk" -lt 26 ] && { echo "--min-sdk: 26 is the lowest (sound is AAudio)" >&2; exit 1; }
 case "$vcode" in ''|*[!0-9]*) echo "--version-code must be a whole number" >&2; exit 1 ;; esac
 case "$app_id" in *.*) ;; *) echo "--id must look like com.you.game" >&2; exit 1 ;; esac
+if [ "${version_only:-0}" = 1 ]; then
+    printf 'TOUGH_VERSION %s %s %s\n' "$app_id" "$vcode" "$version"
+    exit 0
+fi
 dir="${out:-$root/build}/android"
 work="$dir/$name.work"
 
