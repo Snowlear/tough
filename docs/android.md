@@ -231,3 +231,20 @@ see [the store](store.md), [ads](ads.md) and [Play Games](cloud.md).
 | Play Console: "not signed" | The bundle was built without `--keystore`, or the password prompt was closed before it finished |
 | `INSTALL_FAILED_USER_RESTRICTED` (Xiaomi and others) | Switch on "Install via USB" in the phone's developer options |
 | `--admob-id ... is needed` | The game calls `ads_start`: see [ads](ads.md#building-for-android) |
+
+## Wireless debugging in Tough Launcher
+
+On Android 11 or newer, use the same trusted Wi-Fi network and enable
+Developer options → Wireless debugging. Open **Install via ADB → Wi-Fi**.
+Enter the phone IPv4 address and the connection port from the main wireless
+screen. For first use, open **Pair device with pairing code** on the phone.
+Keep it open, enter its separate pairing port and six digits, and press
+**Pair and connect**. The code is passed to the local adb process as an
+argument and is not saved in Launcher preferences or its log.
+
+Already paired devices discovered by ADB appear next to USB devices.
+If discovery fails, press **Connect** using the current address. The last
+successful connection address is remembered in wireless.txt in the local
+Launcher configuration directory. Android can change the port after a
+restart or network change. Select only one transport per phone when both
+USB and Wi-Fi appear. Use the phone's paired devices menu to revoke access.

@@ -80,9 +80,10 @@ static void usb_device(char *line) {
         if (batch.active && (seq(state,"offline") || seq(state,"unauthorized"))) batch.skipped++;
         return;
     }
-    if (!batch.active && !versions_open && (starts(serial,"emulator-") || has(serial,":") || has(serial,"_adb-tls-connect."))) return;
+    if (!batch.active && !versions_open && starts(serial,"emulator-")) return;
 #if defined(__APPLE__)
-    if (!batch.active && !versions_open && !has(line, "usb:")) return;
+    if (!batch.active && !versions_open && !has(line,"usb:") &&
+        !has(serial,":") && !has(serial,"_adb-tls-connect.")) return;
 #endif
     char *model = "";
     while (*line) {
@@ -106,9 +107,11 @@ static void usb_scan(void) {
     mobile.stage = USB_SCAN;
     const char *args[] = {mobile.adb, "devices", "-l", 0};
     mobile.proc = proc_start(args, mobile.game->dir);
-    mobile.status = mobile.proc ? M("Scanning USB…","USB taranıyor…")
+    mobile.status = mobile.proc ? M("Scanning ADB…","ADB taranıyor…")
         : M("ADB missing. Install Android SDK Platform-Tools.","ADB bulunamadı. Android SDK Platform-Tools kurun.");
 }
+
+#include "wireless.h"
 
 static void install_next(void) {
     while (mobile.next < mobile.count) {
@@ -159,7 +162,7 @@ static void apk_ready(void) {
         return;
     }
     if (mobile.action == APK_ONLY) {
-        mobile.status = M("APK ready in build/android. Refresh to scan USB.", "APK hazır (build/android). USB için Yenile düğmesine basın.");
+        mobile.status = M("APK ready in build/android. Refresh to scan ADB.", "APK hazır (build/android). ADB için Yenile düğmesine basın.");
         log_say(&mobile.game->log, K_OK, "APK: ", mobile.apk, 0);
         return;
     }
@@ -332,12 +335,15 @@ static void mobile_read(void) {
     char buf[8192];
     int n;
     while ((n = proc_read(mobile.proc, buf, sizeof buf)) > 0) {
-        if (!versions_open || mobile.stage == APK_BUILD) log_write(&mobile.game->log, buf, n);
+        if (!wifi.open && (!versions_open || mobile.stage == APK_BUILD)) log_write(&mobile.game->log, buf, n);
         if (mobile.stage == APK_BUILD && !batch.active && !versions_open) continue;
         for (int i = 0; i < n; i++) {
             if (buf[i] == '\n') {
                 mobile.line[mobile.used] = 0;
-                if (mobile.stage == USB_SCAN) usb_device(mobile.line);
+                if (wifi.open) {
+                    if (starts(mobile.line,"Successfully paired") || starts(mobile.line,"connected to ") ||
+                        starts(mobile.line,"already connected to ")) wifi.success = 1;
+                } else if (mobile.stage == USB_SCAN) usb_device(mobile.line);
                 else if (versions_open) versions_line(mobile.line);
                 else if (batch.active) batch_line(mobile.line);
                 else if (mobile.stage == USB_INSTALL) install_line(mobile.line);
@@ -383,13 +389,14 @@ static void mobile_tick(void) {
     log_end_part(&mobile.game->log);
     proc_free(mobile.proc);
     mobile.proc = 0;
+    if (wifi.open) { wifi_done(code); return; }
     if (versions_open) { versions_done(code); return; }
     if (batch.active) { batch_done(code); return; }
     if (mobile.stage == USB_SCAN) {
         if (code) mobile.count = 0;
         mobile.status = code ? M("Check ADB / platform-tools","ADB / platform-tools kurulumunu kontrol edin")
-            : mobile.count ? M("USB devices","USB cihazları")
-            : M("Enable USB debugging, authorize this computer and refresh.","USB hata ayıklamayı açın, bilgisayara izin verip yenileyin.");
+            : mobile.count ? M("ADB devices","ADB cihazları")
+            : M("Connect via USB or Wi-Fi and refresh.","USB veya Wi-Fi ile bağlanıp yenileyin.");
     } else if (mobile.stage == APK_BUILD) {
         if (code) mobile.status = M("APK build failed. See log.","APK derlenemedi. Günlüğe bakın.");
         else apk_ready();
@@ -420,7 +427,15 @@ static void mobile_ui(void) {
         rrect(x, y, w, h, R(14), 0x181E29);
         int end = text(ui_bold, 17, left, y + pad, bh, MOBILE_TITLE, 0xFFFFFF);
         text(ui_font, 14, end + R(12), y + pad, bh,
-             fit(ui_font, 14, mobile.game->name, left + width - end - R(12)), 0x9CC2FF);
+             fit(ui_font, 14, mobile.game->name, left + width - end - R(110)), 0x9CC2FF);
+    }
+    if (wifi.open) { wifi_ui(left,y,width,bottom,bh); return; }
+    if (button(left+width-R(86),y+pad,R(86),bh,"Wi-Fi",B_PLAIN,!busy && mobile.stage!=USB_CONFIRM,0)) {
+        mem_set(&wifi,0,sizeof wifi);
+        wifi_pref(0);
+        wifi.open = 1;
+        mobile.status = M("Use the connection port on the main wireless screen.","Ana kablosuz ekranındaki bağlantı portunu kullanın.");
+        return;
     }
     if (mobile.stage == USB_CONFIRM) {
         UsbDevice *d = &mobile.devices[mobile.next - 1];
@@ -478,6 +493,7 @@ static void mobile_ui(void) {
         if (i >= mobile.first && i < mobile.first + rows) {
             char label[512];
             scpy(label, sizeof label, d->selected ? "[x]   " : "[ ]   ");
+            if (wifi_serial(d->serial)) scat(label,sizeof label,"Wi-Fi   ");
             scat(label, sizeof label, d->model);
             scat(label, sizeof label, "   ");
             scat(label, sizeof label, d->serial);
