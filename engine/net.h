@@ -13,5 +13,9 @@ int netio_open(void);                               /* the game's thread, at the
 /* the sender's thread (always the same one): one POST, waited for. type is never 0. The HTTP status, or -1 when
  * no answer came (no network, the name not found, TLS, the time up) */
 int netio_post(const char *url, const char *type, const void *body, int len);
+#define NET_GET_MAX 128
+#ifdef __ANDROID__
+int netio_get(const char *url, u8 *reply, int *len, i64 deadline);
+#endif
 
 #endif

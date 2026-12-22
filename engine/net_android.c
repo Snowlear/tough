@@ -88,6 +88,44 @@ static int prepare(void) {
 
 int netio_open(void) { return tough_android_activity && tough_android_activity->vm; }
 
+/* Keep GET-only method resolution separate from POST. Read one byte past
+   the cap to distinguish a full response from a truncated larger one. */
+int netio_get(const char *url, u8 *reply, int *len, i64 deadline) {
+    *len = 0;
+    if (!prepare()) return -1;
+    if (JNI(env, 19, i32 (*)(void *, i32))(env, 16) != 0) { failed(); return -1; }
+    i32 status = -1;
+    void *conn = find("java/net/HttpURLConnection"), *input = find("java/io/InputStream");
+    void *stream = method(conn, "getInputStream", "()Ljava/io/InputStream;");
+    void *read = method(input, "read", "()I"), *close = method(input, "close", "()V");
+    JValue v = {0};
+    v.l = string(url);
+    void *u = v.l ? JNI(env, 30, void *(*)(void *, void *, void *, const JValue *))(env, url_class, url_new, &v) : 0;
+    if (failed()) u = 0;
+    void *c = u ? call_object(u, url_open, 0) : 0;
+    if (c && stream && read && close && call_i(c, c_connect_time, 3000) && call_i(c, c_read_time, 3000) &&
+        call_z(c, c_redirects, 0) && call_z(c, c_caches, 0) && plat_now_us() < deadline) {
+        if (!call_int(c, c_status, &status)) status = -1;
+        if (status == 200) {
+            status = -1;
+            void *in = call_object(c, stream, 0);
+            if (in) {
+                int n = 0;
+                i32 b;
+                while (plat_now_us() < deadline && call_int(in, read, &b)) {
+                    if (b == -1) { *len = n; status = 200; break; }
+                    if (b < 0 || b > 255 || n == NET_GET_MAX) break;
+                    reply[n++] = (u8)b;
+                }
+                if (!call(in, close, 0)) status = -1;
+            }
+        }
+    }
+    if (c) call(c, c_disconnect, 0);
+    JNI(env, 20, void *(*)(void *, void *))(env, 0);
+    return status;
+}
+
 int netio_post(const char *url, const char *type, const void *body, int len) {
     if (!prepare() || JNI(env, 19, i32 (*)(void *, i32))(env, 16) != 0) return -1;          /* PushLocalFrame */
     i32 status = -1;

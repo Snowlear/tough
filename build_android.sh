@@ -443,12 +443,12 @@ fi
 progress "AndroidManifest.xml"
 # (Google's libraries ask for it themselves)
 net_use=""
-if printf '%s\n' "$syms" | grep -q ' [tT] net_post$'; then
+if printf '%s\n' "$syms" | grep -Eq ' [tT] net_(post|get)$'; then
     case "$play_top" in
     *android.permission.INTERNET*) ;;
     *) net_use='<uses-permission android:name="android.permission.INTERNET" />' ;;
     esac
-    printf '%s %s\n' "android" "a network: HTTPS POST (net_post), the INTERNET permission" >&2
+    printf '%s %s\n' "android" "a network: HTTPS requests, the INTERNET permission" >&2
 fi
 # the local network: a game that calls lan_open asks for INTERNET (sockets), ACCESS_WIFI_STATE and
 # CHANGE_WIFI_MULTICAST_STATE (the Wi-Fi multicast lock, without which many phones drop broadcasts)

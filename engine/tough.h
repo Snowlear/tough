@@ -719,6 +719,13 @@ int net_post(const char *url, const char *content_type, const void *body, int le
     /* starts a POST of len bytes (at most 1 MB; content_type 0: application/octet-stream) to an https:// address;
        its id (> 0), or 0 when it cannot: no network here, not an https:// address, 8 sends already under way */
 int net_result(int id);
+/* Android HTTPS GET for small settings. Other systems return 0 at start.
+ * No redirects. Poll with the matching id: 0 pending, -1 failure, else
+ * HTTP status. Only 200 copies data, up to 128 bytes, no terminator.
+ * A larger reply or insufficient capacity fails without a partial copy.
+ * The queue is shared with POST. GET expires after ten seconds. */
+int net_get(const char *url);
+int net_get_result(int id, void *body, int cap, int *len);
     /* 0 still going; the HTTP status when done (200..599); -1 it failed (no network, the name not found, TLS, no
        answer in time) or the id is not known. Said once: after an answer that is not 0 the id is forgotten */
 

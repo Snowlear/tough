@@ -16,6 +16,7 @@
 #define TYPE_ROOM 128
 #define BODY_MAX (1 << 20)
 #define GIVE_UP_US 30000000
+#define GET_US 10000000
 
 enum { FREE, WAITING, SENDING, DONE, DROPPED };       /* DROPPED: given up on, the system still sending it */
 
@@ -24,6 +25,8 @@ typedef struct {
     i64 posted;                                      /* plat_now_us() at net_post */
     u8 *body;                                        /* a copy, plat_alloc's, len bytes (0 when len is 0) */
     int len;
+    int get, received;
+    u8 reply[NET_GET_MAX];
     char url[URL_ROOM], type[TYPE_ROOM];
 } Send;
 
@@ -56,7 +59,15 @@ static void sender(void *arg) {
             plat_wait(&work, seen);
             continue;
         }
-        int status = netio_post(s->url, s->type, s->body, s->len);
+        int status;
+#ifdef __ANDROID__
+        if (s->get) {
+            i64 deadline = s->posted + GET_US;
+            status = plat_now_us() >= deadline ? -1 : netio_get(s->url, s->reply, &s->received, deadline);
+            if (plat_now_us() >= deadline) status = -1;
+        } else
+#endif
+        status = netio_post(s->url, s->type, s->body, s->len);
         u8 *body = s->body;
         usize size = (usize)s->len;
         lock();
@@ -79,7 +90,7 @@ static int https(const char *url) {
     return !*w && *url && *url != '/';
 }
 
-int net_post(const char *url, const char *content_type, const void *body, int len) {
+static int enqueue(const char *url, const char *content_type, const void *body, int len, int get) {
     if (!ready) ready = netio_open() && plat_thread_start(sender, 0, 1 << 20) ? 1 : -1;
     const char *type = content_type && content_type[0] ? content_type : "application/octet-stream";
     if (ready < 0 || !url || !https(url) || str_len(url) >= URL_ROOM || str_len(type) >= TYPE_ROOM) return 0;
@@ -102,6 +113,8 @@ int net_post(const char *url, const char *content_type, const void *body, int le
         s->posted = plat_now_us();
         s->body = copy;
         s->len = len;
+        s->get = get;
+        s->received = 0;
         mem_copy(s->url, url, str_len(url) + 1);
         mem_copy(s->type, type, str_len(type) + 1);
         s->state = WAITING;
@@ -117,7 +130,20 @@ int net_post(const char *url, const char *content_type, const void *body, int le
     return id;
 }
 
-int net_result(int id) {
+int net_post(const char *url, const char *content_type, const void *body, int len) {
+    return enqueue(url, content_type, body, len, 0);
+}
+
+int net_get(const char *url) {
+#ifdef __ANDROID__
+    return enqueue(url, 0, 0, 0, 1);
+#else
+    (void)url;
+    return 0;
+#endif
+}
+
+static int poll_send(int id, int get, void *body, int cap, int *len) {
     int r = -1;
     u8 *drop = 0;
     usize size = 0;
@@ -126,9 +152,17 @@ int net_result(int id) {
     for (int i = 0; i < SENDS; i++) {
         Send *s = &sends[i];
         if (s->id != id || s->state == FREE || s->state == DROPPED) continue;
-        int late = plat_now_us() - s->posted > GIVE_UP_US;
+        if (s->get != get) break;
+        int late = plat_now_us() - s->posted > (get ? GET_US : GIVE_UP_US);
         if (s->state == DONE) {
             r = s->status;
+            if (get && r == 200) {
+                if (s->received < 0 || s->received > NET_GET_MAX || s->received > cap) r = -1;
+                else {
+                    *len = s->received;
+                    if (*len) mem_copy(body, s->reply, (usize)*len);
+                }
+            }
             s->state = FREE;
             s->id = 0;
         } else if (late && s->state == WAITING) {    /* never went out: the slot is free at once */
@@ -148,4 +182,12 @@ int net_result(int id) {
     unlock();
     plat_free(drop, size);
     return r;
+}
+
+int net_result(int id) { return poll_send(id, 0, 0, 0, 0); }
+int net_get_result(int id, void *body, int cap, int *len) {
+    if (!len) return -1;
+    *len = 0;
+    if (cap < 0 || (!body && cap)) return -1;
+    return poll_send(id, 1, body, cap, len);
 }
