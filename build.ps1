@@ -15,7 +15,7 @@
 # -WinExtra adds files to Windows builds only: a .rc whose ICON 1 becomes the exe's and the window's icon.
 param([string]$Source = "examples\bounce3d.c",
       [ValidateSet("windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos-arm64", "macos-x64")][string]$Target = "windows-x64",
-      [ValidateSet("modern", "baseline")][string]$Cpu = "modern",
+      [ValidateSet("modern", "baseline")][string]$Cpu = "baseline",
       [string]$OutDir = "", [string]$Name = "", [string[]]$WinExtra = @(), [string[]]$Define = @(),
       [string[]]$RunArgs = @(), [switch]$Run, [switch]$All)
 $ErrorActionPreference = "Stop"
