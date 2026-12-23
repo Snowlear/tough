@@ -45,6 +45,10 @@ int   plat_init(const char *title, int w, int h);   /* window / display for a w*
 u32  *plat_framebuffer(void);                        /* w*h pixels the platform can show cheaply */
 u32  *plat_resize_framebuffer(int w, int h);
 void  plat_view_size(int *w, int *h);                /* pixels available: window client area or screen */
+#ifdef __ANDROID__
+#define TOUGH_DENSITY_DPI 1
+int   plat_density_dpi(void);                        /* Android logical DPI, 0 if unknown. Game thread only. */
+#endif
 void  plat_fullscreen(int on);
 int   plat_pump(void);                               /* process OS events; 0 = quit requested */
 void  plat_present(void);                            /* show the framebuffer */

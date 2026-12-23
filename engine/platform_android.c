@@ -125,6 +125,7 @@ void AConfiguration_fromAssetManager(void *config, void *mgr);
 void AConfiguration_getLanguage(void *config, char *out2);
 void AConfiguration_getCountry(void *config, char *out2);
 i32  AConfiguration_getUiModeType(void *config);
+i32  AConfiguration_getDensity(void *config);
 void AConfiguration_delete(void *config);
 
 /* ---------------------------------------------------------------- what the two threads share */
@@ -141,6 +142,7 @@ static volatile i32 window_gen, surf_gen;
 static int window_taken;
 static void *surf_window;                            /* the game thread's: the window its EGL surface is on */
 static volatile i32 resumed, focused;
+static volatile i32 density_dirty = 1;
 static volatile i32 inset_l, inset_t, inset_r, inset_b;   /* the notch's share of each side of the window, screen pixels */
 
 void plat_wait(volatile i32 *addr, i32 seen) { syscall(SYS_futex, addr, 128, seen, 0L, 0L, 0L); }   /* WAIT_PRIVATE */
@@ -249,7 +251,10 @@ static void on_window_destroyed(Activity *a, void *w) {
 }
 static void on_window_changed(Activity *a, void *w) { (void)w; screen_setup(a); }
 static void on_content_rect(Activity *a, const void *rect) { (void)rect; screen_setup(a); }
-static void on_config(Activity *a) { screen_setup(a); }                     /* turned round: the notch is on another side */
+static void on_config(Activity *a) {
+    __atomic_store_n(&density_dirty, 1, __ATOMIC_RELEASE);
+    screen_setup(a);
+}
 static void on_input_created(Activity *a, void *q) { (void)a; gate_in(); queue = q; gate_out(); }
 static void on_input_destroyed(Activity *a, void *q) { (void)a; (void)q; gate_in(); queue = 0; gate_out(); }
 static void *on_save_state(Activity *a, sys_size *size) { (void)a; *size = 0; return 0; }
@@ -411,6 +416,21 @@ void plat_sleep_ms(int ms) {
     nanosleep(ts, 0);
 }
 
+/* Only query the configuration if a game asks for density. Android reserves
+ * 0, 0xfffe and 0xffff for default, any and no density. */
+int plat_density_dpi(void) {
+    static int dpi;
+    if (__atomic_load_n(&density_dirty, __ATOMIC_ACQUIRE)) {
+        __atomic_exchange_n(&density_dirty, 0, __ATOMIC_ACQ_REL);
+        void *c = AConfiguration_new();
+        if (!c) return dpi;
+        AConfiguration_fromAssetManager(c, activity->assets);
+        int d = AConfiguration_getDensity(c);
+        dpi = d > 0 && d < 0xfffe ? d : 0;
+        AConfiguration_delete(c);
+    }
+    return dpi;
+}
 /* "pt-BR", "zh-TW": the language and the country the phone is set to ("en" alone if there is no country) */
 const char *plat_locale(void) {
     static char code[8];
@@ -930,6 +950,7 @@ void ANativeActivity_onCreate(Activity *a, void *saved, usize saved_size) {
     cb->on_content_rect = on_content_rect;
     cb->on_config = on_config;
     cb->on_low_memory = on_nothing;
+    __atomic_store_n(&density_dirty, 1, __ATOMIC_RELEASE);
     if (activity) { activity = a; return; }                                 /* a second activity in a living process: the game goes on in it */
     activity = a;
     usize n = str_len(a->data_path);
