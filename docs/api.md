@@ -112,6 +112,8 @@ Letters are placed one after another, left to right: there is no shaping, so no 
 
 Call `g3d_init()` once, then each frame `g3d_begin()`, a camera, and `g3d_draw` for each mesh.
 
+- **CPU depth**: after `gfx_flush()`, `g3d_cpu_depth()` borrows the row-major buffer until the next frame or resize.
+  Each pixel stores inverse camera-space depth, zero where empty. Null on GPU or when the size does not match.
 - **Meshes**: `mesh_sphere`, `mesh_floor`, `mesh_box`, `mesh_grid`, or build your own with `mesh_new`,
   `mesh_vertex`, `mesh_vertex_uv`, `mesh_tri`, or the blocks `mesh_add_tri`, `mesh_add_quad`,
   `mesh_add_box`. `mesh_free` gives one back, GPU copy included.

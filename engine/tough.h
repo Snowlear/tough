@@ -429,6 +429,9 @@ void  g3d_fog_bank(int i, f32 x0, f32 z0, f32 x1, f32 z1, f32 ramp);
 void  g3d_set_fov(int degrees);                      /* vertical field of view, 20..120; 0: the classic ~58 degrees */
 extern int g3d_lights_max;                           /* how many of the frame's own lights are drawn (0..G3D_LIGHTS) */
 void  g3d_begin(void);                               /* clear the depth buffer */
+#define TOUGH_CPU_DEPTH 1
+/* After gfx_flush on the CPU: gfx_w * gfx_h reciprocal view depths, 0 for empty. Borrow until next frame. */
+const f32 *g3d_cpu_depth(void);                      /* null on GPU or if the buffer has no matching size */
 void  g3d_camera(i64 tx, i64 ty, i64 tz, i64 yaw, i64 pitch, i64 dist);   /* orbit around a target */
 void  g3d_camera_free(i64 x, i64 y, i64 z, i64 yaw, i64 pitch);          /* stand at a point; fine angles */
 void  g3d_camera_lookat(i64 ex, i64 ey, i64 ez, i64 tx, i64 ty, i64 tz);  /* eye looking at a target */

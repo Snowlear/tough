@@ -22,6 +22,9 @@ typedef f32 v8f_un __attribute__((ext_vector_type(8), aligned(4)));
 static i32 sintab[1024];
 static f32 *zbuf;                    /* 1/depth per pixel: bigger = closer, 0 = empty */
 static int zbuf_w, zbuf_h;
+const f32 *g3d_cpu_depth(void) {
+    return !tough_gpu && zbuf_w == gfx_w && zbuf_h == gfx_h ? zbuf : 0;
+}
 static i64 light_x, light_y, light_z, ambient = 72, sun_k = FX;
 static i64 cam_x, cam_y, cam_z, cam_sy, cam_cy, cam_sp, cam_cp;
 static f32 fog_start = 1e30f, fog_end = 2e30f, fog_scale;   /* fog_scale = 256 / (end - start) */
