@@ -115,6 +115,11 @@ int  mouse_x(void);                                  /* framebuffer coordinates;
 int  mouse_y(void);
 int  mouse_down(void);                               /* left button */
 int  mouse_hit(void);
+#define TOUGH_MOUSE_SAMPLES 1
+typedef struct { int x, y, down, hit; } MouseSample;
+/* Primary drag events in order since the previous update. Borrowed until the end of the step.
+ * -1: focus lost, gesture cancelled or buffer full; discard any unfinished stroke. */
+int  mouse_samples(const MouseSample **samples);
 int  mouse_right_down(void);
 int  mouse_right_hit(void);
 int  mouse_wheel(void);                              /* wheel notches since the last update step, + = away from you */
@@ -123,6 +128,7 @@ int  mouse_dy(void);                                 /* counts, not stopped by t
 extern int tough_mouse_look;                         /* 1: looking round with the mouse - the pointer hidden, held in the window */
 extern f32 tough_mouse_sens;                         /* mouse_dx / mouse_dy are multiplied by it (1: as the mouse gives them) */
 void input_clear_hits(void);
+void input_cancel_samples(void);                      /* platform: a cancelled drag, e.g. Android ACTION_CANCEL */
 void input_release_all(void);                        /* the window lost focus: nothing stays held down */
 
 /* Fingers on a touch screen (a desktop has none: there the mouse is the only pointer). Finger i of

@@ -107,6 +107,9 @@ sys_size AMotionEvent_getPointerCount(const void *e);
 i32  AMotionEvent_getPointerId(const void *e, sys_size i);
 f32  AMotionEvent_getX(const void *e, sys_size i);
 f32  AMotionEvent_getY(const void *e, sys_size i);
+sys_size AMotionEvent_getHistorySize(const void *e);
+f32  AMotionEvent_getHistoricalX(const void *e, sys_size i, sys_size h);
+f32  AMotionEvent_getHistoricalY(const void *e, sys_size i, sys_size h);
 f32  AMotionEvent_getAxisValue(const void *e, i32 axis, sys_size i);
 void *AAssetManager_open(void *mgr, const char *name, int mode);
 i64  AAsset_getLength64(void *asset);
@@ -779,6 +782,14 @@ static int handle_event(void *e) {
     if (what >= 7) {                                                        /* a mouse moving with no button down, its wheel */
         if (n > 0) input_mouse_move(fb_x(AMotionEvent_getX(e, 0)), fb_y(AMotionEvent_getY(e, 0)));
         return 1;
+    }
+    if (what == 3) input_cancel_samples();
+    if (what == 2) {                                                      /* ACTION_MOVE may batch several samples */
+        sys_size count = AMotionEvent_getHistorySize(e);
+        for (sys_size h = 0; h < count; h++)
+            for (int i = 0; i < n; i++)
+                input_touch(AMotionEvent_getPointerId(e, i), fb_x(AMotionEvent_getHistoricalX(e, i, h)),
+                            fb_y(AMotionEvent_getHistoricalY(e, i, h)), 1);
     }
     for (int i = 0; i < n; i++) {
         /* up: the last finger; cancel: all of them; pointer up: the one it names */

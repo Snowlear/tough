@@ -152,10 +152,30 @@ static int fps_cap(void) {
     return f;
 }
 
-static void mouse_to(int x, int y) { m_x = x; m_y = y; }
+/* Preserve turns and even a complete drag between two simulation steps.
+ * The existing snapshot API is independent of cancellation and overflow. */
+static MouseSample samples[256];
+static int sample_count;
+void input_cancel_samples(void) { sample_count = -1; }
+int mouse_samples(const MouseSample **out) {
+    *out = samples;
+    return sample_count;
+}
+static void sample_drag(int hit) {
+    if (sample_count < 0) return;
+    if (sample_count == (int)(sizeof samples / sizeof *samples)) { input_cancel_samples(); return; }
+    samples[sample_count++] = (MouseSample){m_x, m_y, m_down, hit};
+}
+static void mouse_to(int x, int y) {
+    int moved = m_x != x || m_y != y;
+    m_x = x; m_y = y;
+    if (m_down && moved) sample_drag(0);
+}
 static void mouse_press(int down) {
-    if (down && !m_down) m_hit = 1;
+    if (down == m_down) return;
+    if (down) m_hit = 1;
     m_down = down;
+    sample_drag(down);
 }
 static int m_raw_x, m_raw_y, m_raw_down;             /* the computer's mouse, when it is a finger (--device=) */
 enum { MOUSE_FINGER = 0x7E57 };
@@ -295,6 +315,7 @@ void input_text(u32 c) {
 const char *text_typed(void) { return typed; }
 
 void input_clear_hits(void) {
+    sample_count = 0;
     mem_set(hits, 0, sizeof hits);
     ntyped = 0;
     typed[0] = 0;
@@ -313,6 +334,7 @@ void input_clear_hits(void) {
 }
 /* keys released while another window had the focus never reach us: let go of everything */
 void input_release_all(void) {
+    input_cancel_samples();
     mem_set(keys, 0, sizeof keys);
     m_down = r_down = m_raw_down = 0;
     for (int i = 0; i < ntouch; i++) touches[i].down = 0;
