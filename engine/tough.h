@@ -48,6 +48,8 @@ void  plat_view_size(int *w, int *h);                /* pixels available: window
 #ifdef __ANDROID__
 #define TOUGH_DENSITY_DPI 1
 int   plat_density_dpi(void);                        /* Android logical DPI, 0 if unknown. Game thread only. */
+#define TOUGH_LOCALE_TAG 1
+const char *plat_locale_tag(void);                  /* Android app locale including script. Game thread only. */
 #endif
 void  plat_fullscreen(int on);
 int   plat_pump(void);                               /* process OS events; 0 = quit requested */

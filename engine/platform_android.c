@@ -447,6 +447,37 @@ const char *plat_locale(void) {
     return code;
 }
 
+/* The NDK's two-byte fields cannot carry a script or a three-letter language.
+ * Ask the activity's resources on demand, using this thread's own JNI table. */
+const char *plat_locale_tag(void) {
+    static char tag[128];
+    void *env = 0;
+    if (!activity) return "en";
+    if (activity->sdk < 24 || !activity->vm ||
+        JNI(activity->vm, 4, i32 (*)(void *, void **, void *))(activity->vm, &env, 0) != 0 || !env)
+        return plat_locale();
+    if (JNI(env, 19, i32 (*)(void *, i32))(env, 16) != 0) { j_failed(env); return plat_locale(); }
+    void *res = j_object(env, activity->object, "getResources", "()Landroid/content/res/Resources;");
+    void *cfg = j_object(env, res, "getConfiguration", "()Landroid/content/res/Configuration;");
+    void *list = j_object(env, cfg, "getLocales", "()Landroid/os/LocaleList;");
+    void *get = list ? j_method(env, list, "get", "(I)Ljava/util/Locale;") : 0;
+    JValue first = {0};
+    void *loc = get ? JNI(env, 36, void *(*)(void *, void *, void *, const JValue *))(env, list, get, &first) : 0;
+    if (j_failed(env)) loc = 0;
+    void *str = j_object(env, loc, "toLanguageTag", "()Ljava/lang/String;");
+    const char *utf = str ? JNI(env, 169, const char *(*)(void *, void *, u8 *))(env, str, 0) : 0;
+    usize n = 0;
+    if (utf) {
+        while (utf[n] && n < sizeof tag - 1) { tag[n] = utf[n]; n++; }
+        if (utf[n]) { while (n && tag[n-1] != '-') n--; if (n) n--; }
+        tag[n] = 0;
+        JNI(env, 170, void (*)(void *, void *, const char *))(env, str, utf);
+    }
+    j_failed(env);
+    JNI(env, 20, void *(*)(void *, void *))(env, 0);
+    return n >= 2 ? tag : plat_locale();
+}
+
 const char *plat_language(void) {
     static char code[3];
     void *c = AConfiguration_new();
