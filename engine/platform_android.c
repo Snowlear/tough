@@ -28,6 +28,11 @@ int   open(const char *path, int flags, ...);
 long  read(int fd, void *buf, sys_size n);
 long  write(int fd, const void *buf, sys_size n);
 int   close(int fd);
+int   mkstemp(char *name);
+int   fsync(int fd);
+int   rename(const char *from, const char *to);
+int   link(const char *from, const char *to);
+int   unlink(const char *path);
 long  lseek(int fd, long off, int whence);
 int   mkdir(const char *path, u32 mode);
 void *mmap(void *addr, sys_size len, int prot, int flags, int fd, long off);
@@ -467,6 +472,23 @@ int plat_write_file(const char *path, const void *data, usize size) {
     i64 n = write(fd, data, size);
     close(fd);
     return n == (i64)size;
+}
+
+int plat_write_file_atomic(const char *path, const void *data, usize size, int replace) {
+    if (path[0] != '/') path = plat_beside_exe(path);
+    char tmp[1024];
+    usize n = str_len(path);
+    if (!n || n + 12 > sizeof tmp || size > 0x7fffffff) return 0;
+    mem_copy(tmp, path, n);
+    mem_copy(tmp + n, ".tmp.XXXXXX", 12);
+    int fd = mkstemp(tmp);                                                   /* private, in the same directory */
+    if (fd < 0) return 0;
+    int ok = write(fd, data, (sys_size)size) == (long)size && fsync(fd) == 0;
+    if (close(fd)) ok = 0;
+    if (ok && replace && rename(tmp, path) == 0) return 1;
+    ok = ok && !replace && link(tmp, path) == 0;                            /* fails if even an unreadable file exists */
+    unlink(tmp);
+    return ok;
 }
 
 static void *read_whole(const char *path, usize *size) {

@@ -54,6 +54,12 @@ void *plat_alloc(usize size);                        /* zeroed memory; none left
                                                      * 10 s for some, then the game ends with a record in crash.txt */
 void  plat_free(void *p, usize size);
 int   plat_write_file(const char *path, const void *data, usize size);
+#if defined(_WIN32) || defined(__ANDROID__)
+#define TOUGH_ATOMIC_WRITE 1
+/* Small local saves. Publish only a complete sibling file. With replace=0
+ * an existing destination is never overwritten. Returns 1 on success. */
+int   plat_write_file_atomic(const char *path, const void *data, usize size, int replace);
+#endif
 /* Whole file, with a 0 byte after it; 0 if it cannot be read. A relative path is looked for next to
  * the program first, then from the working folder. Give it back with plat_free(p, *size + 1). */
 void *plat_read_file(const char *path, usize *size);

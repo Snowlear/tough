@@ -28,6 +28,9 @@ IMPORT i32    WINAPI QueryPerformanceFrequency(i64 *);
 IMPORT char  *WINAPI GetCommandLineA(void);
 IMPORT HANDLE WINAPI CreateFileA(const char *, u32, u32, void *, u32, u32, HANDLE);
 IMPORT i32    WINAPI WriteFile(HANDLE, const void *, u32, u32 *, void *);
+IMPORT i32    WINAPI FlushFileBuffers(HANDLE);
+IMPORT i32    WINAPI MoveFileExA(const char *, const char *, u32);
+IMPORT i32    WINAPI DeleteFileA(const char *);
 IMPORT i32    WINAPI CloseHandle(HANDLE);
 IMPORT void  *WINAPI VirtualAlloc(void *, usize, u32, u32);
 IMPORT void   WINAPI ExitProcess(u32);
@@ -449,6 +452,25 @@ int plat_write_file(const char *path, const void *data, usize size) {
     int ok = WriteFile(f, data, (u32)size, &written, 0);
     CloseHandle(f);
     return ok && written == size;
+}
+
+int plat_write_file_atomic(const char *path, const void *data, usize size, int replace) {
+    char tmp[1024];
+    usize n = str_len(path);
+    i64 stamp;
+    if (!n || n + 22 > sizeof tmp || size > 0x7fffffff || !QueryPerformanceCounter(&stamp)) return 0;
+    mem_copy(tmp, path, n);
+    tmp[n++] = '.';
+    for (int i = 0; i < 16; i++) tmp[n++] = "0123456789abcdef"[((u64)stamp >> (i * 4)) & 15];
+    mem_copy(tmp + n, ".tmp", 5);
+    HANDLE f = CreateFileA(tmp, 0x40000000, 0, 0, 1, 0x80, 0);                /* CREATE_NEW */
+    if (f == (HANDLE)-1) return 0;
+    u32 written = 0;
+    int ok = WriteFile(f, data, (u32)size, &written, 0) && written == size && FlushFileBuffers(f);
+    if (!CloseHandle(f)) ok = 0;
+    if (ok && MoveFileExA(tmp, path, 8 | !!replace)) return 1;                /* WRITE_THROUGH, optionally REPLACE_EXISTING */
+    DeleteFileA(tmp);
+    return 0;
 }
 
 static void *read_whole(const char *path, usize *size) {

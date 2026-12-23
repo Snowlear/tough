@@ -176,6 +176,7 @@ needs; a platformer's rules are usually a few lines of the game's own.
 |---|---|
 | `plat_read_file(path, &size)` | A whole file, looked for next to the program first (in the APK on Android, in the `.app` on a Mac). Free it with `plat_free(p, size + 1)` |
 | `plat_write_file(path, data, size)` | Writes one |
+| `plat_write_file_atomic(path, data, size, replace)` | Windows and Android with `TOUGH_ATOMIC_WRITE`. Writes and flushes a temporary file alongside a small save. Returns 1 when published. Pass 0 to create only, 1 to allow replacement. Use a single writer and a path from `plat_beside_exe`. A failed write leaves the previous file intact. A process kill can leave an unused temporary file. No guarantee against loss of power. |
 | `plat_beside_exe(name)` | The full path of a file next to the program (the app's own folder on Android): for saves and settings |
 | `plat_now_us()`, `plat_sleep_ms(ms)` | The clock |
 | `plat_has_arg("--flag")`, `plat_arg("--name=")` | The command line |
