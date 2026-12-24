@@ -18,6 +18,7 @@ i64   lseek(int fd, i64 off, int whence);
 void *mmap(void *addr, usize len, int prot, int flags, int fd, i64 off);
 int   munmap(void *addr, usize len);
 int   nanosleep(const i64 *req, i64 *rem);
+int   clock_gettime(int clock, i64 *ts);
 void  exit(int code) __attribute__((noreturn));
 u64   mach_absolute_time(void);
 int   mach_timebase_info(u32 *info);
@@ -517,6 +518,12 @@ int plat_pump(void) {
 i64 plat_now_us(void) {
     u64 t = mach_absolute_time(), n = timebase[0], d = timebase[1];
     return (i64)((t / d * n + t % d * n / d) / 1000);
+}
+
+i64 plat_utc_seconds(void) {
+    i64 ts[2] = {0, 0};
+    clock_gettime(0, ts);                                                        /* CLOCK_REALTIME */
+    return ts[0];
 }
 
 void plat_sleep_ms(int ms) {

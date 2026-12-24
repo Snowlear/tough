@@ -25,6 +25,7 @@ IMPORT HANDLE WINAPI LoadLibraryA(const char *);
 IMPORT void  *WINAPI GetProcAddress(HANDLE, const char *);
 IMPORT i32    WINAPI QueryPerformanceCounter(i64 *);
 IMPORT i32    WINAPI QueryPerformanceFrequency(i64 *);
+IMPORT void   WINAPI GetSystemTimeAsFileTime(u32 *);
 IMPORT char  *WINAPI GetCommandLineA(void);
 IMPORT HANDLE WINAPI CreateFileA(const char *, u32, u32, void *, u32, u32, HANDLE);
 IMPORT i32    WINAPI WriteFile(HANDLE, const void *, u32, u32 *, void *);
@@ -345,6 +346,12 @@ i64 plat_now_us(void) {
     i64 t;
     QueryPerformanceCounter(&t);
     return t / qpc_freq * 1000000 + t % qpc_freq * 1000000 / qpc_freq;
+}
+
+i64 plat_utc_seconds(void) {
+    u32 t[2];                                                                    /* 100 ns steps since 1601, low half first */
+    GetSystemTimeAsFileTime(t);
+    return (i64)(((u64)t[1] << 32 | t[0]) / 10000000) - 11644473600LL;
 }
 
 void plat_sleep_ms(int ms) { Sleep((u32)ms); }

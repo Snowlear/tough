@@ -197,6 +197,12 @@ i64 plat_now_us(void) {
     return ts[0] * 1000000 + ts[1] / 1000;
 }
 
+i64 plat_utc_seconds(void) {
+    i64 ts[2] = {0, 0};
+    sys3(SYS_clock_gettime, 0, ts, 0);                                          /* CLOCK_REALTIME */
+    return ts[0];
+}
+
 void plat_sleep_ms(int ms) {
     i64 ts[2] = {ms / 1000, (i64)(ms % 1000) * 1000000};
     sys3(SYS_nanosleep, ts, 0, 0);

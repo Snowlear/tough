@@ -178,7 +178,8 @@ needs; a platformer's rules are usually a few lines of the game's own.
 | `plat_write_file(path, data, size)` | Writes one |
 | `plat_write_file_atomic(path, data, size, replace)` | Windows and Android with `TOUGH_ATOMIC_WRITE`. Writes and flushes a temporary file alongside a small save. Returns 1 when published. Pass 0 to create only, 1 to allow replacement. Use a single writer and a path from `plat_beside_exe`. A failed write leaves the previous file intact. A process kill can leave an unused temporary file. No guarantee against loss of power. |
 | `plat_beside_exe(name)` | The full path of a file next to the program (the app's own folder on Android): for saves and settings |
-| `plat_now_us()`, `plat_sleep_ms(ms)` | The clock |
+| `plat_now_us()`, `plat_sleep_ms(ms)` | The clock for measuring: it counts up from some moment and says no date |
+| `plat_utc_seconds()` | The wall clock, under `TOUGH_UTC`: seconds since 1970-01-01 00:00 UTC, the same in every time zone. Divided by 86400 it is the UTC day, for a daily puzzle. The player can set the clock, so it may jump forward or back |
 | `plat_has_arg("--flag")`, `plat_arg("--name=")` | The command line |
 | `plat_language()` | The machine's language, for a game in several |
 | `plat_locale_tag()` | Android only under `TOUGH_LOCALE_TAG`. First app resource locale on the game thread, including script and region when provided. Static buffer, up to 127 bytes on subtag boundaries. Falls back to `plat_locale()` on Java failure or before API 24. |

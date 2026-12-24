@@ -58,7 +58,10 @@ const char *plat_poll_locale(int force);             /* Game thread. New configu
 void  plat_fullscreen(int on);
 int   plat_pump(void);                               /* process OS events; 0 = quit requested */
 void  plat_present(void);                            /* show the framebuffer */
-i64   plat_now_us(void);
+i64   plat_now_us(void);                              /* counts up from some moment: for measuring, never a date */
+#define TOUGH_UTC 1
+i64   plat_utc_seconds(void);                        /* the wall clock: seconds since 1970-01-01 00:00 UTC, whatever the time zone.
+                                                      * The player can set it, so it may jump either way. / 86400: the UTC day */
 void  plat_sleep_ms(int ms);
 void *plat_alloc(usize size);                        /* zeroed memory; none left on the machine (Windows): it waits
                                                      * 10 s for some, then the game ends with a record in crash.txt */

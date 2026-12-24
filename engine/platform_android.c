@@ -421,6 +421,11 @@ i64 plat_now_us(void) {
     clock_gettime(1, ts);                                                   /* CLOCK_MONOTONIC */
     return (i64)ts[0] * 1000000 + ts[1] / 1000;
 }
+i64 plat_utc_seconds(void) {
+    long ts[2] = {0, 0};
+    clock_gettime(0, ts);                                                   /* CLOCK_REALTIME */
+    return ts[0];
+}
 void plat_sleep_ms(int ms) {
     long ts[2] = {ms / 1000, (long)(ms % 1000) * 1000000};
     nanosleep(ts, 0);
