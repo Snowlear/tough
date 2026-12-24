@@ -458,8 +458,8 @@ static void on_example(void *ctx, const char *name, int is_dir) {
     add_project(n, root, src, out, 1, 0);
 }
 
-/* a game's icon: the largest square icon*.png in store/, assets/icon/, assets/, icon/ or its own folder (the
- * first of them that has one), else Android's ic_launcher.png */
+/* a game's icon: the largest square icon*.png in store/, store/google-play/, store/app-store/, assets/icon/,
+ * assets/, icon/, screens/ or its own folder (the first of them that has one), else Android's ic_launcher.png */
 static char icon_in[1100], icon_best[1100];
 static u32 icon_size;
 static void on_icon(void *ctx, const char *name, int is_dir) {
@@ -476,11 +476,11 @@ static void on_icon(void *ctx, const char *name, int is_dir) {
 }
 
 static void icon_find(Project *p) {
-    static const char *const in[] = {"store", "assets/icon", "assets", "icon", ""};
+    static const char *const in[] = {"store", "store/google-play", "store/app-store", "assets/icon", "assets", "icon", "screens", ""};
     static const char *const android[] = {"xxxhdpi", "xxhdpi", "xhdpi", "hdpi", "mdpi"};
     icon_size = 0;
     icon_best[0] = 0;
-    for (int i = 0; i < 5 && !icon_size; i++) {
+    for (int i = 0; i < 8 && !icon_size; i++) {
         if (in[i][0]) join(icon_in, sizeof icon_in, p->dir, in[i]);
         else scpy(icon_in, sizeof icon_in, p->dir);
         if (sys_exists(icon_in)) sys_list(icon_in, on_icon, 0);
