@@ -268,8 +268,10 @@ Sizes are in points. `R(v)` turns points into pixels by the screen's scale.
 - **Status bar**, 28 pt: a coloured dot, the state at 12 pt, the keys' help on the right at 11.5 pt.
 - **Sidebar.** Its width is `min(250 pt, 36% of the window)`.
   - section heads at 11 pt bold
-  - an example's row 30 pt high at 13.5 pt; a game's row 50 pt high: its last frame 64 x 36 pt in a 1 pt
-    `#2A2F3A` frame, the name at 13.5 pt and under it, at 11.5 pt in `#6E7787`, when it was played and for
+  - an example's row 30 pt high at 13.5 pt; a game's row 50 pt high: its icon 36 x 36 pt, corners
+    rounded by a fifth of its width (the largest square `icon*.png` in the game's `store/`, `assets/icon/`,
+    `assets/`, `icon/` or own folder, else Android's `ic_launcher.png`; the engine's cube when it has
+    none), the name at 13.5 pt and under it, at 11.5 pt in `#6E7787`, when it was played and for
     how long ("2 h ago · 23 min") or "Not played yet"; the selected or hovered row is a rounded rectangle,
     radius 6; a double click plays
   - the add-folder button at the bottom

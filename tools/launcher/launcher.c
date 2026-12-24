@@ -158,9 +158,13 @@ typedef struct {
     char name[128], dir[1024], src[1024], out[1024];  /* dir: where it runs; out: its build folder */
     char own[1024];                                  /* its own build script, if it has one */
     char shot[1100];                                 /* its last frame: the launcher's own folder, never the game's */
-    Image *pic, *shown[2];                           /* that frame; made at the size shown: large, and for the list */
-    int shown_w[2], shown_h[2], shown_dim[2];
-    i64 shown_t[2];
+    Image *pic, *shown;                              /* that frame; made at the size shown */
+    int shown_w, shown_h, shown_dim;
+    i64 shown_t;
+    char icon[1100];                                 /* the game's own icon, a PNG in its folder, if it has one */
+    Image *icon_pic, *icon_shown;                    /* that icon; made at the list's size */
+    int icon_n;
+    i64 icon_t, icon_shown_t;
     i64 pic_t, played, play_secs, build_secs;        /* the frame's time; when last played, for how long; a build's length */
     int fresh, show_log;                             /* its program is there and newer than its sources; the log shown */
     int example, added, last, built, errors, warnings;
@@ -309,6 +313,8 @@ static int location(const char *s, char *file, usize cap, int *line, int *col) {
     return 0;
 }
 
+#include "png.h"
+
 /* ---------------------------------------------------------------- projects */
 
 static Project *proj[MAXP];
@@ -452,6 +458,47 @@ static void on_example(void *ctx, const char *name, int is_dir) {
     add_project(n, root, src, out, 1, 0);
 }
 
+/* a game's icon: the largest square icon*.png in store/, assets/icon/, assets/, icon/ or its own folder (the
+ * first of them that has one), else Android's ic_launcher.png */
+static char icon_in[1100], icon_best[1100];
+static u32 icon_size;
+static void on_icon(void *ctx, const char *name, int is_dir) {
+    (void)ctx;
+    if (is_dir || !starts(name, "icon") || !ends(name, ".png")) return;
+    char path[1100];
+    join(path, sizeof path, icon_in, name);
+    usize size = 0;
+    u8 *b = plat_read_file(path, &size);
+    if (!b) return;
+    u32 w = size > 24 ? be32(b + 16) : 0, h = size > 24 ? be32(b + 20) : 0;
+    if (w == h && w <= 2048 && w > icon_size) { icon_size = w; scpy(icon_best, sizeof icon_best, path); }
+    plat_free(b, size + 1);
+}
+
+static void icon_find(Project *p) {
+    static const char *const in[] = {"store", "assets/icon", "assets", "icon", ""};
+    static const char *const android[] = {"xxxhdpi", "xxhdpi", "xhdpi", "hdpi", "mdpi"};
+    icon_size = 0;
+    icon_best[0] = 0;
+    for (int i = 0; i < 5 && !icon_size; i++) {
+        if (in[i][0]) join(icon_in, sizeof icon_in, p->dir, in[i]);
+        else scpy(icon_in, sizeof icon_in, p->dir);
+        if (sys_exists(icon_in)) sys_list(icon_in, on_icon, 0);
+    }
+    for (int i = 0; i < 5 && !icon_best[0]; i++) {
+        char path[1100];
+        join(path, sizeof path, p->dir, "android/res/mipmap-");
+        scat(path, sizeof path, android[i]);
+        scat(path, sizeof path, "/ic_launcher.png");
+        if (sys_exists(path)) scpy(icon_best, sizeof icon_best, path);
+    }
+    if (seq(p->icon, icon_best)) return;
+    scpy(p->icon, sizeof p->icon, icon_best);
+    p->icon_t = 0;                                   /* another file: read at the next look */
+    image_free(p->icon_pic);
+    p->icon_pic = 0;
+}
+
 static void add_game(const char *dir, int user) {
     char src[1100], out[1100], own[1100];
     if (!main_file(dir, src, sizeof src)) return;
@@ -466,6 +513,7 @@ static void add_game(const char *dir, int user) {
 #endif
     Project *p = add_project(base_name(dir), dir, src, out, 0, user);
     if (p && sys_exists(own)) scpy(p->own, sizeof p->own, own);
+    if (p) icon_find(p);
 }
 
 /* found on its own: a folder whose main file runs Tough */
@@ -519,7 +567,8 @@ static void scan(void) {
         if (old[i] && old[i] != build_of && old[i] != run_of) {
             if (old[i] == pick_of) pick_of = 0;      /* its device list's answer goes nowhere */
             log_free(&old[i]->log);
-            image_free(old[i]->pic); image_free(old[i]->shown[0]); image_free(old[i]->shown[1]);
+            image_free(old[i]->pic); image_free(old[i]->shown);
+            image_free(old[i]->icon_pic); image_free(old[i]->icon_shown);
             plat_free(old[i], sizeof(Project));
         }
     nproj = nlist;
@@ -1203,17 +1252,17 @@ static void when_text(char *d, usize cap, const Project *p) {
     else { scat(d, cap, str_int(p->play_secs)); scat(d, cap, " "); scat(d, cap, W_(T_SECS)); }
 }
 
-/* the picture in a frame, made at the size shown (slot 0 large, 1 the list's), darkened if dim; or the quiet
+/* the picture in a frame, made at the size shown, darkened if dim; or the quiet
  * placeholder. The copies are made again only when the size, the frame or dim change. */
-static void picture(Project *p, int slot, int x, int y, int w, int h, int dim) {
+static void picture(Project *p, int x, int y, int w, int h, int dim) {
     rrect(x - R(1), y - R(1), w + R(2), h + R(2), R(7), 0x2A2F3A);
     if (p->pic && w > 0 && h > 0) {
-        if (!p->shown[slot] || p->shown_w[slot] != w || p->shown_h[slot] != h || p->shown_dim[slot] != dim || p->shown_t[slot] != p->pic_t) {
-            image_free(p->shown[slot]);                  /* last drawn in a frame already shown */
-            p->shown[slot] = framed_copy(p->pic, w, h, dim);
-            p->shown_w[slot] = w; p->shown_h[slot] = h; p->shown_dim[slot] = dim; p->shown_t[slot] = p->pic_t;
+        if (!p->shown || p->shown_w != w || p->shown_h != h || p->shown_dim != dim || p->shown_t != p->pic_t) {
+            image_free(p->shown);                  /* last drawn in a frame already shown */
+            p->shown = framed_copy(p->pic, w, h, dim);
+            p->shown_w = w; p->shown_h = h; p->shown_dim = dim; p->shown_t = p->pic_t;
         }
-        gfx_sprite(p->shown[slot], x, y);
+        gfx_sprite(p->shown, x, y);
         return;
     }
     rrect(x, y, w, h, R(6), 0x0B0F18);                   /* never played: the cube, faint, and a word */
@@ -1224,6 +1273,58 @@ static void picture(Project *p, int slot, int x, int y, int w, int h, int dim) {
         text(ui_font, 13, x + (w - tw(ui_font, 13, s)) / 2, y + h / 2 + body / 2, R(22), s, 0x5D6575);
         (void)p;
     }
+}
+
+/* a new icon since it was read (or the first look at it): read again */
+static void icon_check(Project *p) {
+    i64 t = p->icon[0] ? sys_mtime(p->icon) : 0;
+    if (!t || t == p->icon_t) return;
+    p->icon_t = t;
+    usize size = 0;
+    u8 *b = plat_read_file(p->icon, &size);
+    if (!b) return;
+    Image *a = png_read(b, size);
+    if (a) { image_free(p->icon_pic); p->icon_pic = a; }
+    plat_free(b, size + 1);
+}
+
+/* the icon n x n, each pixel the average of what it covers (weighted by alpha), its corners rounded: one that
+ * fills its square, as the stores ask for it, then looks like one drawn rounded */
+static Image *icon_copy(const Image *src, int n) {
+    Image *img = image_new(n, n);
+    f32 r = n * 0.2f;
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++) {
+            int x0 = (int)((i64)x * src->w / n), x1 = (int)max64((i64)(x + 1) * src->w / n, x0 + 1);
+            int y0 = (int)((i64)y * src->h / n), y1 = (int)max64((i64)(y + 1) * src->h / n, y0 + 1);
+            u64 cr = 0, cg = 0, cb = 0, ca = 0;
+            for (int yy = y0; yy < y1; yy++)
+                for (int xx = x0; xx < x1; xx++) {
+                    u32 c = src->px[yy * src->w + xx], a = c >> 24;
+                    cr += (c >> 16 & 255) * a; cg += (c >> 8 & 255) * a; cb += (c & 255) * a; ca += a;
+                }
+            int inside = 0;                          /* of 16 points in the pixel, those inside the rounded square */
+            for (int k = 0; k < 16; k++) {
+                f32 fx = x + (k % 4 + 0.5f) / 4, fy = y + (k / 4 + 0.5f) / 4;
+                f32 dx = fx < r ? r - fx : fx > n - r ? fx - (n - r) : 0, dy = fy < r ? r - fy : fy > n - r ? fy - (n - r) : 0;
+                inside += dx * dx + dy * dy <= r * r;
+            }
+            u32 a = (u32)(ca * (u32)inside / ((u64)(x1 - x0) * (u64)(y1 - y0) * 16));
+            img->px[y * n + x] = a ? a << 24 | (u32)(cr / ca) << 16 | (u32)(cg / ca) << 8 | (u32)(cb / ca) : 0;
+        }
+    return img;
+}
+
+/* the game's icon n x n; the engine's cube for a game without one */
+static void game_icon(Project *p, int x, int y, int n) {
+    if (!p->icon_pic || n < 1) { logo(x, y + n / 2, n); return; }
+    if (!p->icon_shown || p->icon_n != n || p->icon_shown_t != p->icon_t) {
+        image_free(p->icon_shown);                       /* last drawn in a frame already shown */
+        p->icon_shown = icon_copy(p->icon_pic, n);
+        p->icon_n = n;
+        p->icon_shown_t = p->icon_t;
+    }
+    gfx_sprite(p->icon_shown, x, y);
 }
 
 static void sidebar(int x, int y, int w, int h) {
@@ -1259,9 +1360,9 @@ static void sidebar(int x, int y, int w, int h) {
             u32 dc = dot_color(p);
             u32 fg = i == sel ? 0xFFFFFF : p->built ? 0xC9D1D9 : 0x8B949E;
             if (p->example) text(i == sel ? ui_bold : ui_font, 13.5f, x + R(20), ry, rh, fit(ui_font, 13.5f, p->name, w - R(56)), fg);
-            else {                                   /* a game: its picture, its name, when it was played */
-                int pw = R(64), ph = R(36), px = x + R(16), py = ry + (rh - ph) / 2, tx = px + pw + R(10);
-                picture(p, 1, px, py, pw, ph, 0);
+            else {                                   /* a game: its icon, its name, when it was played */
+                int n = R(36), px = x + R(16), tx = px + n + R(10);
+                game_icon(p, px, ry + (rh - n) / 2, n);
                 text(i == sel ? ui_bold : ui_font, 13.5f, tx, ry + R(6), R(20), fit(ui_font, 13.5f, p->name, x + w - tx - R(30)), fg);
                 char s[96];
                 when_text(s, sizeof s, p);
@@ -1582,7 +1683,7 @@ static void main_panel(int x, int y, int w, int h) {
     if (ph < R(60)) { log_view(p, cx, ly, cw, lh); return; }
     int px = cx + (cw - pw) / 2, py = ly;
     int building = build_of == p, failed = !building && p->last == 2;
-    if (drawing) picture(p, 0, px, py, pw, ph, building || failed);
+    if (drawing) picture(p, px, py, pw, ph, building || failed);
     if (building) {                                  /* a card over the picture: the build, how far it has come */
         int kw = (int)min64(pw - R(40), R(420)), kh = R(96), kx = px + (pw - kw) / 2, ky = py + (ph - kh) / 2;
         f32 secs = (f32)(plat_now_us() - build_t0) / 1e6f;
@@ -1793,7 +1894,7 @@ static void update(void) {
             exe_of(q, exe, sizeof exe);
             q->built = sys_exists(exe);
             q->fresh = q->built && (build_of == q || !stale(q, exe));
-            if (!q->example) pic_check(q);
+            if (!q->example) { pic_check(q); icon_check(q); }
         }
     }
     if (build_p) pump(&build_p, build_of, 1);
