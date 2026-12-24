@@ -32,8 +32,8 @@ enum { WAITING, QUEUED, ABSENT, CURRENT, UPDATED, SKIPPED, FAILED };
 typedef struct {
     char apk[1400], package[256];
     i64 version, installed[256];
-    u8 state[256];
-    int built;
+    u8 state[256], wanted[256];                      /* wanted: its Install was pressed */
+    int known, built;                                /* 0 not yet, 1 read / built, -1 failed */
 } BatchGame;
 static struct {
     BatchGame games[MAXP];
@@ -265,20 +265,26 @@ static void mobile_start(int action) {
 #endif
     if (action == APK_SAVE && !sys_pick_folder(M("Save APK to","APK kayıt klasörü"), mobile.folder, sizeof mobile.folder)) return;
     mobile.action = action;
+#if defined(__APPLE__)                               /* by the environment: a game's script may refuse the option */
+    const char *probe = action == APK_VERSION ? "TOUGH_VERSION_ONLY=1" : 0;
+#else
     const char *probe = action == APK_VERSION ? "--tough-version" : 0;
+#endif
     mobile.next = mobile.failed = mobile.used = mobile.signature_error = mobile.removed_error = 0;
     if (action == APK_INSTALL) for (int i = 0; i < mobile.count; i++) mobile.devices[i].result = 0;
 #if defined(__APPLE__)
     char script[1200];
     join(script, sizeof script, root, "build.sh");
-    const char *own[] = {"/bin/bash", p->own, "--target", "android", "--apk",
-                         "--out", p->out, "--name", p->name, probe, 0};
-    const char *generic[] = {"/bin/bash", script, p->src, "--target", "android", "--apk",
-                             "--out", p->out, "--name", p->name, probe, 0};
+    const char *ask = probe ? probe : "TOUGH_VERSION_ONLY=0";
+    const char *own[] = {"/usr/bin/env", ask, "/bin/bash", p->own, "--target", "android", "--apk",
+                         "--out", p->out, "--name", p->name, 0};
+    const char *generic[] = {"/usr/bin/env", ask, "/bin/bash", script, p->src, "--target", "android", "--apk",
+                             "--out", p->out, "--name", p->name, 0};
     log_say(&p->log, K_CMD, "build.sh --target android --apk", 0, 0);
     mobile.stage = APK_BUILD;
     mobile.proc = proc_start(p->own[0] ? own : generic, p->dir);
-    mobile.status = mobile.proc ? M("Building APK…","APK derleniyor…") : W_(T_NO_START);
+    mobile.status = !mobile.proc ? W_(T_NO_START) : probe ? M("Reading version…","Sürüm okunuyor…")
+        : M("Building APK…","APK derleniyor…");
 #else
     if (action < APK_ONLY) { apk_ready(); return; }
     char bash[1200], script[1200], dir[1024];
@@ -303,7 +309,8 @@ static void mobile_start(int action) {
     mobile.stage = APK_BUILD;
     log_say(&p->log, K_CMD, probe ? "Version: " : "Build APK: ", p->name, 0);
     mobile.proc = proc_start(args, p->dir);
-    mobile.status = mobile.proc ? M("Building APK…", "APK derleniyor…") : W_(T_NO_START);
+    mobile.status = !mobile.proc ? W_(T_NO_START) : probe ? M("Reading version…","Sürüm okunuyor…")
+        : M("Building APK…", "APK derleniyor…");
 #endif
 }
 

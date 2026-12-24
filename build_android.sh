@@ -71,6 +71,7 @@
 # ~/Android/bundletool, so nothing has to be set if they are unpacked there. Git's bash has no zip: the
 # JDK's jar writes the archives instead.
 set -e
+set +u +o pipefail                                   # a caller's own, handed down when it exports SHELLOPTS (the launcher does)
 root="$(cd "$(dirname "$0")" && pwd)"
 src=""; out=""; name=""; app_id=""; title=""; version="1.0"; vcode="1"; res=""; ares=""; orient="fullUser"
 abis="arm64-v8a,armeabi-v7a,x86_64"; want_apk=0; want_aab=0; keystore=""; alias=""; min_sdk=26; install=0; vibrate=""
@@ -130,7 +131,8 @@ lib="$(echo "$name" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_\n' '_')"            # the 
 [ "$min_sdk" -lt 26 ] && { echo "--min-sdk: 26 is the lowest (sound is AAudio)" >&2; exit 1; }
 case "$vcode" in ''|*[!0-9]*) echo "--version-code must be a whole number" >&2; exit 1 ;; esac
 case "$app_id" in *.*) ;; *) echo "--id must look like com.you.game" >&2; exit 1 ;; esac
-if [ "${version_only:-0}" = 1 ]; then
+# TOUGH_VERSION_ONLY=1 in the environment asks the same of a game's own script that does not know the option
+if [ "${version_only:-${TOUGH_VERSION_ONLY:-0}}" = 1 ]; then
     printf 'TOUGH_VERSION %s %s %s\n' "$app_id" "$vcode" "$version"
     exit 0
 fi

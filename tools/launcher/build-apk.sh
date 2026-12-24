@@ -16,7 +16,13 @@ for var in ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT LOCAL
 done
 
 args=(--apk --out "$out" --name "$name")
-if [ "${6:-}" = --tough-version ]; then args+=(--tough-version); fi
+# Asked through the environment: a game's own script may refuse an option it does not know.
+if [ "${6:-}" = --tough-version ]; then export TOUGH_VERSION_ONLY=1; else unset TOUGH_VERSION_ONLY; fi
+# A project may call PowerShell 7; without it, Windows' own PowerShell runs the script.
+if ! command -v pwsh >/dev/null 2>&1; then
+    pwsh() { powershell.exe -ExecutionPolicy Bypass "$@"; }
+    export -f pwsh
+fi
 if [ "$5" = project ] && [ -f ./build.sh ]; then
     # Some projects document a positional Android command instead of --target.
     if grep -Eq '^[[:space:]]*#[[:space:]]*(bash[[:space:]]+)?(\./)?build\.sh[[:space:]]+android([[:space:]]|$)' ./build.sh; then

@@ -187,12 +187,15 @@ Click **Build APK** after changing the game. If the file is missing, the launche
 path and checks standard locations for Git Bash, the JDK, Android SDK Platform, Build-Tools and NDK.
 A prebuilt APK does not require those build tools.
 
-**Update ADB games** builds each listed game once, excluding engine examples. It checks the active
-Android user on every online ADB device, including wireless devices and emulators. Only an exact
-package match with a lower installed `versionCode` gets an in-place update. Increment the version
-code to distribute a new build. Missing packages are left alone. The batch never uninstalls apps
-or clears data. Its toast counts updates, current or newer installs, skips (including offline or
-unauthorized devices and incompatible signatures), and errors. See individual game logs for details.
+**Update ADB games** asks the phones first. It reads each listed game's package and version code from its
+build script (nothing is compiled; engine examples are left out) and looks them up for the active Android
+user on every online ADB device, including wireless devices and emulators. Only a game whose exact package
+is there with a lower `versionCode` is built, once, and updated in place. The same or a newer version
+is neither built nor installed: increment the version code to distribute a new build. A game that is not on
+the device says so, with an **Install** button beside it that builds and installs that game there. The batch
+never uninstalls apps or clears data. Its toast counts updates, current or newer installs, missing games,
+skips (including offline or unauthorized devices and incompatible signatures), and errors. See individual
+game logs for details.
 
 For manual installation, an update normally keeps app data. If Android reports a signing key mismatch and identifies the package,
 the launcher asks separately for that device before removing the old app and retrying once. Removal
