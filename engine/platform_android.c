@@ -107,6 +107,7 @@ i32  AInputEvent_getType(const void *e);
 i32  AInputEvent_getSource(const void *e);
 i32  AKeyEvent_getAction(const void *e);
 i32  AKeyEvent_getKeyCode(const void *e);
+i32  AKeyEvent_getRepeatCount(const void *e);
 i32  AMotionEvent_getAction(const void *e);
 sys_size AMotionEvent_getPointerCount(const void *e);
 i32  AMotionEvent_getPointerId(const void *e, sys_size i);
@@ -843,6 +844,9 @@ static int handle_event(void *e) {
     if (type == 1) {                                                        /* a key */
         int key = map_key(AKeyEvent_getKeyCode(e)), action = AKeyEvent_getAction(e);
         if (!key) return 0;
+        /* Losing focus releases our keys. A held TV Back may then repeat
+           without a fresh press, which must not pop the next screen. */
+        if (action == 0 && tough_tv && key == KEY_ESC && AKeyEvent_getRepeatCount(e) > 0) return 1;
         if (action == 0) input_key(key, 1);
         else if (action == 1) input_key(key, 0);
         return 1;
