@@ -185,6 +185,9 @@ game. (In Play Console the television form factor is switched on separately.)
 
 - **Fingers** are `touch_count`, `touch_x`, `touch_y`, `touch_down`, `touch_hit`. The first finger is the
   mouse too, so a game made for the mouse plays as it is.
+- **After focus loss**, held keys and fingers are released. Android key repeats and moves without
+  a live contact cannot start a new press. The platform uses `input_touch_move` for positions,
+  including historical samples. Other platforms can still use `input_touch` for both down and move.
 - **The back key** is Esc. `tough_esc_quits = 0` gives it to the game, for a pause menu.
 - **Put aside** (home, a call, an ad, a purchase) the game waits, silent, and is told when it is back:
   `tough_interrupted`.

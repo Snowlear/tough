@@ -872,9 +872,9 @@ static int handle_event(void *e) {
     if (type == 1) {                                                        /* a key */
         int key = map_key(AKeyEvent_getKeyCode(e)), action = AKeyEvent_getAction(e);
         if (!key) return 0;
-        /* Losing focus releases our keys. A held TV Back may then repeat
-           without a fresh press, which must not pop the next screen. */
-        if (action == 0 && tough_tv && key == KEY_ESC && AKeyEvent_getRepeatCount(e) > 0) return 1;
+        /* As on Windows, a repeat is not a new press, even if the original
+           down was lost when a system overlay took focus. */
+        if (action == 0 && AKeyEvent_getRepeatCount(e) > 0) return 1;
         if (action == 0) input_key(key, 1);
         else if (action == 1) input_key(key, 0);
         return 1;
@@ -893,14 +893,17 @@ static int handle_event(void *e) {
         sys_size count = AMotionEvent_getHistorySize(e);
         for (sys_size h = 0; h < count; h++)
             for (int i = 0; i < n; i++)
-                input_touch(AMotionEvent_getPointerId(e, i), fb_x(AMotionEvent_getHistoricalX(e, i, h)),
-                            fb_y(AMotionEvent_getHistoricalY(e, i, h)), 1);
+                input_touch_move(AMotionEvent_getPointerId(e, i), fb_x(AMotionEvent_getHistoricalX(e, i, h)),
+                                 fb_y(AMotionEvent_getHistoricalY(e, i, h)));
     }
     for (int i = 0; i < n; i++) {
-        /* up: the last finger; cancel: all of them; pointer up: the one it names */
-        int down = !(what == 1 || what == 3 || (what == 6 && i == which));
-        input_touch(AMotionEvent_getPointerId(e, (usize)i), fb_x(AMotionEvent_getX(e, (usize)i)),
-                    fb_y(AMotionEvent_getY(e, (usize)i)), down);
+        /* Only DOWN or the named POINTER_DOWN can start a contact. Other
+           pointers in the same packet are positions, not new touches. */
+        int id = AMotionEvent_getPointerId(e, (usize)i);
+        int x = fb_x(AMotionEvent_getX(e, (usize)i)), y = fb_y(AMotionEvent_getY(e, (usize)i));
+        if (what == 0 || (what == 5 && i == which)) input_touch(id, x, y, 1);
+        else if (what == 1 || what == 3 || (what == 6 && i == which)) input_touch(id, x, y, 0);
+        else input_touch_move(id, x, y);
     }
     return 1;
 }

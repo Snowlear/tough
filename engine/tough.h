@@ -199,6 +199,7 @@ void input_mouse_right(int down);
 void input_mouse_wheel(int notches);
 void input_mouse_delta(int dx, int dy);
 void input_touch(int id, int x, int y, int down);    /* a finger, by the system's number for it: down or moved (1), let go (0) */
+void input_touch_move(int id, int x, int y);          /* platform: move a live contact only, ignore an orphan after focus loss */
 void input_interrupt(void);                          /* the program was put aside: sets tough_interrupted for a step */
 
 /* ---------------------------------------------------------------- base (base.c) */

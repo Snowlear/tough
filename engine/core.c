@@ -262,13 +262,13 @@ static struct { int id, x, y; u8 down, hit; } touches[TOUCH_MAX];
 static int ntouch, mouse_finger = -1;                /* the finger that is the mouse too */
 int tough_interrupted, tough_tv;
 
-void input_touch(int id, int x, int y, int down) {
+static void touch_sample(int id, int x, int y, int down, int can_start) {
     if (tough_shot) return;
     int t = -1;
     for (int i = 0; i < ntouch; i++)
         if (touches[i].down && touches[i].id == id) t = i;
     if (t < 0) {
-        if (!down || ntouch >= TOUCH_MAX) return;
+        if (!can_start || ntouch >= TOUCH_MAX) return;
         t = ntouch++;
         touches[t].id = id;
         touches[t].down = touches[t].hit = 1;
@@ -283,6 +283,8 @@ void input_touch(int id, int x, int y, int down) {
         if (!down) mouse_finger = -1;
     }
 }
+void input_touch(int id, int x, int y, int down) { touch_sample(id, x, y, down, down); }
+void input_touch_move(int id, int x, int y) { touch_sample(id, x, y, 1, 0); }
 void input_interrupt(void) { tough_interrupted = 1; }
 int touch_count(void) { return ntouch; }
 int touch_x(int i) { return i >= 0 && i < ntouch ? touches[i].x : 0; }
