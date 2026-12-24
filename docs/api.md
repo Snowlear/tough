@@ -182,6 +182,7 @@ needs; a platformer's rules are usually a few lines of the game's own.
 | `plat_has_arg("--flag")`, `plat_arg("--name=")` | The command line |
 | `plat_language()` | The machine's language, for a game in several |
 | `plat_locale_tag()` | Android only under `TOUGH_LOCALE_TAG`. First app resource locale on the game thread, including script and region when provided. Static buffer, up to 127 bytes on subtag boundaries. Falls back to `plat_locale()` on Java failure or before API 24. |
+| `plat_poll_locale(force)` | Android only under `TOUGH_POLL_LOCALE`. On the game thread, consume the latest create, resume or configuration notification. Nonzero `force` reads immediately. Returns null while idle or on failure. Uses the same static buffers as `plat_locale_tag()`, with language and country only before API 24. Copy the tag if keeping it. |
 | `plat_density_dpi()` | Android only, under `TOUGH_DENSITY_DPI`. Read on the game thread. Logical density from the current configuration, or 0 if unknown. For a positive result, multiply `plat_view_size` by 160 and divide by this density to get usable dp. The view already excludes cutouts. Framebuffer pixels may be scaled. |
 | `plat_vibrate(ms, strength)` | A buzz of the phone (Android, built with `--vibrate`) |
 | `plat_alloc(size)`, `plat_free(p, size)` | Memory, straight from the system |

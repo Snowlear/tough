@@ -52,6 +52,8 @@ int   plat_density_dpi(void);                        /* Android logical DPI, 0 i
 int   plat_large_text(void);                         /* Larger Android text requested, cached. Game thread only. */
 #define TOUGH_LOCALE_TAG 1
 const char *plat_locale_tag(void);                  /* Android app locale including script. Game thread only. */
+#define TOUGH_POLL_LOCALE 1
+const char *plat_poll_locale(int force);             /* Game thread. New configuration or force, NULL on idle or failure. */
 #endif
 void  plat_fullscreen(int on);
 int   plat_pump(void);                               /* process OS events; 0 = quit requested */

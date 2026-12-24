@@ -145,6 +145,7 @@ static void *surf_window;                            /* the game thread's: the w
 static volatile i32 resumed, focused;
 static volatile i32 density_dirty = 1;
 static volatile i32 text_dirty = 1;
+static volatile i32 locale_dirty = 1;
 static volatile i32 inset_l, inset_t, inset_r, inset_b;   /* the notch's share of each side of the window, screen pixels */
 
 void plat_wait(volatile i32 *addr, i32 seen) { syscall(SYS_futex, addr, 128, seen, 0L, 0L, 0L); }   /* WAIT_PRIVATE */
@@ -218,6 +219,7 @@ static void screen_setup(Activity *a) {
 /* ---------------------------------------------------------------- the activity's callbacks (main thread) */
 static void on_resume(Activity *a) {
     __atomic_store_n(&text_dirty, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&locale_dirty, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&resumed, 1, __ATOMIC_RELEASE);
     screen_setup(a);
 }
@@ -260,6 +262,7 @@ static void on_content_rect(Activity *a, const void *rect) { (void)rect; screen_
 static void on_config(Activity *a) {
     __atomic_store_n(&density_dirty, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&text_dirty, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&locale_dirty, 1, __ATOMIC_RELEASE);
     screen_setup(a);
 }
 static void on_input_created(Activity *a, void *q) { (void)a; gate_in(); queue = q; gate_out(); }
@@ -439,31 +442,35 @@ int plat_density_dpi(void) {
     return dpi;
 }
 /* "pt-BR", "zh-TW": the language and the country the phone is set to ("en" alone if there is no country) */
-const char *plat_locale(void) {
+static const char *asset_locale(void) {
     static char code[8];
+    if (!activity) return 0;
     void *c = AConfiguration_new();
-    if (!c) return "en";
+    if (!c) return 0;
     AConfiguration_fromAssetManager(c, activity->assets);
     char l[3] = {0}, r[3] = {0};
     AConfiguration_getLanguage(c, l);
     AConfiguration_getCountry(c, r);
     AConfiguration_delete(c);
-    if (!(l[0] >= 'a' && l[0] <= 'z' && l[1] >= 'a' && l[1] <= 'z')) return "en";
+    if (!(l[0] >= 'a' && l[0] <= 'z' && l[1] >= 'a' && l[1] <= 'z')) return 0;
     code[0] = l[0]; code[1] = l[1]; code[2] = 0;
     if (r[0] >= 'A' && r[0] <= 'Z' && r[1] >= 'A' && r[1] <= 'Z') { code[2] = '-'; code[3] = r[0]; code[4] = r[1]; code[5] = 0; }
     return code;
 }
+const char *plat_locale(void) {
+    const char *code = asset_locale();
+    return code ? code : "en";
+}
 
 /* The NDK's two-byte fields cannot carry a script or a three-letter language.
  * Ask the activity's resources on demand, using this thread's own JNI table. */
-const char *plat_locale_tag(void) {
+static const char *resource_locale(void) {
     static char tag[128];
     void *env = 0;
-    if (!activity) return "en";
-    if (activity->sdk < 24 || !activity->vm ||
+    if (!activity || activity->sdk < 24 || !activity->vm ||
         JNI(activity->vm, 4, i32 (*)(void *, void **, void *))(activity->vm, &env, 0) != 0 || !env)
-        return plat_locale();
-    if (JNI(env, 19, i32 (*)(void *, i32))(env, 16) != 0) { j_failed(env); return plat_locale(); }
+        return 0;
+    if (JNI(env, 19, i32 (*)(void *, i32))(env, 16) != 0) { j_failed(env); return 0; }
     void *res = j_object(env, activity->object, "getResources", "()Landroid/content/res/Resources;");
     void *cfg = j_object(env, res, "getConfiguration", "()Landroid/content/res/Configuration;");
     void *list = j_object(env, cfg, "getLocales", "()Landroid/os/LocaleList;");
@@ -482,7 +489,18 @@ const char *plat_locale_tag(void) {
     }
     j_failed(env);
     JNI(env, 20, void *(*)(void *, void *))(env, 0);
-    return n >= 2 ? tag : plat_locale();
+    return n >= 2 ? tag : 0;
+}
+const char *plat_locale_tag(void) {
+    const char *tag = resource_locale();
+    return tag ? tag : plat_locale();
+}
+/* Consume before reading so a configuration change during JNI stays pending.
+ * A failed read must be distinguishable from a genuine switch to English. */
+const char *plat_poll_locale(int force) {
+    if (!activity || (!force && !__atomic_load_n(&locale_dirty, __ATOMIC_ACQUIRE))) return 0;
+    __atomic_exchange_n(&locale_dirty, 0, __ATOMIC_ACQ_REL);
+    return activity->sdk >= 24 ? resource_locale() : asset_locale();
 }
 
 /* A layout preference, never a multiplier for sp. Only the game thread reads
@@ -1018,6 +1036,7 @@ void ANativeActivity_onCreate(Activity *a, void *saved, usize saved_size) {
     cb->on_low_memory = on_nothing;
     __atomic_store_n(&density_dirty, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&text_dirty, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&locale_dirty, 1, __ATOMIC_RELEASE);
     if (activity) { activity = a; return; }                                 /* a second activity in a living process: the game goes on in it */
     activity = a;
     usize n = str_len(a->data_path);
