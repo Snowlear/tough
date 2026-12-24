@@ -10,8 +10,8 @@
  * The activity's callbacks arrive on the system's main thread; the game runs on a thread of its own. It
  * draws on the phone's GPU (gpu_gles.c: OpenGL ES 3.0 through EGL, both loaded at run time), and where there
  * is none to be had, with the CPU renderer straight into the window's buffer. Either way each game pixel is a
- * whole number of screen pixels, and the frame is kept clear of the notch: what is left over round it stays
- * black. EGL is the game thread's alone: the main thread only says that the window came or went, and the
+ * whole number of screen pixels, and the frame is kept clear of the notch (unless the game asks for all of the
+ * window: tough_under_cutout): what is left over round it stays black. EGL is the game thread's alone: the main thread only says that the window came or went, and the
  * game's thread makes or drops its surface at its next look (see "the window and the GPU" below).
  * When the program is put aside (home, a call) the game thread waits, the sound pauses, and the game is
  * told once it is back (tough_interrupted). When the activity is destroyed the process ends.
@@ -750,10 +750,13 @@ u32 *plat_resize_framebuffer(int w, int h) {
     return pixels;
 }
 
-/* the part of a w x h window clear of the notch */
+int tough_under_cutout;
+
+/* the part of a w x h window the frame may fill: clear of the notch, or all of it for a game that keeps clear itself */
 static void safe_rect(int w, int h, int *x, int *y, int *sw, int *sh) {
-    int l = (int)clamp64(inset_l, 0, w / 4), t = (int)clamp64(inset_t, 0, h / 4);
-    int r = (int)clamp64(inset_r, 0, w / 4), b = (int)clamp64(inset_b, 0, h / 4);
+    int in = !tough_under_cutout;
+    int l = in ? (int)clamp64(inset_l, 0, w / 4) : 0, t = in ? (int)clamp64(inset_t, 0, h / 4) : 0;
+    int r = in ? (int)clamp64(inset_r, 0, w / 4) : 0, b = in ? (int)clamp64(inset_b, 0, h / 4) : 0;
     *x = l;
     *y = t;
     *sw = w - l - r;
@@ -763,6 +766,14 @@ static void safe_rect(int w, int h, int *x, int *y, int *sw, int *sh) {
 void plat_view_size(int *w, int *h) {
     int x, y;
     safe_rect(win_w, win_h, &x, &y, w, h);
+}
+
+void plat_safe_insets(int *left, int *top, int *right, int *bottom) {
+    int on = tough_under_cutout;
+    *left = on ? (int)clamp64(inset_l, 0, win_w / 4) : 0;
+    *top = on ? (int)clamp64(inset_t, 0, win_h / 4) : 0;
+    *right = on ? (int)clamp64(inset_r, 0, win_w / 4) : 0;
+    *bottom = on ? (int)clamp64(inset_b, 0, win_h / 4) : 0;
 }
 
 void plat_fullscreen(int on) { (void)on; }                                  /* always */

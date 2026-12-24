@@ -56,6 +56,9 @@ const char *plat_locale_tag(void);                  /* Android app locale includ
 const char *plat_poll_locale(int force);             /* Game thread. New configuration or force, NULL on idle or failure. */
 #define TOUGH_PRIVATE_SCREEN 1
 void  plat_private_screen(int on);                   /* 1: kept out of the recent apps' picture, screenshots and unprotected displays. Game thread only. */
+#define TOUGH_SAFE_INSETS 1
+extern int tough_under_cutout;                       /* 1: the frame is the whole window, under the camera too (0: kept clear of it). Set it in tough_main. */
+void  plat_safe_insets(int *left, int *top, int *right, int *bottom);   /* the camera's strip at each side of that frame, in plat_view_size's pixels; all 0 while the frame is kept clear. Game thread only. */
 #endif
 void  plat_fullscreen(int on);
 int   plat_pump(void);                               /* process OS events; 0 = quit requested */

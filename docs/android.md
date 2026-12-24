@@ -200,8 +200,20 @@ game. (In Play Console the television form factor is switched on separately.)
   activity. A failed read keeps the last known value. This does not convert sp to pixels or expose
   game controls to a screen reader. See [Android font scaling](https://developer.android.com/about/versions/14/features#non-linear-font-scaling).
 - **The language** of the phone: `plat_language()`.
+- **Behind the camera**: `tough_under_cutout = 1` in `tough_main` gives the game the whole window, and
+  `plat_safe_insets` says which strips to keep words and buttons out of. Android 15 and newer lay the window
+  out there by themselves. For Android 9 to 14 put the engine's theme with one more line in the game's own
+  resources, `res/values-v28/edge.xml` (`shortEdges`), and from Android 11 `res/values-v30/edge.xml` (`always`):
+
+  ```xml
+  <resources><style name="Tough" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+      <item name="android:windowBackground">@android:color/black</item>
+      <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+  </style></resources>
+  ```
 - **The frame** is drawn by the phone's GPU (OpenGL ES 3.0 or newer), each game pixel a whole number of
-  screen pixels, clear of the notch. `tough_set_pixel_scale` chooses how fine. A phone without ES 3 is
+  screen pixels, clear of the notch (all of the screen, for a game that sets `tough_under_cutout`: below).
+  `tough_set_pixel_scale` chooses how fine. A phone without ES 3 is
   drawn by the CPU renderer as before; `tough_gpu_ready` says which, and `tough_gpu = 0` asks for the CPU.
 - **What the phone's GPU leaves out**: HDR and bloom (`tough_hdr`, `tough_bloom`: the light is clipped at
   white), the light grid (each mesh takes its nearest lights instead), and the sea's reflections of the
