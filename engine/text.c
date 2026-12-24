@@ -1054,21 +1054,28 @@ static void tx_cubic(f32 *acc, int w, int h, f32 x0, f32 y0, f32 ax, f32 ay, f32
 
 typedef struct { const Font *f; i32 key, gid; u8 kind; Image *img; i16 dx, dy; } TxGlyph;   /* kind: 0 plain, 1 outline, 2 shadow */
 static TxGlyph *tx_cache;
-static int tx_used;
+static int tx_used, tx_longest;
 
 /* glyph gid of style f at px pixels to the em, as a white image; dx, dy: where its top left goes from the pen
  * (on the baseline) */
 static TxGlyph *tx_get(Font *f, int gid, f32 px, int kind, f32 r) {
     if (!tx_cache) tx_cache = plat_alloc(sizeof(TxGlyph) * TX_CACHE);
     i32 key = (i32)(px * 4 + 0.5f) * 8 + kind;
-    u32 h = ((u32)gid * 2654435761u ^ (u32)key * 40503u ^ (u32)((usize)f >> 4) * 97u) & (TX_CACHE - 1);
-    for (int probe = 0; probe < 32; probe++, h = (h + 1) & (TX_CACHE - 1)) {
+    u32 hash = (u32)gid * 2654435761u ^ (u32)key * 40503u ^ (u32)((usize)f >> 4) * 97u;
+    /* A run of occupied slots must not hide a glyph in a half-empty cache.
+     * An odd stride visits every slot of this power-of-two table. Once full,
+     * even the longest successful lookup bounds the cost of a miss. */
+    u32 h = hash & (TX_CACHE - 1), stride = (hash >> 16) | 1u;
+    for (int probe = 0; ; probe++, h = (h + stride) & (TX_CACHE - 1)) {
         TxGlyph *g = &tx_cache[h];
         if (g->f == f && g->key == key && g->gid == gid) return g;
-        if (!g->f) break;
+        if (!g->f) {
+            if (probe > tx_longest) tx_longest = probe;
+            break;
+        }
+        if (tx_used == TX_CACHE && probe >= tx_longest) return 0;
     }
     TxGlyph *g = &tx_cache[h];
-    if (g->f) return 0;                                                          /* full here: not drawn */
     tx_used++;
     g->f = f; g->key = key; g->gid = gid; g->kind = (u8)kind; g->img = 0; g->dx = g->dy = 0;
     static TxPt pts[TX_MAXPTS];
