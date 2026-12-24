@@ -145,6 +145,7 @@ On the command line:
 | `--threads=N` | How many threads draw |
 | `--fps=N` | A frame limit |
 | `--cpu` | Start on the CPU renderer; `--gdi`: do not use the GPU at all |
+| `--lastframe=PATH` | Launcher preview. In draw, set `tough_private_frame` to 1 on private frames and 0 on public frames. The last public preview is kept. This does not protect OS screenshots or explicit test shots. |
 | `--shot` | Play 150 steps, save `tough_shot.bmp`, exit. For tests and pictures; also `--shotstep=N`, `--shots=K --shotgap=G`, `--shot --live` |
 | `--nosound` | Silent; `--wav=file.wav` writes the sound to a file instead |
 | `--guard` | Windows, for tests: memory that faults when it is touched after it was freed, or past its end |

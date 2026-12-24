@@ -828,6 +828,8 @@ void achievement_list(void);                         /* Play Games' own screen o
 /* ---------------------------------------------------------------- core (core.c) */
 extern int tough_fps;
 extern i64 tough_ticks;                              /* update steps since start */
+#define TOUGH_PRIVATE_FRAME 1
+extern int tough_private_frame;                     /* Set on draw: 1 skips this frame for --lastframe, including on exit. Default 0. */
 extern int tough_shot;                               /* --shot: deterministic run, saves tough_shot.bmp */
 extern int tough_esc_quits;                          /* 1 (default): Esc ends the run; 0: the game takes Esc (a pause menu) */
 extern int tough_gpu_key;                            /* 1 (default): G switches GPU / CPU; 0: the game takes G */

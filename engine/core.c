@@ -511,11 +511,12 @@ void tough_quit(void) { quit_asked = 1; }
  * each pixel the mean of up to 2 x 2 of those under it, a 24-bit BMP - written to PATH, so that a launcher can
  * show what was played last (a crash or a stop from outside still leaves one at most 10 s old). Nothing at all
  * when it is not asked for. */
+int tough_private_frame;
 static char lastframe[1024];
 static void lastframe_save(void) {
     static u8 *b;
     static usize cap;
-    if (!lastframe[0] || gfx_w <= 0 || gfx_h <= 0) return;
+    if (tough_private_frame || !lastframe[0] || gfx_w <= 0 || gfx_h <= 0) return;
     if (tough_gpu) gpu_readback(gfx_fb, gfx_w, gfx_h);
     int w = gfx_w < 960 ? gfx_w : 960, h = (int)max64((i64)gfx_h * w / gfx_w, 1);
     usize row = ((usize)w * 3 + 3) & ~(usize)3, size = 54 + row * (usize)h;
