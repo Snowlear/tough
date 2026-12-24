@@ -191,6 +191,11 @@ game. (In Play Console the television form factor is switched on separately.)
 - **Saves** go to the app's own folder: `plat_beside_exe("save.dat")` names a file there.
 - **Text**: Android has its own fonts under `/system/fonts`; Chinese, Japanese and Korean come from
   `NotoSansCJK-Regular.ttc` with `font_open_face` (see the [API tour](api.md#text)).
+- **Larger text** can be detected on the game thread with `plat_large_text()` under
+  `#ifdef TOUGH_LARGE_TEXT`. It returns 1 for an enlarged Android font preference and 0 by default.
+  Pick a roomier layout with it. The result is cached until a configuration change, resume or new
+  activity. A failed read keeps the last known value. This does not convert sp to pixels or expose
+  game controls to a screen reader. See [Android font scaling](https://developer.android.com/about/versions/14/features#non-linear-font-scaling).
 - **The language** of the phone: `plat_language()`.
 - **The frame** is drawn by the phone's GPU (OpenGL ES 3.0 or newer), each game pixel a whole number of
   screen pixels, clear of the notch. `tough_set_pixel_scale` chooses how fine. A phone without ES 3 is

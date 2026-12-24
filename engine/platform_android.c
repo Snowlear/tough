@@ -144,6 +144,7 @@ static int window_taken;
 static void *surf_window;                            /* the game thread's: the window its EGL surface is on */
 static volatile i32 resumed, focused;
 static volatile i32 density_dirty = 1;
+static volatile i32 text_dirty = 1;
 static volatile i32 inset_l, inset_t, inset_r, inset_b;   /* the notch's share of each side of the window, screen pixels */
 
 void plat_wait(volatile i32 *addr, i32 seen) { syscall(SYS_futex, addr, 128, seen, 0L, 0L, 0L); }   /* WAIT_PRIVATE */
@@ -215,7 +216,11 @@ static void screen_setup(Activity *a) {
 }
 
 /* ---------------------------------------------------------------- the activity's callbacks (main thread) */
-static void on_resume(Activity *a) { __atomic_store_n(&resumed, 1, __ATOMIC_RELEASE); screen_setup(a); }
+static void on_resume(Activity *a) {
+    __atomic_store_n(&text_dirty, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&resumed, 1, __ATOMIC_RELEASE);
+    screen_setup(a);
+}
 static void on_pause(Activity *a) { (void)a; __atomic_store_n(&resumed, 0, __ATOMIC_RELEASE); }
 static void on_focus(Activity *a, int has) {
     __atomic_store_n(&focused, has, __ATOMIC_RELEASE);
@@ -254,6 +259,7 @@ static void on_window_changed(Activity *a, void *w) { (void)w; screen_setup(a); 
 static void on_content_rect(Activity *a, const void *rect) { (void)rect; screen_setup(a); }
 static void on_config(Activity *a) {
     __atomic_store_n(&density_dirty, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&text_dirty, 1, __ATOMIC_RELEASE);
     screen_setup(a);
 }
 static void on_input_created(Activity *a, void *q) { (void)a; gate_in(); queue = q; gate_out(); }
@@ -477,6 +483,28 @@ const char *plat_locale_tag(void) {
     j_failed(env);
     JNI(env, 20, void *(*)(void *, void *))(env, 0);
     return n >= 2 ? tag : plat_locale();
+}
+
+/* A layout preference, never a multiplier for sp. Only the game thread reads
+ * the cached value. Consume the flag before JNI so a new change is not lost. */
+int plat_large_text(void) {
+    static int large;
+    if (!activity || !__atomic_load_n(&text_dirty, __ATOMIC_ACQUIRE)) return large;
+    __atomic_exchange_n(&text_dirty, 0, __ATOMIC_ACQ_REL);
+    void *env = 0;
+    if (!activity->vm || JNI(activity->vm, 4, i32 (*)(void *, void **, void *))(activity->vm, &env, 0) != 0 || !env)
+        return large;
+    if (JNI(env, 19, i32 (*)(void *, i32))(env, 8) != 0) { j_failed(env); return large; }
+    void *res = j_object(env, activity->object, "getResources", "()Landroid/content/res/Resources;");
+    void *cfg = j_object(env, res, "getConfiguration", "()Landroid/content/res/Configuration;");
+    void *cls = cfg ? JNI(env, 31, void *(*)(void *, void *))(env, cfg) : 0;
+    void *field = cls ? JNI(env, 94, void *(*)(void *, void *, const char *, const char *))(env, cls, "fontScale", "F") : 0;
+    if (!j_failed(env) && field) {
+        f32 value = JNI(env, 102, f32 (*)(void *, void *, void *))(env, cfg, field);
+        if (!j_failed(env) && value > 0 && __builtin_isfinite(value)) large = value > 1.0f;
+    }
+    JNI(env, 20, void *(*)(void *, void *))(env, 0);
+    return large;
 }
 
 const char *plat_language(void) {
@@ -986,6 +1014,7 @@ void ANativeActivity_onCreate(Activity *a, void *saved, usize saved_size) {
     cb->on_config = on_config;
     cb->on_low_memory = on_nothing;
     __atomic_store_n(&density_dirty, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&text_dirty, 1, __ATOMIC_RELEASE);
     if (activity) { activity = a; return; }                                 /* a second activity in a living process: the game goes on in it */
     activity = a;
     usize n = str_len(a->data_path);
