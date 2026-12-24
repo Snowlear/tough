@@ -352,6 +352,8 @@ int plat_open_url(const char *url) {
 }
 
 void plat_keep_awake(int on) { if (activity) ANativeActivity_setWindowFlags(activity, on ? 0x80 : 0, on ? 0 : 0x80); }
+/* FLAG_SECURE: what is on the screen stays out of the system's pictures of it and off displays that are not secure */
+void plat_private_screen(int on) { if (activity) ANativeActivity_setWindowFlags(activity, on ? 0x2000 : 0, on ? 0 : 0x2000); }
 void plat_vibrate(int ms, int strength) {
     if (ms <= 0 || tough_tv) return;
     if (!vib_state) vib_setup();

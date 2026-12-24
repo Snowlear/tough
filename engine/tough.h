@@ -54,6 +54,8 @@ int   plat_large_text(void);                         /* Larger Android text requ
 const char *plat_locale_tag(void);                  /* Android app locale including script. Game thread only. */
 #define TOUGH_POLL_LOCALE 1
 const char *plat_poll_locale(int force);             /* Game thread. New configuration or force, NULL on idle or failure. */
+#define TOUGH_PRIVATE_SCREEN 1
+void  plat_private_screen(int on);                   /* 1: kept out of the recent apps' picture, screenshots and unprotected displays. Game thread only. */
 #endif
 void  plat_fullscreen(int on);
 int   plat_pump(void);                               /* process OS events; 0 = quit requested */
