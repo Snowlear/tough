@@ -694,7 +694,10 @@ static int pos_apply(Sh *c, int t, const u8 *s, int i) {
         const u8 *ma = s + be16(s + 8), *ba = s + be16(s + 10);
         int j;
         if (t == 6) {
+            u16 kept = c->flag;                      /* a lookup that skips letters must still stop at one: the mark before is of the same letter */
+            c->flag &= (u16)~0xEu;
             j = sh_prev(c, i);
+            c->flag = kept;
             if (j < 0 || g[j].cls != 3) return -1;
         } else {
             for (j = i - 1; j >= 0 && (g[j].cls == 3 || g[j].ign); j--) {}
