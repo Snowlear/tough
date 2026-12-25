@@ -649,7 +649,7 @@ if [ "$want_aab" = 1 ]; then
     "$bt/aapt2" link --proto-format -o "$work/proto.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip" "${link_extra[@]}"
     rm -rf "$work/module"
     mkdir -p "$work/module/manifest"
-    (cd "$work/module" && unzip -q ../proto.apk && mv AndroidManifest.xml manifest/ && cp -R ../lib lib && cp -R ../dex dex && { [ -z "$play" ] || cp -R "$play/root" root; } && { [ ! -d ../assets ] || cp -R ../assets assets; } && rm -f ../base.zip && zip_add ../base.zip .)
+    (cd "$work/module" && { if command -v unzip >/dev/null; then unzip -q ../proto.apk; else jar --extract --file ../proto.apk; fi; } && mv AndroidManifest.xml manifest/ && cp -R ../lib lib && cp -R ../dex dex && { [ -z "$play" ] || cp -R "$play/root" root; } && { [ ! -d ../assets ] || cp -R ../assets assets; } && rm -f ../base.zip && zip_add ../base.zip .)
     rm -f "$dir/$name.aab"
     meta=()     # the shrunk names of Google's libraries, for Google Play's crash reports
     [ -n "$play" ] && meta=(--metadata-file="com.android.tools.build.obfuscation/proguard.map:$(native "$play/mapping.txt")")
