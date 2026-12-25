@@ -109,6 +109,7 @@ i32  AKeyEvent_getAction(const void *e);
 i32  AKeyEvent_getKeyCode(const void *e);
 i32  AKeyEvent_getRepeatCount(const void *e);
 i32  AMotionEvent_getAction(const void *e);
+i64  AMotionEvent_getEventTime(const void *e);          /* nanoseconds, CLOCK_MONOTONIC */
 sys_size AMotionEvent_getPointerCount(const void *e);
 i32  AMotionEvent_getPointerId(const void *e, sys_size i);
 f32  AMotionEvent_getX(const void *e, sys_size i);
@@ -918,6 +919,7 @@ static int handle_event(void *e) {
     if (type != 2) return 0;
     if (AInputEvent_getSource(e) & 0x10) { handle_stick(e); return 1; }     /* a joystick */
     if (!(AInputEvent_getSource(e) & 2)) return 0;                          /* motion of a pointer: fingers, a pen, a mouse */
+    tough_input_time = AMotionEvent_getEventTime(e) / 1000;
     int action = AMotionEvent_getAction(e), what = action & 0xFF, which = (action >> 8) & 0xFF;
     int n = (int)AMotionEvent_getPointerCount(e);
     if (what >= 7) {                                                        /* a mouse moving with no button down, its wheel */
@@ -969,6 +971,7 @@ static int pump_once(void) {
     while (queue && AInputQueue_getEvent(queue, &e) >= 0) {
         if (AInputQueue_preDispatchEvent(queue, e)) continue;               /* the keyboard on the screen took it */
         AInputQueue_finishEvent(queue, e, handle_event(e));
+        tough_input_time = 0;
     }
     if (tough_gpu_ready && surf_gen != window_gen) window_follow();
     int have = window != 0;

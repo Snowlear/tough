@@ -155,6 +155,8 @@ static int fps_cap(void) {
 /* Preserve turns and even a complete drag between two simulation steps.
  * The existing snapshot API is independent of cancellation and overflow. */
 static MouseSample samples[256];
+i64 tough_step_time, tough_input_time;
+int tough_steps_left;
 static int sample_count;
 void input_cancel_samples(void) { sample_count = -1; }
 int mouse_samples(const MouseSample **out) {
@@ -164,7 +166,7 @@ int mouse_samples(const MouseSample **out) {
 static void sample_drag(int hit) {
     if (sample_count < 0) return;
     if (sample_count == (int)(sizeof samples / sizeof *samples)) { input_cancel_samples(); return; }
-    samples[sample_count++] = (MouseSample){m_x, m_y, m_down, hit};
+    samples[sample_count++] = (MouseSample){m_x, m_y, m_down, hit, tough_input_time};
 }
 static void mouse_to(int x, int y) {
     int moved = m_x != x || m_y != y;
@@ -650,6 +652,8 @@ int tough_run(const char *title, int w, int h, tough_fn init, tough_fn update, t
         last = now;
         if (acc > 200000) acc = 200000;                  /* don't spiral after a long stall */
         while (acc >= TOUGH_STEP_US) {
+            tough_step_time = now - acc + TOUGH_STEP_US;
+            tough_steps_left = (int)(acc / TOUGH_STEP_US) - 1;
             update();
             if (tough_device) tough_mouse_look = 0;              /* a phone has no mouse to look round with */
             audio_step();                                        /* --wav=: the mix keeps step with the simulation */

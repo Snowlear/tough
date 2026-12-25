@@ -140,10 +140,17 @@ int  mouse_y(void);
 int  mouse_down(void);                               /* left button */
 int  mouse_hit(void);
 #define TOUGH_MOUSE_SAMPLES 1
-typedef struct { int x, y, down, hit; } MouseSample;
+typedef struct { int x, y, down, hit; i64 t; } MouseSample;   /* t: when it happened, on plat_now_us's clock; 0 where the system does not say (all but Android) */
 /* Primary drag events in order since the previous update. Borrowed until the end of the step.
  * -1: focus lost, gesture cancelled or buffer full; discard any unfinished stroke. */
 int  mouse_samples(const MouseSample **samples);
+/* A slow picture brings several update steps at once, and the first of them gets every touch since the last picture.
+ * A game that counts how long a touch was held can put each where it belongs: a sample with t > tough_step_time came
+ * during a later step, if tough_steps_left says one follows before the next picture. */
+#define TOUGH_SAMPLE_TIME 1
+extern i64 tough_step_time;                          /* the moment this update step ends at */
+extern int tough_steps_left;                         /* update steps that still follow this one before the next picture */
+extern i64 tough_input_time;                         /* platforms: the moment of the event being handed over, 0 unknown */
 int  mouse_right_down(void);
 int  mouse_right_hit(void);
 int  mouse_wheel(void);                              /* wheel notches since the last update step, + = away from you */
