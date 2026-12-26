@@ -11,7 +11,7 @@ enum { APK_INSTALL, APK_SAVE, APK_ONLY, APK_VERSION };
 static int versions_open;
 enum { USB_SCAN, APK_BUILD, USB_INSTALL, USB_CONFIRM, USB_REMOVE, USB_RETRY };
 static struct {
-    i64 success_until;
+    i64 success_until, read_started;
     Project *game;
     Proc *proc;
     int stage, count, first, next, failed, action, used, signature_error, removed_error;
@@ -105,6 +105,7 @@ static void usb_scan(void) {
     find_adb();
     mobile.count = mobile.first = mobile.used = 0;
     mobile.stage = USB_SCAN;
+    mobile.read_started = plat_now_us();
     const char *args[] = {mobile.adb, "devices", "-l", 0};
     mobile.proc = proc_start(args, mobile.game->dir);
     mobile.status = mobile.proc ? M("Scanning ADB…","ADB taranıyor…")
@@ -265,6 +266,7 @@ static void mobile_start(int action) {
 #endif
     if (action == APK_SAVE && !sys_pick_folder(M("Save APK to","APK kayıt klasörü"), mobile.folder, sizeof mobile.folder)) return;
     mobile.action = action;
+    if (action == APK_VERSION) mobile.read_started = plat_now_us();
 #if defined(__APPLE__)                               /* by the environment: a game's script may refuse the option */
     const char *probe = action == APK_VERSION ? "TOUGH_VERSION_ONLY=1" : 0;
 #else
@@ -387,11 +389,27 @@ static void replace_step(int stage) {
     if (!mobile.proc) finish_install(1);
 }
 
+/* Project scripts can prepare assets before reporting a version. A stalled
+ * reader must not block every later game. Never time out a build or install. */
+static int version_timeout(i64 elapsed) {
+    if (!batch.active && !versions_open) return 0;
+    if (mobile.stage == APK_BUILD) return mobile.action == APK_VERSION && elapsed >= 90000000;
+    return (mobile.stage == USB_SCAN || mobile.stage == BATCH_QUERY ||
+            mobile.stage == VERSION_LIST || mobile.stage == VERSION_INFO) && elapsed >= 30000000;
+}
+
 static void mobile_tick(void) {
     if (!mobile.proc) return;
     mobile_read();
     int code;
-    if (!proc_done(mobile.proc, &code)) return;
+    if (!proc_done(mobile.proc, &code)) {
+        if (!version_timeout(plat_now_us() - mobile.read_started)) return;
+        proc_stop(mobile.proc);
+        code = 1;
+        log_say(&mobile.game->log, K_FAIL, mobile.stage == APK_BUILD ?
+                M("Project version timed out: ","Proje sürümü zaman aşımı: ") :
+                M("ADB query timed out: ","ADB sorgusu zaman aşımı: "), mobile.game->name, 0);
+    }
     mobile_read();
     log_end_part(&mobile.game->log);
     proc_free(mobile.proc);

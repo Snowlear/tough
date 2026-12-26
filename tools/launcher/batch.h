@@ -78,7 +78,13 @@ static void batch_line(char *line) {
     } else if (mobile.stage == APK_BUILD && mobile.action == APK_VERSION && starts(line, "TOUGH_VERSION ")) {
         line += 14;
         batch_id(&line);
-    } else if (mobile.stage == BATCH_QUERY && starts(line, "package:")) {
+    } else if (mobile.stage == BATCH_QUERY) {
+        while (*line == ' ' || *line == '\t') line++;
+        if (starts(line,"Error") || starts(line,"adb:") || (!starts(line,"package:") && has(line,"Exception"))) {
+            batch.installed = -1;
+            return;
+        }
+        if (!starts(line,"package:") || batch.installed == -1) return;
         line += 8;
         if (!seq(usb_word(&line), mobile.package)) return;
         char *v = usb_word(&line);
@@ -114,6 +120,7 @@ static int batch_adb(int install) {
     plan.started = plat_now_us();
     plan.progress = 0;
     mobile.stage = install ? BATCH_INSTALL : BATCH_QUERY;
+    mobile.read_started = plan.started;
     mobile.used = batch.denied = batch.success = 0;
     batch.installed = -2; /* no exact package match */
     mobile.status = install ? M("Sending APK", "APK aktarılıyor") : M("Checking version", "Sürüm kontrol ediliyor");
@@ -205,6 +212,13 @@ static void batch_next_query(void) {
     batch_next_update();
 }
 
+static int batch_query_state(i64 installed, i64 local, int wanted) {
+    if (installed == -1) return FAILED;
+    if (installed >= local) return CURRENT;
+    if (installed < 0 && !wanted) return ABSENT;
+    return QUEUED;
+}
+
 static void batch_done(int code) {
     BatchGame *g = &plan.games[batch.project];
     mobile.line[mobile.used] = 0;
@@ -260,13 +274,16 @@ static void batch_done(int code) {
         batch_next_update();
         return;
     }
+    if (code) batch.installed = -1;
     g->installed[batch.device] = batch.installed;
-    if (code || batch.installed == -1) { *state = FAILED; batch.errors++; }
-    else if (batch.installed >= batch.local) { *state = CURRENT; batch.current++; }
-    else if (batch.installed < 0 && !g->wanted[batch.device]) *state = ABSENT;
-    else if (!plan.installing) *state = QUEUED;
-    else if (batch_adb(1)) return;
-    else { *state = FAILED; batch.errors++; }
+    *state = batch_query_state(batch.installed, batch.local, g->wanted[batch.device]);
+    if (*state == FAILED) batch.errors++;
+    else if (*state == CURRENT) batch.current++;
+    else if (*state == QUEUED && plan.installing) {
+        if (batch_adb(1)) return;
+        *state = FAILED;
+        batch.errors++;
+    }
     if (plan.installing) { batch_next_update(); return; }
     batch.project++;
     batch_next_query();
@@ -367,6 +384,7 @@ static void batch_ui(void) {
                 M("Skipped","Atlandı"),M("Failed","Hata")};
             const char *label = active ? mobile.status :
                 state == FAILED && g->known < 0 ? M("Version unreadable","Sürüm okunamadı") :
+                state == FAILED && g->installed[d] == -1 ? M("ADB read failed","ADB okuma hatası") :
                 state == FAILED && g->built < 0 ? M("Build failed","Derleme hatası") :
                 state == QUEUED && g->wanted[d] ? M("Will install","Yüklenecek") :
                 state == UPDATED && g->wanted[d] ? M("Installed","Yüklendi") :

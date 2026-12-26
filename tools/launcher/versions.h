@@ -3,7 +3,7 @@ enum { VERSION_LIST = BATCH_INSTALL + 1, VERSION_INFO };
 typedef struct {
     char id[256], local[128], remote[128];
     i64 local_code, remote_code;
-    int present;
+    int present, read_error;
 } VersionRow;
 static struct {
     VersionRow rows[MAXP*2];
@@ -57,9 +57,11 @@ static void versions_select(int device) {
     for (int i = 0; i < versions.count; i++) {
         VersionRow *r = &versions.rows[i];
         r->present = r->remote[0] = 0;
+        r->read_error = 0;
         r->remote_code = -1;
     }
     mobile.stage = VERSION_LIST;
+    mobile.read_started = plat_now_us();
     const char *args[] = {mobile.adb,"-s",mobile.devices[device].serial,"shell","cmd","package",
         "query-activities","--components","--user","current","-a","android.intent.action.MAIN",
         "-c","android.intent.category.LAUNCHER",0};
@@ -109,15 +111,24 @@ static void versions_done(int code) {
     if (mobile.stage == VERSION_LIST) {
         if (code || versions.failed) { versions.failed = 1; return; }
         versions.index = 0;
-    } else versions.index++;
+    } else {
+        VersionRow *r = &versions.rows[versions.index++];
+        if (code || r->remote_code < 0) {
+            r->read_error = 1;
+            r->remote_code = -1;
+            r->remote[0] = 0;
+        }
+    }
     mobile.stage = VERSION_INFO;
     for (; versions.index < versions.count; versions.index++) {
         VersionRow *r = &versions.rows[versions.index];
         if (!r->present) continue;
         const char *args[] = {mobile.adb,"-s",mobile.devices[versions.device].serial,
                               "shell","dumpsys","package",r->id,0};
+        mobile.read_started = plat_now_us();
         mobile.proc = proc_start(args,root);
         if (mobile.proc) return;
+        r->read_error = 1;
     }
 }
 
@@ -171,8 +182,10 @@ static void versions_ui(void) {
             version_cell(b,ry,c-b-R(6),r->local,r->local_code);
             const char *status = "—";
             u32 color = 0xA3B6CC;
-            if (!local) status = M("Device only","Yalnız cihazda");
-            else if (r->local_code < 0) status = busy ? "…" : M("Unknown","Bilinmiyor");
+            if (r->read_error) status = M("ADB read failed","ADB okuma hatası");
+            else if (!local) status = M("Device only","Yalnız cihazda");
+            else if (r->local_code < 0) status = mobile.stage == APK_BUILD && i >= versions.index ?
+                "…" : M("Version unreadable","Sürüm okunamadı");
             else if (!mobile.count || versions.failed) status = "—";
             else if (!r->present) status = mobile.stage == VERSION_LIST ? "…" : M("Not installed","Kurulu değil");
             else if (r->remote_code < 0) status = busy ? "…" : M("Unknown","Bilinmiyor");
