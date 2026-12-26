@@ -9,6 +9,8 @@ typedef struct Proc Proc;
 /* argv[0] is the program's full path; it runs in `cwd`, its standard output and errors both on one pipe,
  * in a process group of its own (stopping it stops what it started: the compiler under a build) */
 Proc *proc_start(const char *const *argv, const char *cwd);
+/* the same for work in the background: it gives way to whatever else wants the processor */
+Proc *proc_start_low(const char *const *argv, const char *cwd);
 int   proc_pid(const Proc *p);
 int   proc_read(Proc *p, char *buf, int cap);        /* what it wrote since the last call (0: nothing yet) */
 int   proc_done(Proc *p, int *code);                 /* 1 once it ended; code: its exit code, or -signal */

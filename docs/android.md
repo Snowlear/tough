@@ -47,6 +47,15 @@ On Windows the same from PowerShell:
 bash build.sh examples/bounce.c --target android --install
 ```
 
+### How long it takes
+
+The files are compiled at the same time, one on each processor thread (`TOUGH_JOBS=2` in the environment: two at
+a time). What was compiled is kept in the engine's `build/cache`, under a name made of the sources, the options
+and the compiler: the engine is compiled once for all games, and a game only when one of its source files changed.
+A folder of the cache that no build used for two weeks is deleted. Deleting the whole cache is always safe;
+`TOUGH_CACHE=/some/folder` puts it elsewhere and `TOUGH_CACHE=none` builds without it. The APK is put in its place
+only when it is whole: a build that fails or is stopped leaves the last one as it was.
+
 ## A real game: name, id, icon, files
 
 ```bash

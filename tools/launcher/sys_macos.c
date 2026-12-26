@@ -13,6 +13,7 @@ int   mkdir(const char *path, unsigned short mode);
 int   kill(int pid, int sig);
 int   waitpid(int pid, int *status, int options);
 int   usleep(u32 us);
+int   setpriority(int which, u32 who, int priority);
 char *getenv(const char *name);
 char ***_NSGetEnviron(void);
 int   _NSGetExecutablePath(char *buf, u32 *size);
@@ -93,6 +94,12 @@ Proc *proc_start(const char *const *argv, const char *cwd) {
     Proc *p = plat_alloc(sizeof *p);
     p->pid = pid;
     p->fd = fd;
+    return p;
+}
+
+Proc *proc_start_low(const char *const *argv, const char *cwd) {
+    Proc *p = proc_start(argv, cwd);
+    if (p) setpriority(0, (u32)p->pid, 10);          /* PRIO_PROCESS; what it starts inherits it */
     return p;
 }
 

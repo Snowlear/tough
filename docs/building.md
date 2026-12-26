@@ -182,6 +182,12 @@ ready devices. Click individual rows or use **All**, **None** and **Invert**. **
 `build.sh --target android` (or `build.sh android` when documented by the script). For examples
 and projects without a build script it uses the engine's build script. The log shows compiler errors.
 
+The build runs in the background, at a lower priority: the button shows how far it is, the status bar lists all
+that are under way, and everything else goes on (play, build another game, start the next APK). Up to four APKs
+(a third of the processor's threads) are built at the same time, the rest wait their turn; **Stop** ends the
+selected game's. Two builds of one game share its `build/` folder, so **Build** and **Play** pressed during its
+Android build start right after it. An install can be left to go on with **Continue in background**.
+
 On macOS, installing and downloading also rebuild the APK. On Windows they use the existing file.
 Click **Build APK** after changing the game. If the file is missing, the launcher shows the expected
 path and checks standard locations for Git Bash, the JDK, Android SDK Platform, Build-Tools and NDK.
@@ -190,7 +196,10 @@ A prebuilt APK does not require those build tools.
 **Update ADB games** asks the phones first. It reads each listed game's package and version code from its
 build script (nothing is compiled; engine examples are left out) and looks them up for the active Android
 user on every online ADB device, including wireless devices and emulators. Only a game whose exact package
-is there with a lower `versionCode` is built, once, and updated in place. The same or a newer version
+is there with a lower `versionCode` is built, once, and updated in place. The projects are read together, several
+games are built at once, and each phone gets a game as soon as its APK is ready, while the others are still being
+built. **Continue in background** (or Esc) gives the window back; the button in the top bar shows how far the
+update is and opens its list again. **Cancel** ends it. The same or a newer version
 is neither built nor installed: increment the version code to distribute a new build. A game that is not on
 the device says so, with an **Install** button beside it that builds and installs that game there. The batch
 never uninstalls apps or clears data. Its toast counts updates, current or newer installs, missing games,

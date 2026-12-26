@@ -56,7 +56,7 @@ IMPORT WH   WINAPI SetClipboardData(u32 format, WH data);
 IMPORT i32  WINAPI CloseClipboard(void);
 
 enum { CP_UTF8_ = 65001, HANDLE_FLAG_INHERIT_ = 1, STARTF_USESTDHANDLES_ = 0x100, CREATE_SUSPENDED_ = 4,
-       CREATE_NEW_CONSOLE_ = 0x10, CREATE_NO_WINDOW_ = 0x08000000, DETACHED_PROCESS_ = 8, GENERIC_RW_ = 0xC0000000u,
+       CREATE_NEW_CONSOLE_ = 0x10, BELOW_NORMAL_PRIORITY_ = 0x4000, CREATE_NO_WINDOW_ = 0x08000000, DETACHED_PROCESS_ = 8, GENERIC_RW_ = 0xC0000000u,
        OPEN_EXISTING_ = 3, FILE_ATTRIBUTE_DIRECTORY_ = 0x10, INVALID_ATTRS_ = 0xFFFFFFFFu, WAIT_OBJECT_0_ = 0,
        CF_UNICODETEXT_ = 13, GMEM_MOVEABLE_ = 2, BIF_RETURNONLYFSDIRS_ = 1, BIF_NEWDIALOGSTYLE_ = 0x40 };
 #define INVALID_WH ((WH)(i64)-1)
@@ -156,10 +156,10 @@ static int start(const char *const *argv, const char *cwd, WH *out, u32 flags, P
     return 1;
 }
 
-Proc *proc_start(const char *const *argv, const char *cwd) {
+static Proc *proc_begin(const char *const *argv, const char *cwd, u32 flags) {
     ProcInfo pi;
     WH out = 0, job = 0;
-    if (!start(argv, cwd, &out, CREATE_NO_WINDOW_, &pi, &job)) return 0;
+    if (!start(argv, cwd, &out, CREATE_NO_WINDOW_ | flags, &pi, &job)) return 0;
     Proc *p = plat_alloc(sizeof *p);
     p->process = pi.process;
     p->job = job;
@@ -167,6 +167,9 @@ Proc *proc_start(const char *const *argv, const char *cwd) {
     p->pid = pi.pid;
     return p;
 }
+
+Proc *proc_start(const char *const *argv, const char *cwd) { return proc_begin(argv, cwd, 0); }
+Proc *proc_start_low(const char *const *argv, const char *cwd) { return proc_begin(argv, cwd, BELOW_NORMAL_PRIORITY_); }   /* what it starts, too */
 
 int proc_pid(const Proc *p) { return p ? (int)p->pid : 0; }
 

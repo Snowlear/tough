@@ -264,8 +264,10 @@ Sizes are in points. `R(v)` turns points into pixels by the screen's scale.
 
 - **Top bar**, 48 pt:
   - the logo, then "Tough Launcher" at 15 pt bold, then the engine's path at 12 pt
-  - Refresh on the right, 28 pt high
-- **Status bar**, 28 pt: a coloured dot, the state at 12 pt, the keys' help on the right at 11.5 pt.
+  - Refresh on the right, 28 pt high; before it the ADB update's button, which says how far it is while it
+    goes on behind the window ("ADB update 69%"), then "ADB results"
+- **Status bar**, 28 pt: a coloured dot, the state at 12 pt, the keys' help on the right at 11.5 pt
+  when there is room. Work in the background follows the state: "APK: orbit-kite 45%, kingquiz 12% +2 waiting".
 - **Sidebar.** Its width is `min(250 pt, 36% of the window)`.
   - section heads at 11 pt bold
   - an example's row 30 pt high at 13.5 pt; a game's row 50 pt high: its icon 36 x 36 pt, corners

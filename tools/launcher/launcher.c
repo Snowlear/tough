@@ -12,7 +12,8 @@
  * A game with a build script of its own (build.sh; on Windows build.ps1) is built with it, and what it made in
  * its build/<target>/ (the newest program there) is run; any other with the engine's build.sh (build.ps1)
  * into the game's own build/ folder. Either runs from the game's folder, so its files (assets/...) are found;
- * Run builds first when the program is older than the sources. Settings: sys_config_dir() - on macOS
+ * Run builds first when the program is older than the sources. Android work goes on in the background (jobs.h, the
+ * ADB update in batch.h; async_test.c tries both with phones that are not there). Settings: sys_config_dir() - on macOS
  * ~/Library/Application Support/Tough Launcher, on Windows %APPDATA%\Tough Launcher - in launcher.txt. */
 #include "tough.h"
 #include "sys.h"
@@ -154,6 +155,16 @@ typedef struct {
     int scroll;                                      /* lines up from the end; 0: following it */
 } Log;
 
+/* its Android work, a program each (jobs.h): the version read from its build script, its APK built */
+enum { JOB_VERSION, JOB_APK, JOB_KINDS };
+enum { JOB_NONE, JOB_QUEUED, JOB_RUNNING, JOB_OK, JOB_FAILED, JOB_STOPPED };
+typedef struct {
+    Proc *proc;
+    int state, progress, used, batch;                /* batch: the ADB update asked for it, and may stop it */
+    i64 started, code;                               /* code: Android's version code, -1 before it is known */
+    char detail[128], id[256], version[128], line[2048];
+} Job;
+
 typedef struct {
     char name[128], dir[1024], src[1024], out[1024];  /* dir: where it runs; out: its build folder */
     char own[1024];                                  /* its own build script, if it has one */
@@ -168,6 +179,7 @@ typedef struct {
     i64 pic_t, played, play_secs, build_secs;        /* the frame's time; when last played, for how long; a build's length */
     int fresh, show_log;                             /* its program is there and newer than its sources; the log shown */
     int example, added, last, built, errors, warnings;
+    Job job[JOB_KINDS];
     Log log;
 } Project;
 
@@ -409,6 +421,8 @@ static void load_config(char *engine, usize cap) {
     plat_free(t, size + 1);
 }
 
+static int project_held(const Project *p);
+
 /* the scan keeps the projects it already had (their logs, a build going on) */
 static Project *old[MAXP];
 static int nold;
@@ -564,7 +578,7 @@ static void scan(void) {
         sort(list + nexamples, nlist - nexamples);
     }
     for (int i = 0; i < nold; i++)                   /* gone from the list: freed, unless still busy */
-        if (old[i] && old[i] != build_of && old[i] != run_of) {
+        if (old[i] && !project_held(old[i])) {
             if (old[i] == pick_of) pick_of = 0;      /* its device list's answer goes nowhere */
             log_free(&old[i]->log);
             image_free(old[i]->pic); image_free(old[i]->shown);
@@ -641,6 +655,8 @@ static const char *shown(const char *path) {        /* a path, shorter: from the
 }
 
 static void start_run_as(Project *p, const char *dev);
+static void start_build_for(Project *p, int then_run, int x64, const char *dev);
+static void seconds(char *d, usize cap, i64 us);
 static void pump(Proc **pp, Project *p, int is_build);
 
 /* the newest of the main file's folder's .c and .h files and the build script */
@@ -661,6 +677,8 @@ static int stale(const Project *p, const char *exe) {
     return sys_mtime(exe) < src_t;
 }
 
+#include "jobs.h"
+
 static void stop_running(void) {                     /* the program that runs: ended, and its end told */
     if (!run_p) return;
     run_stopping = 1;
@@ -673,6 +691,14 @@ static void stop_running(void) {                     /* the program that runs: e
 static char after_dev[96];
 static void start_build_for(Project *p, int then_run, int x64, const char *dev) {
     if (build_p) { say(W_(T_BUSY)); return; }
+    if (job_running(p)) {                            /* its Android build uses the same folder: right after it */
+        later.p = p;
+        later.run = then_run;
+        later.x64 = x64;
+        scpy(later.dev, sizeof later.dev, dev);
+        say(M("Starts as soon as this game's Android build ends", "Bu oyunun Android derlemesi bitince başlayacak"));
+        return;
+    }
     if (run_p && run_of == p) stop_running();      /* its program is about to be replaced */
     char script[1100];
     if (p->own[0]) {                                 /* its own script, with what it says it takes */
@@ -778,7 +804,10 @@ static void start_run(Project *p) { start_run_as(p, ""); }
 
 static void stop(Project *p) {
     if (run_p && (!p || run_of == p)) { run_stopping = 1; proc_stop(run_p); return; }
-    if (build_p && (!p || build_of == p)) { build_stopping = 1; run_after = 0; proc_stop(build_p); }
+    if (build_p && (!p || build_of == p)) { build_stopping = 1; run_after = 0; proc_stop(build_p); return; }
+    if (later.p && (!p || later.p == p)) { later.p = 0; return; }
+    if (!p && sel >= 0 && sel < nproj && !proj[sel]->job[JOB_APK].batch) p = proj[sel];   /* Esc: not what the ADB update builds */
+    if (p) job_stop(p, JOB_APK);
 }
 
 static void seconds(char *d, usize cap, i64 us) {
@@ -1127,7 +1156,7 @@ static i64 last_click_t;
 static int hit_n, hit_y0[512], hit_y1[512], hit_i[512];   /* the log's lines as last drawn */
 
 static u32 dot_color(const Project *p) {
-    if (p == build_of) return (plat_now_us() / 400000) & 1 ? 0xE3B341 : 0x9A7A2A;
+    if (p == build_of || p->job[JOB_APK].state == JOB_RUNNING) return (plat_now_us() / 400000) & 1 ? 0xE3B341 : 0x9A7A2A;
     if (p == run_of) return 0x4CC38A;
     if (p->last == 2) return 0xFF7B72;
     return 0;
@@ -1595,27 +1624,27 @@ static void main_panel(int x, int y, int w, int h) {
     Project *p = proj[sel];
     int pad = R(22);
     int cx = x + pad, cw = w - 2 * pad;
-    int mw = bw(MOBILE_TITLE, 3), aw = bw(APK_LABEL, 0);
+    int apk_on = job_active(p, JOB_APK);
+    char apk_label[96];
+    scpy(apk_label, sizeof apk_label, APK_LABEL);
+    if (apk_on) job_text(apk_label, sizeof apk_label, p);
+    int mw = bw(MOBILE_TITLE, 3), aw = (int)max64(bw(APK_LABEL, 0), bw(apk_label, 0));
     int head = cw - mw - aw - R(24);
     if (drawing) {
         int e = text(ui_bold, 21, cx, y + R(14), R(30), fit(ui_bold, 21, p->name, max64(R(40), head - (head > R(220) && !p->built ? R(116) : 0))), 0xFFFFFF);
         if (!p->built && head > R(220)) text(ui_font, 12, e + R(12), y + R(16), R(30), W_(T_NOT_BUILT), 0x7D8697);
         text(ui_font, 12, cx, y + R(44), R(18), fit(ui_font, 12, shown(p->src), cw), 0x7D8697);
     }
-    if (button(cx + cw - mw - aw - R(8), y + R(12), aw, R(30), APK_LABEL, B_PLAIN, !build_p && !pick_p, 0)) {
-        mobile.game = p;
-        mobile.count = mobile.first = 0;
-        mobile.stage = APK_BUILD;
-        mobile_start(APK_ONLY);
-        return;
-    }
-    if (button(cx + cw - mw, y + R(12), mw, R(30), MOBILE_TITLE, B_PLAIN, !build_p && !pick_p, 3)) {
-        mobile.game = p;
-        usb_scan();
+    if (button(cx + cw - mw - aw - R(8), y + R(12), aw, R(30), apk_label, apk_on ? B_ON : B_PLAIN, 1, 0) && !apk_on)
+        job_add(p, JOB_APK);                         /* in the background: the rest of the window goes on */
+    if (button(cx + cw - mw, y + R(12), mw, R(30), MOBILE_TITLE, mobile.game ? B_ON : B_PLAIN, 1, 3)) {
+        if (batch.active) batch.open = 1;            /* the phones are busy with the update: its list */
+        else if (mobile.game) mobile.hidden = 0;     /* the install that goes on behind the window */
+        else { mobile.game = p; usb_scan(); }
         return;
     }
     int by = y + R(76), bh = R(34), bx = cx;
-    int busy_build = build_p != 0, mine = build_of == p || run_of == p;
+    int busy_build = build_p != 0, mine = build_of == p || run_of == p || later.p == p || apk_on;
     const char *l;
     l = W_(p->fresh ? T_PLAY : T_BUILD_PLAY);        /* what Enter does: play, building first if it must */
     if (button(bx, by, bw(l, 1), bh, l, B_PRIMARY, !busy_build, 1)) start_run(p);
@@ -1665,7 +1694,7 @@ static void main_panel(int x, int y, int w, int h) {
             if (i == 1) copy_log(&p->log);
             if (i == 2) sys_terminal(p->dir);
             if (i == 3) { char exe[1200]; exe_of(p, exe, sizeof exe); sys_reveal(sys_exists(exe) ? exe : p->src); }
-            if (i == 4) { if (run_of != p && build_of != p) { remove_added(p); return; } }
+            if (i == 4) { if (!project_held(p)) { remove_added(p); return; } }
         }
         tx -= R(6);
     }
@@ -1753,14 +1782,20 @@ static void top_bar(int w, int h) {
     }
     const char *l = W_(T_REFRESH);
     int wdt = tw(ui_font, 13, l) + R(24);
-    const char *update = M("Update ADB games", "ADB oyunlarını güncelle");
+    char update[96];                                 /* while it goes on: how far; then what came of it */
+    scpy(update, sizeof update, batch.active ? M("ADB update ", "ADB güncelleme ") : batch.review ?
+         M("ADB results", "ADB sonuçları") : M("Update ADB games", "ADB oyunlarını güncelle"));
+    if (batch.active) { scat(update, sizeof update, str_int(batch_total())); scat(update, sizeof update, "%"); }
     int uw = bw(update, 0);
     const char *versions = M("Versions","Sürümler");
     int vw = bw(versions,0);
     if (button(w-wdt-uw-vw-R(30), (h-R(28))/2, vw, R(28), versions, B_PLAIN,
-               nproj && !build_p && !pick_p, 0)) versions_start();
+               nproj && !mobile.game, 0)) versions_start();
     if (button(w - wdt - uw - R(22), (h - R(28))/2, uw, R(28), update, B_PRIMARY,
-               nproj > nexamples && !build_p && !pick_p && !run_p, 0)) batch_start();
+               batch.active || batch.review || (nproj > nexamples && !mobile.game), 0)) {
+        if (batch.active || batch.review) batch.open = 1;
+        else batch_start();
+    }
     if (button(w - wdt - R(14), (h - R(28)) / 2, wdt, R(28), l, B_PLAIN, 1, 0)) scan();
 }
 
@@ -1783,6 +1818,14 @@ static void status_bar(int y, int w, int h) {
         scat(s, sizeof s, " · pid "); scat(s, sizeof s, str_int(proc_pid(run_p)));
         dc = 0x4CC38A;
     }
+    if (msg_until <= now) {                          /* the work in the background, after what is in front */
+        char b[256];
+        background_text(b, sizeof b);
+        if (b[0]) {
+            if (s[0]) scat(s, sizeof s, "   ·   "); else dc = 0xE3B341;
+            scat(s, sizeof s, b);
+        }
+    }
     if (!s[0]) scpy(s, sizeof s, W_(T_READY));
     int x = R(14);
     if (dc) { gfx_circle(x + R(4), y + h / 2, R(4), dc); x += R(16); }
@@ -1794,7 +1837,7 @@ static void status_bar(int y, int w, int h) {
     }
     const char *k = W_(T_KEYS);
     int kw = tw(ui_font, 11.5f, k);
-    if (kw < w / 2) text(ui_font, 11.5f, w - kw - R(14), y, h, k, 0x5D6575);
+    if (kw < w / 2 && e + kw + R(30) < w) text(ui_font, 11.5f, w - kw - R(14), y, h, k, 0x5D6575);
 }
 
 static void no_engine(int w, int h) {
@@ -1817,7 +1860,7 @@ static void no_engine(int w, int h) {
 static void ui(void) {
     int w = gfx_w, h = gfx_h;
     if (!drawing) npanes = 0;                        /* laid out again in this pass */
-    if (mobile.game) { mobile_ui(); return; }
+    if (mobile_open()) { mobile_ui(); return; }
     if (!root[0]) { no_engine(w, h); return; }
     int top = R(48), stat = R(28), side = (int)min64(R(250), w * 36 / 100);
     if (drawing) backdrop_draw();
@@ -1900,16 +1943,18 @@ static void update(void) {
     if (build_p) pump(&build_p, build_of, 1);
     if (run_p) pump(&run_p, run_of, 0);
     pick_check();
-    int dialog = mobile.game != 0;
+    int dialog = mobile_open();
+    jobs_tick();
     mobile_tick();
-    if (dialog && !mobile.game) return;
+    batch_tick();
+    if (dialog && !mobile_open()) return;
     mx = mouse_x();
     my = mouse_y();
     clicked = mouse_hit();
     wheel = mouse_wheel();
     drawing = 0;
     ui();
-    if (dialog || mobile.game) return;
+    if (dialog || mobile_open()) return;
     if (!root[0] || sel < 0 || sel >= nproj) return;
     Project *p = proj[sel];
     if (key_hit(KEY_UP) && sel > 0) { sel--; save_config(); }
@@ -2157,6 +2202,8 @@ int tough_main(void) {
     if (plat_has_arg("--pick-device")) return tough_run("Tough Launcher", 880, 600, pick_init, pick_update, pick_draw);
     int r = tough_run("Tough Launcher", 600, 390, init, update, draw);
     if (mobile.proc) proc_stop(mobile.proc);
+    batch_stop();
+    jobs_stop_all();
     if (run_p) proc_stop(run_p);                     /* nothing of ours left behind */
     if (build_p) proc_stop(build_p);
     if (pick_p) proc_stop(pick_p);

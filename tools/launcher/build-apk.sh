@@ -18,6 +18,8 @@ done
 args=(--apk --out "$out" --name "$name")
 # Asked through the environment: a game's own script may refuse an option it does not know.
 if [ "${6:-}" = --tough-version ]; then export TOUGH_VERSION_ONLY=1; else unset TOUGH_VERSION_ONLY; fi
+# The cores this build may use, when the launcher builds more than one game.
+if [ -n "${7:-}" ]; then export TOUGH_JOBS="$7"; fi
 # A project may call PowerShell 7; without it, Windows' own PowerShell runs the script.
 if ! command -v pwsh >/dev/null 2>&1; then
     pwsh() { powershell.exe -ExecutionPolicy Bypass "$@"; }

@@ -1,5 +1,5 @@
 /* Read the project's Android arguments and inspect the selected user's launcher activities. */
-enum { VERSION_LIST = BATCH_INSTALL + 1, VERSION_INFO };
+enum { VERSION_LIST = USB_RETRY + 1, VERSION_INFO };
 typedef struct {
     char id[256], local[128], remote[128];
     i64 local_code, remote_code;
@@ -7,7 +7,7 @@ typedef struct {
 } VersionRow;
 static struct {
     VersionRow rows[MAXP*2];
-    int count, index, device, first, failed, overflow;
+    int count, index, device, first, failed, overflow, reading;   /* reading: the projects' own versions */
 } versions;
 
 static void versions_line(char *line) {
@@ -35,17 +35,12 @@ static void versions_line(char *line) {
         return;
     }
     VersionRow *r = &versions.rows[versions.index];
-    if (mobile.stage == APK_BUILD && starts(line,"TOUGH_VERSION ")) {
-        line += 14;
-        scpy(r->id,sizeof r->id,usb_word(&line));
-        r->local_code = batch_version(usb_word(&line));
-        scpy(r->local,sizeof r->local,line);
-    } else if (mobile.stage == VERSION_INFO) {
+    if (mobile.stage == VERSION_INFO) {
         if (starts(line,"versionName=") && !r->remote[0] && !seq(line+12,"null"))
             scpy(r->remote,sizeof r->remote,line+12);
         if (starts(line,"versionCode=") && r->remote_code < 0) {
             line += 12;
-            r->remote_code = batch_version(usb_word(&line));
+            r->remote_code = whole_number(next_word(&line));
         }
     }
 }
@@ -67,12 +62,21 @@ static void versions_select(int device) {
     if (!mobile.proc) versions.failed = 1;
 }
 
-static void versions_local(void) {
-    for (; versions.index < versions.count; versions.index++) {
-        mobile.game = proj[nexamples+versions.index];
-        mobile_start(APK_VERSION);
-        if (mobile.proc) return;
+/* every project read at the same time (jobs.h); one whose APK is being built is not waited for if it is known */
+static void versions_tick(void) {
+    if (!versions.reading) return;
+    int left = 0;
+    for (int i = 0; i < nproj-nexamples; i++) {
+        const Job *j = &proj[nexamples+i]->job[JOB_VERSION];
+        VersionRow *r = &versions.rows[i];
+        if (job_active(proj[nexamples+i],JOB_VERSION)) { left++; continue; }
+        if (j->state != JOB_OK || r->local_code >= 0) continue;
+        scpy(r->id,sizeof r->id,j->id);
+        scpy(r->local,sizeof r->local,j->version);
+        r->local_code = j->code;
     }
+    if (left) return;
+    versions.reading = 0;
     usb_scan();
     if (!mobile.proc) versions.failed = 1;
 }
@@ -85,7 +89,11 @@ static void versions_start(void) {
     versions.count = nproj-nexamples;
     for (int i = 0; i < versions.count; i++)
         versions.rows[i] = (VersionRow){.local_code=-1,.remote_code=-1};
-    versions_local();
+    for (int i = 0; i < versions.count; i++) {
+        Project *p = proj[nexamples+i];
+        if (p->job[JOB_VERSION].state != JOB_OK || p->job[JOB_APK].state != JOB_RUNNING) job_add(p,JOB_VERSION);
+    }
+    versions.reading = 1;
 }
 
 static void versions_done(int code) {
@@ -94,12 +102,6 @@ static void versions_done(int code) {
         if (mobile.stage == USB_SCAN) usb_device(mobile.line);
         else versions_line(mobile.line);
         mobile.used = 0;
-    }
-    if (mobile.stage == APK_BUILD) {
-        if (code) versions.rows[versions.index] = (VersionRow){.local_code=-1,.remote_code=-1};
-        versions.index++;
-        versions_local();
-        return;
     }
     if (mobile.stage == USB_SCAN) {
         if (code) { versions.failed = 1; mobile.count = 0; }
@@ -135,7 +137,7 @@ static void versions_ui(void) {
     int w = min64(gfx_w-R(20),R(860)), h = min64(gfx_h-R(20),R(540));
     int x = (gfx_w-w)/2, y = (gfx_h-h)/2, left = x+R(20), width = w-R(40);
     int bottom = y+h-R(50), top = y+R(136), step = R(58);
-    int rows = max64(0,(bottom-top)/step), busy = mobile.proc != 0;
+    int rows = max64(0,(bottom-top)/step), busy = mobile.proc != 0 || versions.reading;
     int a = left+width*36/100, b = left+width*57/100, c = left+width*79/100;
     if (!drawing) versions.first = max64(0,min64(versions.count-rows,versions.first-wheel));
     if (drawing) {
@@ -146,9 +148,8 @@ static void versions_ui(void) {
         if (mobile.count) {
             UsbDevice *d = &mobile.devices[versions.device];
             scpy(title,sizeof title,d->model); scat(title,sizeof title,"   "); scat(title,sizeof title,d->serial);
-        } else if (busy && mobile.stage == APK_BUILD) {
-            scpy(title,sizeof title,M("Reading project · ","Proje okunuyor · "));
-            scat(title,sizeof title,mobile.game->name);
+        } else if (versions.reading) {
+            scpy(title,sizeof title,M("Reading the projects…","Projeler okunuyor…"));
         } else scpy(title,sizeof title,busy ? M("Scanning ADB…","ADB taranıyor…") :
                          M("No authorized device","Yetkili cihaz bağlı değil"));
         if (versions.failed) scat(title,sizeof title,M(" · ADB error"," · ADB hatası"));
@@ -195,7 +196,7 @@ static void versions_ui(void) {
     if (button(left+width-bw(close,0),bottom,bw(close,0),R(32),close,B_PLAIN,1,0) ||
         (!drawing && key_hit(KEY_ESC))) {
         if (mobile.proc) { proc_stop(mobile.proc); proc_free(mobile.proc); mobile.proc = 0; }
-        versions_open = 0;
+        versions_open = versions.reading = 0;
         mobile.game = 0;
     }
 }

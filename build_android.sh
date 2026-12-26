@@ -164,6 +164,8 @@ java_home="$JAVA_HOME"
 [ -x "$java_home/bin/java" ] || { echo "no JDK: install one and set JAVA_HOME" >&2; exit 1; }
 export JAVA_HOME="$java_home" PATH="$java_home/bin:$PATH"
 
+quick=(-XX:TieredStopAtLevel=1 -XX:+UseSerialGC)     # for Java programs that run a moment: less time spent on starting
+
 # zip_add [-0] ARCHIVE FILES...: put files (folders whole) into an archive, made if it is not there; -0 stores
 # them as they are. Where there is no zip program (Git's bash on Windows) the JDK's jar does the same.
 zip_add() {
@@ -174,17 +176,27 @@ zip_add() {
         if [ -n "$store" ]; then zip -q -r -0 "$ar" "$@"; else zip -q -r "$ar" "$@"; fi
     else
         mode=--update; [ -f "$ar" ] || mode=--create
-        jar $mode --file "$ar" --no-manifest ${store:+--no-compress} "$@"
+        jar "${quick[@]/#/-J}" $mode --file "$ar" --no-manifest ${store:+--no-compress} "$@"
     fi
 }
 
 # ---------------------------------------------------------------- the game: one library for each CPU
 rm -rf "$work"
 mkdir -p "$work/res/values"
+# Everything is compiled at the same time, on as many cores as there are ($TOUGH_JOBS: fewer), one file a job. The
+# engine's own files give the same objects for every game, so they are kept in build/cache ($TOUGH_CACHE: another
+# folder, or none) under a name made of all that goes into them: a second build compiles only the game, if that.
 units=(store store_play ads ads_admob net net_android lan_android textin_android cloud cloud_play)
-abi_count=$(echo "$abis" | tr ',' ' ' | wc -w)
-# Per ABI: objects, archive, shared library and stripped copy. Six packaging milestones.
-total_jobs=$((abi_count * (${#units[@]} + 3) + 6))
+core=(base core gfx g3d phys text audio intro platform_android gpu_gles)
+abi_list=($(echo "$abis" | tr ',' ' '))
+jobs="${TOUGH_JOBS:-}"
+case "$jobs" in ''|0|*[!0-9]*) jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)" ;; esac
+hash_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+cache="${TOUGH_CACHE:-$root/build/cache}"
+if [ "$cache" = none ] || ! mkdir -p "$cache" 2>/dev/null; then cache="$work/cache"; mkdir -p "$cache"; fi
+
+# Per ABI: the objects not in the cache, the game, and the library. Six packaging milestones.
+total_jobs=$((${#abi_list[@]} * 2 + 6))
 jobs_done=0
 progress() {
     if [ "$want_apk" = 1 ]; then
@@ -192,43 +204,167 @@ progress() {
         jobs_done=$((jobs_done + 1))
     fi
 }
-for abi in $(echo "$abis" | tr ',' ' '); do
+# start LABEL COMMAND...: in the background, once a core is free; finish: all of them ended, and the script too if
+# one failed. What a job says comes in one piece when it ends.
+running=0; started=0; pids=(); job_failed=""; engine_told=""
+job() {
+    local said="$work/log/$1" ok=0
+    shift
+    "$@" > "$said" 2>&1 || ok=1
+    [ ! -s "$said" ] || cat "$said" >&2
+    return $ok
+}
+one_ended() {
+    if [ "${BASH_VERSINFO[0]}" -gt 4 ]; then wait -n || job_failed=1       # any of them
+    else wait "${pids[0]}" || job_failed=1; pids=("${pids[@]:1}"); fi     # (a Mac's bash 3: the oldest)
+    running=$((running - 1))
+    progress "$phase"
+    engine_ready
+}
+start() {
+    while [ "$running" -ge "$jobs" ]; do one_ended; done
+    [ -z "$job_failed" ] || finish
+    started=$((started + 1))
+    job "$started" "$@" &
+    pids+=($!)
+    running=$((running + 1))
+}
+finish() {
+    while [ "$running" -gt 0 ]; do one_ended; done
+    pids=()
+    [ -z "$job_failed" ] || exit 1
+}
+# told once: another game's build started from here on finds the engine compiled (the launcher waits for it)
+engine_objects=()
+engine_ready() {
+    local o
+    [ -z "$engine_told" ] && [ -n "$engine_listed" ] && [ "$want_apk" = 1 ] || return 0
+    for o in "${engine_objects[@]}"; do [ -f "$o" ] || return 0; done
+    engine_told=1
+    echo "TOUGH_ENGINE ready" >&2
+}
+flags_for() {                                         # ABI: the compiler's flags for it, and its helpers' library
     rt=()                                             # the compiler's own helpers, where a CPU needs them
-    case "$abi" in
+    case "$1" in
         arm64-v8a) flags=(--target=aarch64-linux-android$min_sdk -mno-outline-atomics) ;;
         armeabi-v7a)                                  # a 32-bit Android: 64-bit division and the like are calls into the compiler's library
             flags=(--target=armv7a-linux-androideabi$min_sdk -mthumb -mfpu=neon)
             crt="$(newest "$ndk"/toolchains/llvm/prebuilt/*/lib/clang/*/lib/linux)"
             rt=("$crt/libclang_rt.builtins-arm-android.a" "$crt/arm/libunwind.a" -lm) ;;   # -lm: bionic's own maths, for the fminf the compiler makes of a float minimum here
         x86_64) flags=(--target=x86_64-linux-android$min_sdk -march=x86-64-v2) ;;     # what every Android x86-64 has
-        *) echo "unknown ABI: $abi (arm64-v8a, armeabi-v7a, x86_64)" >&2; exit 1 ;;
+        *) echo "unknown ABI: $1 (arm64-v8a, armeabi-v7a, x86_64)" >&2; exit 1 ;;
     esac
-    mkdir -p "$work/lib/$abi" "$work/symbols/$abi" "$work/parts/$abi"
     # Preserve source lines in the symbols archive. Strip them from the shipping copy below.
-    cflags=(-O3 -gline-tables-only "-fdebug-prefix-map=$root=tough" "-fdebug-prefix-map=$(dirname "$src")=src" -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden
-            -Wall -Wextra -Wno-unused-parameter -I "$root/engine" "${flags[@]}" ${defines[@]+"${defines[@]}"})
-    # the store, the ads, the network, the local network and Play Games in an archive: the linker takes each only
-    # into a game that calls store_*, ads_*, net_*, lan_*, or cloud_* and achievement_*
-    parts=()
-    for f in "${units[@]}"; do
-        progress "$abi · $f.c"
-        "$llvm/clang" "${cflags[@]}" -c "$root/engine/$f.c" -o "$work/parts/$abi/$f.o"
-        parts+=("$work/parts/$abi/$f.o")
-    done
-    progress "$abi · llvm-ar"
-    "$llvm/llvm-ar" rcs "$work/parts/$abi/libparts.a" "${parts[@]}"
-    progress "$abi · $name"
+    common=(-O3 -gline-tables-only -std=c11 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin -fPIC -fvisibility=hidden
+            -Wall -Wextra -Wno-unused-parameter "${flags[@]}")
+}
+compile_engine() {                                    # NAME OBJECT: from the engine's folder, so that no path of this computer is in it
+    cd "$root"
+    "$llvm/clang" "${common[@]}" -fdebug-compilation-dir=tough -I engine ${engine_defines[@]+"${engine_defines[@]}"} \
+        -c "engine/$1.c" -o "$2.$$.part" && mv -f "$2.$$.part" "$2"
+}
+# The game's object is kept too, with a list of every file that went into it and their hashes: it is used again as
+# long as all of them are the same (new pictures, texts or a version number do not compile the game anew)
+compile_game() {                                      # ABI KEPT: the cache's folder for it
+    local abi="$1" kept="$2" o="$work/parts/$1/game.o" f list tmp
+    tmp="$kept/$$"
+    if [ -f "$kept/files" ] && hash_of -c --status "$kept/files" 2>/dev/null && cp "$kept/game.o" "$o"; then
+        touch "$kept"
+        return 0
+    fi
+    : > "$work/parts/$abi/began"
+    "$llvm/clang" "${common[@]}" "-fdebug-prefix-map=$root=tough" "-fdebug-prefix-map=$(dirname "$src")=src" -I "$root/engine" \
+        ${defines[@]+"${defines[@]}"} -MD -MT game -MF "$work/parts/$abi/game.d" -c "$src" -o "$o" || return 1
+    list=()
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        # changed while it was compiled, or not the same each time: not kept
+        if [ ! -f "$f" ] || [ "$f" -nt "$work/parts/$abi/began" ]; then return 0; fi
+        list+=("$f")
+    done < <(tr -d '\r' < "$work/parts/$abi/game.d" | sed -e '1s/^game: *//' -e 's/ *\\$//' -e 's/^ *//' -e $'s/\\\\ /\001/g' | tr ' ' '\n' | tr '\001\\' ' /')
+    [ ${#list[@]} -gt 0 ] || return 0
+    ! grep -qE '__DATE__|__TIME__|__TIMESTAMP__|incbin|__has_include' "${list[@]}" || return 0
+    # the object's own hash is in the list: one that belongs to another list is never taken
+    mkdir -p "$kept" && cp "$o" "$tmp.o" && hash_of "${list[@]}" "$tmp.o" | sed "s|$tmp.o|$kept/game.o|" > "$tmp.files" &&
+        mv -f "$tmp.o" "$kept/game.o" && mv -f "$tmp.files" "$kept/files"
+    return 0
+}
+link_game() {                                         # ABI OBJECTS...: the library, and the copy without its symbols that ships
+    local abi="$1"; shift
     # 16 KB pages: what Android 15's new phones use, and Google Play asks for
-    "$llvm/clang" "${cflags[@]}" -shared \
-        "$root/engine/base.c" "$root/engine/core.c" "$root/engine/gfx.c" "$root/engine/g3d.c" \
-        "$root/engine/phys.c" "$root/engine/text.c" "$root/engine/audio.c" "$root/engine/intro.c" \
-        "$root/engine/platform_android.c" "$root/engine/gpu_gles.c" "$src" "$work/parts/$abi/libparts.a" ${rt[@]+"${rt[@]}"} \
+    "$llvm/clang" "${common[@]}" -shared "$@" ${rt[@]+"${rt[@]}"} \
         -Wl,-Bsymbolic -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1 \
-        -Wl,-soname,"lib$lib.so" -landroid -lc -ldl -o "$work/symbols/$abi/lib$lib.so"
-    progress "$abi · llvm-strip"
-    "$llvm/llvm-strip" --strip-unneeded -o "$work/lib/$abi/lib$lib.so" "$work/symbols/$abi/lib$lib.so"
-    printf '%-16s %s  (%s bytes)\n' "android $abi" "lib$lib.so" "$(wc -c < "$work/lib/$abi/lib$lib.so" | tr -d ' ')" >&2
+        -Wl,-soname,"lib$lib.so" -landroid -lc -ldl -o "$work/symbols/$abi/lib$lib.so" &&
+    "$llvm/llvm-strip" --strip-unneeded -o "$work/lib/$abi/lib$lib.so" "$work/symbols/$abi/lib$lib.so" &&
+    printf '%-16s %s  (%s bytes)\n' "android $abi" "lib$lib.so" "$(wc -c < "$work/lib/$abi/lib$lib.so" | tr -d ' ')"
+}
+
+# The engine is compiled with the game's --define names it knows; one only the game knows changes nothing in it
+engine_defines=()
+for d in ${defines[@]+"${defines[@]}"}; do
+    n="${d#-D}"; n="${n%%=*}"
+    case "$n" in _*) engine_defines+=("$d") ;; *) ! grep -qw -- "$n" "$root"/engine/*.c "$root"/engine/*.h || engine_defines+=("$d") ;; esac
 done
+# The files compiled one by one have their own hash in their object's name; every other file of the engine (the
+# headers, what is included) is in the folder's, with the flags and the compiler
+sums="$(cd "$root/engine" && hash_of *.c *.h | tr -d '*\r')"
+own=" ${core[*]} ${units[*]} "
+shared=""; names=(); hashes=()
+while read -r hash file; do
+    case "$own" in
+    *" ${file%.c} "*) case "$file" in *.c) names+=("${file%.c}"); hashes+=("${hash:0:20}"); continue ;; esac ;;
+    esac
+    shared="$shared$hash $file
+"
+done <<EOF
+$sums
+EOF
+compiler="$("$llvm/clang" --version | tr -d '\r')"
+
+mkdir -p "$work/log"
+for abi in "${abi_list[@]}"; do flags_for "$abi"; mkdir -p "$work/lib/$abi" "$work/symbols/$abi" "$work/parts/$abi"; done
+phase="C · $name"
+engine_listed=""
+for abi in "${abi_list[@]}"; do                       # the games first: the longest jobs
+    flags_for "$abi"
+    key="$(printf '%s\n' "$compiler" "${common[@]}" ${defines[@]+"${defines[@]}"} "$src" "$PWD" "$root" | hash_of | cut -c1-24)"
+    start compile_game "$abi" "$cache/game-$key"
+done
+for abi in "${abi_list[@]}"; do
+    flags_for "$abi"
+    key="$(printf '%s\n' "$compiler" "${common[@]}" ${engine_defines[@]+"${engine_defines[@]}"} "$shared" | hash_of | cut -c1-24)"
+    at="$cache/$abi-$key"
+    mkdir -p "$at"
+    touch "$at"                                       # used now: what nobody used for two weeks goes, below
+    i=0
+    while [ $i -lt ${#names[@]} ]; do
+        o="$at/${names[$i]}-${hashes[$i]}.o"
+        engine_objects+=("$o")
+        [ -f "$o" ] || { total_jobs=$((total_jobs + 1)); start compile_engine "${names[$i]}" "$o"; }
+        i=$((i + 1))
+    done
+done
+engine_listed=1
+engine_ready
+finish
+phase="lib$lib.so"
+i=0
+for abi in "${abi_list[@]}"; do
+    flags_for "$abi"
+    # the store, the ads, the network, the local network and Play Games as a library's members (--start-lib): the
+    # linker takes each only into a game that calls store_*, ads_*, net_*, lan_*, or cloud_* and achievement_*
+    parts=(); lazy=()
+    for f in "${core[@]}" "${units[@]}"; do
+        k=$i
+        while [ "${names[$((k - i))]}" != "$f" ]; do k=$((k + 1)); done
+        case " ${units[*]} " in *" $f "*) lazy+=("${engine_objects[$k]}") ;; *) parts+=("${engine_objects[$k]}") ;; esac
+    done
+    i=$((i + ${#names[@]}))
+    start link_game "$abi" "${parts[@]}" "$work/parts/$abi/game.o" -Wl,--start-lib "${lazy[@]}" -Wl,--end-lib
+done
+finish
+jobs_done=$((total_jobs - 6))
+case "$cache" in "$work"/*) ;; *) find "$cache" -mindepth 1 -maxdepth 1 -type d -name '*-*' -mtime +14 -exec rm -rf {} + 2>/dev/null || : ;; esac
 
 # ---------------------------------------------------------------- the activity: one empty class
 progress "Android · Java"
@@ -436,9 +572,21 @@ if [ -n "$libs" ]; then
         printf '%s %s\n' "android" "Play Games: Play Games Services $(sed -n 's#.*/play-services-games-v2/\([^/]*\)/.*#\1#p' "$lock"), saves in the cloud and achievements" >&2
     fi
 else       # the empty class alone (and the text input's, for a game that types)
-    javac --release 11 -nowarn -encoding UTF-8 -classpath "$platform/android.jar" -d "$work/classes" "$work/java/org/tough/ToughActivity.java" ${text_java[@]+"${text_java[@]}"}
-    java -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --release --min-api "$min_sdk" --lib "$platform/android.jar" \
-        --output "$work/dex" "$work/classes"/org/tough/*.class    # the jar itself: the same on every system
+    # the same for every such game: kept in the cache, as the engine's objects are
+    java_files=("$work/java/org/tough/ToughActivity.java" ${text_java[@]+"${text_java[@]}"})
+    key="$({ cat "${java_files[@]}"; printf '%s\n' "$min_sdk" "$platform" "$bt" "$java_home"; } | hash_of | cut -c1-24)"
+    dex="$cache/dex-$key"
+    if [ ! -f "$dex/classes.dex" ]; then
+        javac "${quick[@]/#/-J}" --release 11 -nowarn -encoding UTF-8 -classpath "$platform/android.jar" -d "$work/classes" "${java_files[@]}"
+        java "${quick[@]}" -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --release --min-api "$min_sdk" --lib "$platform/android.jar" \
+            --output "$work/dex" "$work/classes"/org/tough/*.class    # the jar itself: the same on every system
+        mkdir -p "$dex"
+        cp "$work/dex/classes.dex" "$dex/classes.dex.$$.part"
+        mv -f "$dex/classes.dex.$$.part" "$dex/classes.dex"
+    else
+        touch "$dex"
+        cp "$dex/classes.dex" "$work/dex/"
+    fi
 fi
 
 # ---------------------------------------------------------------- the network: a game that sends asks for INTERNET
@@ -610,7 +758,8 @@ if [ "$want_apk" = 1 ]; then
     progress "APK · link"
     "$bt/aapt2" link -o "$work/base.apk" -I "$platform/android.jar" --manifest "$work/AndroidManifest.xml" "$work/res.zip" "${link_extra[@]}"
     # libraries stored as they are, each at a 16 KB boundary: the system maps them straight from the APK
-    (cd "$work" && zip_add -0 base.apk lib && { [ ! -d assets ] || zip_add base.apk assets; } && cd dex && zip_add ../base.apk classes*.dex)
+    cp "$work/dex"/classes*.dex "$work/"              # beside the assets: one run of the archiver for both
+    (cd "$work" && zip_add -0 base.apk lib && if [ -d assets ]; then zip_add base.apk assets classes*.dex; else zip_add base.apk classes*.dex; fi)
     [ -z "$play" ] || [ -z "$(ls -A "$play/root")" ] || (cd "$play/root" && zip_add "$work/base.apk" .)
     progress "APK · zipalign"
     "$bt/zipalign" -f -P 16 4 "$work/base.apk" "$work/aligned.apk"
@@ -631,7 +780,8 @@ if [ "$want_apk" = 1 ]; then
         sign=(--ks "$dbg" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey)
         signed="a debug key: for your own phone, not for Google Play"
     fi
-    java -jar "$bt/lib/apksigner.jar" sign "${sign[@]}" --out "$dir/$name.apk" "$work/aligned.apk"   # the jar itself: the same on every system
+    java "${quick[@]}" -jar "$bt/lib/apksigner.jar" sign "${sign[@]}" --out "$work/signed.apk" "$work/aligned.apk"   # the jar itself: the same on every system
+    mv -f "$work/signed.apk" "$dir/$name.apk"         # whole or not at all: a build that is stopped leaves the last APK
     rm -f "$dir/$name.apk.idsig"
     printf 'TOUGH_APK %s %s %s.apk\n' "$app_id" "$vcode" "$name"
     printf '%-16s %s  (%s bytes, signed with %s)\n' "android" "$dir/$name.apk" "$(wc -c < "$dir/$name.apk" | tr -d ' ')" "$signed" >&2
