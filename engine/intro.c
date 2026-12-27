@@ -24,7 +24,7 @@
  * cand_sound) and bringing along what it uses of examples/intros/kit.h. */
 #include "tough.h"
 
-int tough_intro = 1, tough_intro_sound = 1;
+int tough_intro = 1, tough_intro_sound = 1, tough_intro_tap;
 
 /* The square root and the sine, in line and without a division: the shapes ask for them at every pixel.
  * 1 / sqrt(x) is a guess from the bits, refined twice; the sine is audio_sin's own curve. */
@@ -1239,20 +1239,36 @@ static Sound *cand_sound(void) {
 
 /* ---------------------------------------------------------------- the three calls */
 
-static int in_step, in_on;
+/* Ease through the remaining drawing over half a second, leaving the final second
+ * (the complete mark, MADE WITH TOUGH and the fade to black) at its original speed. */
+enum { IN_RAMP = 30, IN_LAST_TAP = CAND_STEPS - 60 - IN_RAMP };
+static int in_step, in_on, in_armed, in_skip, in_voice;
 static Sound *in_snd;
 
 void intro_start(void) {
-    in_step = 0;
+    in_step = in_armed = in_skip = in_voice = 0;
     in_on = 1;
     if (!tough_intro_sound) return;                  /* the game wants it silent */
     if (!in_snd) in_snd = cand_sound();
-    snd_play(in_snd, 0.5f, 0, 1, 0);
+    in_voice = snd_play(in_snd, 0.5f, 0, 1, 0);
 }
 
 int intro_update(void) {
     if (!in_on) return 0;
-    if (++in_step < CAND_STEPS) return 1;
+    if (tough_intro_tap && !in_skip && in_step < IN_LAST_TAP) {
+        const MouseSample *samples;
+        /* First observe all contacts up. A tap can press and release between two steps. */
+        if (tough_interrupted || mouse_samples(&samples) < 0) in_armed = 0;
+        else if (in_armed && mouse_hit()) {
+            in_skip = IN_LAST_TAP - in_step;
+            if (in_voice) snd_stop(in_voice, 0.4f);
+        } else if (!mouse_down()) {
+            in_armed = 1;
+            for (int i = 0; i < touch_count(); i++) if (touch_down(i)) in_armed = 0;
+        }
+    }
+    if (++in_step + in_skip < CAND_STEPS) return 1;
+    if (tough_intro_tap) input_discard_pointer();
     in_on = 0;                                       /* over: nothing of it stays */
     ik_end();
     if (in_snd) sound_free(in_snd);
@@ -1263,7 +1279,8 @@ int intro_update(void) {
 void intro_draw(void) {
     if (!in_on) { gfx_clear(0); return; }
     if (gfx_w != ik_w || gfx_h != ik_h) ik_prepare(gfx_w, gfx_h);
-    f32 t = ((f32)(in_step - 1) + (f32)tough_alpha / FX) * (1.0f / 60);
-    ik_render(t < 0 ? 0 : t);
+    f32 frame = (f32)(in_step - 1) + (f32)tough_alpha / FX;
+    if (in_skip) frame += in_skip * in_smooth(0, IN_RAMP, frame - (IN_LAST_TAP - in_skip));
+    ik_render(frame < 0 ? 0 : frame * (1.0f / 60));
     gfx_blit(ik_px, ik_w, ik_h, 0, 0);
 }

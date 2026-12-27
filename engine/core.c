@@ -336,6 +336,12 @@ void input_clear_hits(void) {
     sens_y = vy - (f32)(int)vy;
     m_hit = r_hit = wheel = m_dx = m_dy = 0;
 }
+/* No synthetic release for the next screen. Android moves only update existing contacts,
+ * and a simulated finger cannot restart on a mouse move once m_raw_down is clear. */
+void input_discard_pointer(void) {
+    m_down = m_raw_down = m_hit = sample_count = ntouch = 0;
+    mouse_finger = -1;
+}
 /* keys released while another window had the focus never reach us: let go of everything */
 void input_release_all(void) {
     input_cancel_samples();

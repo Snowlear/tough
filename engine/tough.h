@@ -159,6 +159,7 @@ int  mouse_dy(void);                                 /* counts, not stopped by t
 extern int tough_mouse_look;                         /* 1: looking round with the mouse - the pointer hidden, held in the window */
 extern f32 tough_mouse_sens;                         /* mouse_dx / mouse_dy are multiplied by it (1: as the mouse gives them) */
 void input_clear_hits(void);
+void input_discard_pointer(void);                    /* engine: drop a touch or left click when handing input to a game */
 void input_cancel_samples(void);                      /* platform: a cancelled drag, e.g. Android ACTION_CANCEL */
 void input_release_all(void);                        /* the window lost focus: nothing stays held down */
 
@@ -845,6 +846,7 @@ extern int tough_paused;                             /* 1: the world holds still
 void tough_quit(void);                               /* end the run after this frame */
 /* The intro (intro.c): under five seconds, drawn in code, before the game's init - MADE WITH TOUGH. Set these before
  * tough_run. Its sound is the game's choice. A --shot run has no intro, so its steps are the game's own. */
+extern int tough_intro_tap;                          /* 0 (default) or 1 to ease into the final logo on a fresh tap */
 extern int tough_intro_sound;                        /* 1 (default): the intro has its sound; 0: it plays silent */
 extern int tough_intro;                              /* 1 (default); 0: no intro - for tools (the launcher), not games */
 void intro_start(void);                              /* engine: tough_run calls these */

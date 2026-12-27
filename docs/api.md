@@ -212,6 +212,13 @@ Every game opens with the engine's intro: under five seconds drawn in code at th
 MADE WITH TOUGH, played by `tough_run` before the game's `init`. Its sound is the game's choice:
 `tough_intro_sound = 0;` before `tough_run` and it plays silent. A `--shot` run has no intro.
 
+Set `tough_intro_tap = 1;` before `tough_run` to let a new tap or left click shorten the intro.
+The default is off. With this option on, the engine waits for all fingers to lift before accepting
+a press. A tap in the first 3.2 seconds eases the animation into the closing logo over half a second
+and fades the intro sound over 0.4 seconds. The final second plays at normal speed. Later taps
+leave the timing alone. A finger or left button still held at the end must be pressed again to
+interact with the next screen. The game's own intro still starts from its first frame.
+
 ## Earning money
 
 Two parts are there only for a game that calls them:
