@@ -28,6 +28,7 @@ int   open(const char *path, int flags, ...);
 long  read(int fd, void *buf, sys_size n);
 long  write(int fd, const void *buf, sys_size n);
 int   close(int fd);
+int  *__errno(void);
 int   mkstemp(char *name);
 int   fsync(int fd);
 int   rename(const char *from, const char *to);
@@ -606,21 +607,63 @@ int plat_write_file(const char *path, const void *data, usize size) {
     return n == (i64)size;
 }
 
+/* bionic exports renameat2 from API 30. Resolve it at runtime so the same binary
+ * also loads on older releases. Never use a check followed by plain rename for a
+ * new save: a file the game could not read or one created meanwhile must survive. */
+typedef int (*RenameExclusive)(int, const char *, int, const char *, unsigned);
+static int save_failure(const char *stage, int error, int exclusive_error) {
+#ifdef TOUGH_SAVE_DIAGNOSTICS
+    static int reported;
+    if (!__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED)) {
+        typedef int (*Log)(int, const char *, const char *, ...);
+        void *lib = dlopen("liblog.so", 2);
+        Log log = lib ? (Log)dlsym(lib, "__android_log_print") : 0;
+        if (log) log(5, "ToughSave", "stage=%s errno=%d exclusive_errno=%d", stage, error, exclusive_error);
+    }
+#else
+    (void)stage; (void)error; (void)exclusive_error;
+#endif
+    return 0;
+}
+
 int plat_write_file_atomic(const char *path, const void *data, usize size, int replace) {
+    if (!path || !*path || (!data && size)) return save_failure("input", 0, 0);
     if (path[0] != '/') path = plat_beside_exe(path);
     char tmp[1024];
     usize n = str_len(path);
-    if (!n || n + 12 > sizeof tmp || size > 0x7fffffff) return 0;
+    if (!n || path[n - 1] == '/' || n + 12 > sizeof tmp || size > 0x7fffffff) return save_failure("path-size", 0, 0);
     mem_copy(tmp, path, n);
     mem_copy(tmp + n, ".tmp.XXXXXX", 12);
     int fd = mkstemp(tmp);                                                   /* private, in the same directory */
-    if (fd < 0) return 0;
-    int ok = write(fd, data, (sys_size)size) == (long)size && fsync(fd) == 0;
-    if (close(fd)) ok = 0;
-    if (ok && replace && rename(tmp, path) == 0) return 1;
-    ok = ok && !replace && link(tmp, path) == 0;                            /* fails if even an unreadable file exists */
+    if (fd < 0) return save_failure("create", *__errno(), 0);
+    const char *stage = 0;
+    int error = 0, exclusive_error = 0;
+    for (usize done = 0; done < size;) {
+        long w = write(fd, (const u8 *)data + done, (sys_size)(size - done));
+        if (w > 0) { done += (usize)w; continue; }
+        if (w < 0 && *__errno() == 4) continue;                             /* EINTR */
+        stage = "write"; error = w < 0 ? *__errno() : 0; break;
+    }
+    while (!stage && fsync(fd) != 0) {
+        if (*__errno() == 4) continue;
+        stage = "sync"; error = *__errno();
+    }
+    if (close(fd) && !stage) { stage = "close"; error = *__errno(); }
+    if (!stage && replace) {
+        if (rename(tmp, path) == 0) return 1;
+        stage = "replace"; error = *__errno();
+    } else if (!stage) {
+        void *all = sizeof(void *) == 8 ? 0 : (void *)-1;                   /* bionic RTLD_DEFAULT */
+        RenameExclusive publish = (RenameExclusive)dlsym(all, "renameat2");
+        if (publish) {
+            if (publish(-100, tmp, -100, path, 1) == 0) return 1;           /* AT_FDCWD, RENAME_NOREPLACE */
+            exclusive_error = *__errno();
+        }
+        if (exclusive_error == 17) { stage = "exists"; error = exclusive_error; } /* EEXIST */
+        else if (link(tmp, path) != 0) { stage = "publish"; error = *__errno(); } /* older bionic/filesystems */
+    }
     unlink(tmp);
-    return ok;
+    return stage ? save_failure(stage, error, exclusive_error) : 1;
 }
 
 static void *read_whole(const char *path, usize *size) {
