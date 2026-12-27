@@ -370,10 +370,14 @@ int plat_open_url(const char *url) {
 }
 
 void plat_keep_awake(int on) {
+#ifdef TOUGH_QA_TIMEOUT_SECONDS
+    (void)on;                                                               /* timed tests never hold the screen */
+#else
     gate_in();
     awake_requested = on != 0;
     sync_awake();
     gate_out();
+#endif
 }
 /* FLAG_SECURE: what is on the screen stays out of the system's pictures of it and off displays that are not secure */
 void plat_private_screen(int on) { if (activity) ANativeActivity_setWindowFlags(activity, on ? 0x2000 : 0, on ? 0 : 0x2000); }
@@ -986,11 +990,31 @@ static void window_follow(void) {
     __atomic_store_n(&surf_gen, window_gen, __ATOMIC_RELEASE);
 }
 
+/* Short device tests only. One budget from the first activity, including time asleep.
+ * Returning through the game loop lets the game save and game_main finish its own activity. */
+#ifdef TOUGH_QA_TIMEOUT_SECONDS
+#if (TOUGH_QA_TIMEOUT_SECONDS) < 1 || (TOUGH_QA_TIMEOUT_SECONDS) > 120
+#error "TOUGH_QA_TIMEOUT_SECONDS must be an integer from 1 to 120"
+#endif
+static i64 qa_started;
+static i64 qa_now_us(void) {
+    long ts[2];
+    if (clock_gettime(7, ts)) return -1;                                   /* CLOCK_BOOTTIME */
+    return (i64)ts[0] * 1000000 + ts[1] / 1000;
+}
+static int qa_expired(void) {
+    i64 now = qa_now_us();
+    return qa_started < 0 || now < qa_started || now - qa_started >= (TOUGH_QA_TIMEOUT_SECONDS) * 1000000LL;
+}
+#else
+#define qa_expired() 0
+#endif
+
 /* the events waiting, and the window's size; 1 if there is a window to draw on and we are in front */
 static int pump_once(void) {
     void *e;
     gate_in();
-    while (queue && AInputQueue_getEvent(queue, &e) >= 0) {
+    while (queue && !qa_expired() && AInputQueue_getEvent(queue, &e) >= 0) {
         if (AInputQueue_preDispatchEvent(queue, e)) continue;               /* the keyboard on the screen took it */
         AInputQueue_finishEvent(queue, e, handle_event(e));
         tough_input_time = 0;
@@ -1010,6 +1034,7 @@ int plat_pump(void) {
     static int had_focus;
     int away = 0;
     while (!pump_once()) {                                                  /* put aside: wait here, silent, until we are back */
+        if (qa_expired()) return 0;
         if (!away) {
             away = 1;
             input_release_all();
@@ -1018,6 +1043,7 @@ int plat_pump(void) {
         }
         plat_sleep_ms(20);
     }
+    if (qa_expired()) return 0;
     if (away && aa_stream) aa_start(aa_stream);
     if (__atomic_exchange_n(&sound_lost, 0, __ATOMIC_ACQ_REL) && sound_fill) {
         if (aa_stream) { aa_stop(aa_stream); aa_close(aa_stream); }
@@ -1035,7 +1061,11 @@ int plat_pump(void) {
 int plat_init(const char *title, int w, int h) {
     (void)title;
     if (!plat_resize_framebuffer(w, h)) return 0;
-    while (!pump_once()) plat_sleep_ms(10);                                 /* the window comes a moment after the activity */
+    while (!pump_once()) {                                                  /* the window comes a moment after the activity */
+        if (qa_expired()) return 0;
+        plat_sleep_ms(10);
+    }
+    if (qa_expired()) return 0;
     /* The GPU, before anything has touched the window: one drawn into the CPU's way cannot be given to EGL
      * afterwards, nor the other way round. The context is made with no window at all; pump_once then puts its
      * surface on the one that is there, as it will on every later one. --gdi (were there a command line): none. */
@@ -1043,9 +1073,12 @@ int plat_init(const char *title, int w, int h) {
         gate_in();
         surf_gen = window_gen - 1;
         gate_out();
-        while (!pump_once()) plat_sleep_ms(10);
+        while (!pump_once()) {
+            if (qa_expired()) return 0;
+            plat_sleep_ms(10);
+        }
     }
-    return 1;
+    return !qa_expired();
 }
 
 /* ---------------------------------------------------------------- start */
@@ -1059,6 +1092,9 @@ static void game_main(void *arg) {
 __attribute__((visibility("default")))
 void ANativeActivity_onCreate(Activity *a, void *saved, usize saved_size) {
     static Callbacks *cb;
+#ifdef TOUGH_QA_TIMEOUT_SECONDS
+    if (!activity) qa_started = qa_now_us();
+#endif
     (void)saved; (void)saved_size;
     cb = a->callbacks;
     cb->on_start = on_nothing;

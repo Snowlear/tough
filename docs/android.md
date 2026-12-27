@@ -188,6 +188,13 @@ game. (In Play Console the television form factor is switched on separately.)
 - **After focus loss**, held keys and fingers are released. Android key repeats and moves without
   a live contact cannot start a new press. The platform uses `input_touch_move` for positions,
   including historical samples. Other platforms can still use `input_touch` for both down and move.
+- **Short local QA runs only.** Build with `--define TOUGH_QA_TIMEOUT_SECONDS=45` to request an exit after
+  45 seconds (integer range 1–120). Only this test build has the timer and ignores `plat_keep_awake(1)`.
+  It counts from the first Activity in the process, including sleep and waits for a surface. Input, reconnects
+  and Activity replacement do not restart it. The next pump or startup check returns control to the game
+  for its normal exit. A suspended process must run again. A blocked driver, lock or game callback can delay
+  exit indefinitely. This timer provides no thermal protection. Omit it for releases. Existing packages are
+  unchanged, and no Intent or launch argument can enable the timer in a regular build.
 - **The back key** is Esc. `tough_esc_quits = 0` gives it to the game, for a pause menu.
 - **Put aside** (home, a call, an ad, a purchase) the game waits, silent, and is told when it is back:
   `tough_interrupted`.
