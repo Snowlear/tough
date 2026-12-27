@@ -92,8 +92,8 @@ const char *plat_language(void);                    /* the user's language, two 
  * must ask for it: build with --vibrate. */
 #define TOUGH_VIBRATE 1
 void  plat_vibrate(int ms, int strength);
-/* A phone's screen kept on while the game is in front (1, as it starts) or left to dim and lock as the phone's settings
- * say (0). Nothing on a computer. */
+/* Android follows the system screen timeout by default (0). Request 1 to keep a lit screen on only while
+ * the game is resumed and focused. The request lasts until 0. Nothing on a computer. */
 void  plat_keep_awake(int on);
 /* A web page or a store's page opened by the system, out of the game: Android an Intent (ACTION_VIEW: market://
  * opens Google Play; 0 when no app takes it, so a game can try https:// next), Windows the default browser

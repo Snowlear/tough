@@ -218,15 +218,32 @@ static void screen_setup(Activity *a) {
 }
 
 /* ---------------------------------------------------------------- the activity's callbacks (main thread) */
+/* Under gate, the game thread's request and the main thread's changes reach the window in order.
+ * KEEP_SCREEN_ON only holds a lit screen. Never ask Android to turn it on. */
+static int awake_requested, awake_set;
+static void sync_awake(void) {
+    int on = awake_requested && __atomic_load_n(&resumed, __ATOMIC_ACQUIRE) && __atomic_load_n(&focused, __ATOMIC_ACQUIRE);
+    if (!activity || on == awake_set) return;
+    ANativeActivity_setWindowFlags(activity, on ? 0x80 : 0, on ? 0 : 0x80);
+    awake_set = on;
+}
+static void foreground_state(Activity *a, volatile i32 *state, int value) {
+    gate_in();
+    if (a == activity) {
+        __atomic_store_n(state, value, __ATOMIC_RELEASE);
+        sync_awake();
+    }
+    gate_out();
+}
 static void on_resume(Activity *a) {
     __atomic_store_n(&text_dirty, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&locale_dirty, 1, __ATOMIC_RELEASE);
-    __atomic_store_n(&resumed, 1, __ATOMIC_RELEASE);
+    foreground_state(a, &resumed, 1);
     screen_setup(a);
 }
-static void on_pause(Activity *a) { (void)a; __atomic_store_n(&resumed, 0, __ATOMIC_RELEASE); }
+static void on_pause(Activity *a) { foreground_state(a, &resumed, 0); }
 static void on_focus(Activity *a, int has) {
-    __atomic_store_n(&focused, has, __ATOMIC_RELEASE);
+    foreground_state(a, &focused, has);
     if (has) screen_setup(a);                                               /* the bars come back with a dialog or the keyboard */
 }
 static void window_let_go(void) {                                           /* under `gate`: the window is no longer ours to hand out */
@@ -352,7 +369,12 @@ int plat_open_url(const char *url) {
     return ok;
 }
 
-void plat_keep_awake(int on) { if (activity) ANativeActivity_setWindowFlags(activity, on ? 0x80 : 0, on ? 0 : 0x80); }
+void plat_keep_awake(int on) {
+    gate_in();
+    awake_requested = on != 0;
+    sync_awake();
+    gate_out();
+}
 /* FLAG_SECURE: what is on the screen stays out of the system's pictures of it and off displays that are not secure */
 void plat_private_screen(int on) { if (activity) ANativeActivity_setWindowFlags(activity, on ? 0x2000 : 0, on ? 0 : 0x2000); }
 void plat_vibrate(int ms, int strength) {
@@ -1043,7 +1065,7 @@ void ANativeActivity_onCreate(Activity *a, void *saved, usize saved_size) {
     cb->on_resume = on_resume;
     cb->on_save_state = on_save_state;
     cb->on_pause = on_pause;
-    cb->on_stop = on_nothing;
+    cb->on_stop = on_pause;
     cb->on_destroy = on_destroy;
     cb->on_focus = on_focus;
     cb->on_window_created = on_window_created;
@@ -1058,8 +1080,17 @@ void ANativeActivity_onCreate(Activity *a, void *saved, usize saved_size) {
     __atomic_store_n(&density_dirty, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&text_dirty, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&locale_dirty, 1, __ATOMIC_RELEASE);
-    if (activity) { activity = a; return; }                                 /* a second activity in a living process: the game goes on in it */
+    ANativeActivity_setWindowFlags(a, 0x400, 0);                              /* fullscreen, normal screen timeout */
+    gate_in();
+    int continuing = activity != 0;
+    if (continuing) {
+        __atomic_store_n(&resumed, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&focused, 0, __ATOMIC_RELEASE);
+        sync_awake();                                                       /* release the previous window */
+    }
     activity = a;
+    gate_out();
+    if (continuing) return;                                                 /* the game thread continues in the new activity */
     usize n = str_len(a->data_path);
     if (n >= sizeof data_dir) n = sizeof data_dir - 1;
     mem_copy(data_dir, a->data_path, n);
@@ -1070,7 +1101,6 @@ void ANativeActivity_onCreate(Activity *a, void *saved, usize saved_size) {
         tough_tv = AConfiguration_getUiModeType(c) == 4;                    /* a television */
         AConfiguration_delete(c);
     }
-    ANativeActivity_setWindowFlags(a, 0x80 | 0x400, 0);                     /* keep the screen on; no status bar */
     tough_vsync = 1;                                                        /* a phone's frames keep step with its screen (a game may say otherwise):
                                                                                faster only warms the hand that holds it */
     plat_thread_start(game_main, 0, 16 << 20);
