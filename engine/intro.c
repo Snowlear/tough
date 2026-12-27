@@ -871,12 +871,65 @@ static void ik_mark_row(const IkMark *m, f32 *row, int y) {
 
 /* ---------------------------------------------------------------- a frame */
 
+/* The version is ink on the same sheet, before tone mapping and the fade to black.
+ * Tiny single-stroke figures, independent of game fonts. Paths are pairs of x,y digits
+ * in a 4 by 6 box, with y down. The small v is only four units tall. */
+static const char ik_version[] = "v" TOUGH_VERSION;
+
+static f32 ik_figure(char c, f32 x, f32 y) {
+    static const char *const paths[] = {
+        "", "022026", "01103041420646", "004023334445361605", "36300444",
+        "400003334445361605", "4020020516364544331304", "004016",
+        "1333424130100102133344453616050413", "4233130201103041442606"
+    };
+    if (c == '.') return in_len(x, y - 6) - 0.12f;
+    if (c == '0') return in_abs(in_round_rect(x - 2, y - 3, 2, 3, 2));
+    if (c != 'v' && (c < '1' || c > '9')) return 100;
+    const char *p = c == 'v' ? "022642" : paths[c - '0'];
+    f32 d = c == '1' ? in_seg(x, y, 0, 6, 4, 6) : 100;
+    for (; p[2]; p += 2)
+        d = in_min(d, in_seg(x, y, p[0] - '0', p[1] - '0', p[2] - '0', p[3] - '0'));
+    return d;
+}
+
+typedef struct { f32 x, y, scale; } IkVersion;
+static IkVersion ik_version_layout(void) {
+    int l = 0, t = 0, r = 0, b = 0;
+#ifdef TOUGH_SAFE_INSETS
+    plat_safe_insets(&l, &t, &r, &b);                 /* play_intro uses the view's own pixels */
+#endif
+    int w = ik_w - l - r, h = ik_h - t - b, span = -3;
+    for (const char *p = ik_version; *p; p++) span += *p == '.' ? 3 : 7;
+    f32 side = in_min(w, h), s = in_max(1.25f, side / 480);
+    s = in_min(s, in_min(w / (f32)(span + 6), h / 24.0f));
+    f32 base = ik_h - b - in_max(4, in_round(side * 0.045f)); /* clear of home indicators */
+    return (IkVersion){l + (w - span * s) * 0.5f, base - 6 * s, s};
+}
+
+static void ik_version_row(f32 *row, int y, const IkVersion *v) {
+    f32 s = v->scale, dy = y + 0.5f - v->y;
+    if (s < 0.5f || dy < -2 * s || dy > 8 * s) return;
+    f32 x = v->x;
+    for (const char *p = ik_version; *p; p++) {
+        f32 width = *p == '.' ? 0 : 4 * s;
+        for (int i = (int)(x - 1.5f * s); i < x + width + 1.5f * s && i < ik_w; i++) {
+            f32 d = ik_figure(*p, (i + 0.5f - x) / s, dy / s);
+            f32 a = in_sat(0.5f + (0.48f - d) * s) * 0.52f;
+            f32 *px = row + i * 3;
+            px[0] += (0.84f - px[0]) * a;
+            px[1] += (0.92f - px[1]) * a;
+            px[2] += (1.00f - px[2]) * a;
+        }
+        x += width + 3 * s;
+    }
+}
+
 static void ik_band(void *ctx, int bi) {
-    (void)ctx;
     int y0 = bi * IK_BAND, y1 = y0 + IK_BAND < ik_h ? y0 + IK_BAND : ik_h;
     f32 *row = ik_rows + (usize)bi * (ik_w + 2) * 3;
     for (int y = y0; y < y1; y++) {
         cand_row(row, y);
+        ik_version_row(row, y, ctx);
         ik_pack_row(row, y);
     }
 }
@@ -886,7 +939,8 @@ static void ik_render(f32 t) {                       /* the picture t seconds in
     ik_fade = 1;
     cand_frame(t);
     ik_bucket();
-    tough_parallel(ik_band, 0, ik_nb);
+    IkVersion version = ik_version_layout();
+    tough_parallel(ik_band, &version, ik_nb);
 }
 
 static void ik_end(void) {                           /* over: all of it given back */

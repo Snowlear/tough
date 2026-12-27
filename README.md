@@ -36,6 +36,12 @@ On a Mac, with the system's own compiler (`xcode-select --install`):
 
 There is nothing else to install. → [Getting started](docs/getting-started.md)
 
+## Engine version
+
+For a Tough release, update `TOUGH_VERSION` in [engine/tough.h](engine/tough.h) to `MAJOR.MINOR.PATCH`
+using decimal numbers. Rebuild games to show the new version at the bottom of the Tough intro.
+The intro adds the lowercase `v`. Game versions and store build numbers are managed separately.
+
 ## A whole game
 
 ```c
