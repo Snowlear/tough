@@ -522,7 +522,15 @@ if ls "$work"/res/drawable*/banner.* >/dev/null 2>&1; then
             </intent-filter>'
 fi
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\\\\'/g"; }
-# black behind the first frame; the system's bars are hidden by the engine once it runs
+# Keep the launch window black until Tough draws. Android 12+ falls back to the
+# launcher icon if the splash drawable is absent or @null, so supply a blank one.
+mkdir -p "$work/res/drawable"
+cat > "$work/res/drawable/tough_blank_splash.xml" <<'EOF'
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <size android:width="1dp" android:height="1dp" />
+    <solid android:color="@android:color/transparent" />
+</shape>
+EOF
 cat > "$work/res/values/tough.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
@@ -530,6 +538,8 @@ cat > "$work/res/values/tough.xml" <<EOF
     $games_string
     <style name="Tough" parent="@android:style/Theme.NoTitleBar.Fullscreen">
         <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowSplashScreenBackground">@android:color/black</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/tough_blank_splash</item>
     </style>
 </resources>
 EOF
