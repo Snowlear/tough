@@ -23,7 +23,7 @@ typedef unsigned long long u64;
 typedef u64 usize;
 typedef float f32;
 
-#define TOUGH_VERSION "0.1.0"        /* engine release, independent of game versions */
+#define TOUGH_VERSION "1.0.0"        /* engine release, independent of game versions */
 #define TOUGH_STEP_US 16667          /* fixed simulation step: 60 updates per second */
 #define FX 65536                     /* 16.16 fixed point: FX == 1.0 */
 #define FP 256                       /* 24.8 fixed point used by 2D games */
